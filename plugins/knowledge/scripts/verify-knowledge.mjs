@@ -6,10 +6,14 @@ import DatabaseConstructor from 'better-sqlite3'
 import {
   MEMORY_TOOL_RISK,
   MemoryError,
+  apply,
   checkFacts,
+  createAgentRagProvider,
+  createLocalMemoryProvider,
   createMemoryStore,
   createPathProbe,
   createProjectLookupPort,
+  readMemoryProviderConfig,
   formatFactHealth,
   formatPendingProposals,
   gateFact,
@@ -355,15 +359,19 @@ const { ctx, registered } = makeCtx()
 registerMemoryTools(ctx, { store, probe: createPathProbe(), now: () => now })
 const tools = new Map(registered.map((tool) => [tool.name, tool]))
 
-await check('registers six tools with their risk baseline', () => {
-  return registered.length === 6
+await check('registers eight tools with their risk baseline', () => {
+  return registered.length === 8
     && tools.has('mem_facts')
+    && tools.has('mem_recall')
+    && tools.has('mem_feedback')
     && tools.has('mem_remember')
     && tools.has('mem_propose')
     && tools.has('mem_proposals')
     && tools.has('mem_resolve')
     && tools.has('mem_health')
     && MEMORY_TOOL_RISK.mem_facts === 'R0'
+    && MEMORY_TOOL_RISK.mem_recall === 'R0'
+    && MEMORY_TOOL_RISK.mem_feedback === 'R0'
     && MEMORY_TOOL_RISK.mem_remember === 'R1'
     && MEMORY_TOOL_RISK.mem_propose === 'R1'
     && MEMORY_TOOL_RISK.mem_proposals === 'R0'
@@ -371,36 +379,63 @@ await check('registers six tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_health === 'R0'
 })
 
-await check('mem_remember rejects kind=preference and points to agent-rag', async () => {
-  try {
-    await tools.get('mem_remember').execute({
-      subject: 'owner',
-      predicate: 'reply-style',
-      value: 'concise',
-      kind: 'preference',
-      source: 'user-confirmed',
-    })
-    return false
-  } catch (error) {
-    return error instanceof MemoryError && /agent-rag/.test(error.message)
-  }
+await check('local mem_remember accepts kind=preference (dsh owns it without agent-rag)', async () => {
+  const local = createMemoryStore(join(dir, 'pref-local.sqlite'))
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now })
+  const localTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const result = await localTools.get('mem_remember').execute({
+    subject: 'owner',
+    predicate: 'reply-style',
+    value: 'concise',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  const live = local.liveFacts({ scope: 'global' })
+  local.close()
+  return result.written === true
+    && live.some((fact) => fact.kind === 'preference' && fact.value === 'concise')
 })
 
-await check('mem_propose rejects kind=preference', async () => {
-  try {
-    await tools.get('mem_propose').execute({
-      subject: 'owner',
-      predicate: 'reply-style',
-      value: 'concise',
-      kind: 'preference',
-      source: 'inferred',
-      confidence: 0.8,
-      reason: 'observing the owner',
-    })
-    return false
-  } catch (error) {
-    return error instanceof MemoryError && /agent-rag/.test(error.message)
+const stubAgentProvider = {
+  name: 'agent-rag',
+  context: async () => ({ text: null, recordIds: [] }),
+  recall: async () => [],
+  remember: async (input) => ({ written: true, recordId: `rag-${input.title}`, reason: 'stub' }),
+  feedback: async () => ({ accepted: 1, reason: 'stub' }),
+}
+
+await check('agent-rag provider rejects kind=preference on propose/resolve', async () => {
+  const local = createMemoryStore(join(dir, 'pref-agent.sqlite'))
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider: stubAgentProvider })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const rejected = async (name) => {
+    try {
+      await agentTools.get(name).execute({
+        subject: 'owner',
+        predicate: 'reply-style',
+        value: 'concise',
+        kind: 'preference',
+        source: 'inferred',
+        confidence: 0.8,
+        reason: 'observing the owner',
+      })
+      return false
+    } catch (error) {
+      return error instanceof MemoryError && /agent-rag/.test(error.message)
+    }
   }
+  const proposeRejected = await rejected('mem_propose')
+  const remember = await agentTools.get('mem_remember').execute({
+    subject: 'owner',
+    predicate: 'reply-style',
+    value: 'concise',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  local.close()
+  return proposeRejected && remember.written === true && remember.factId === 'rag-owner.reply-style'
 })
 
 await check('mem_remember writes a verified path fact', async () => {
@@ -649,7 +684,7 @@ await check('an expired proposal cannot be confirmed', async () => {
     && store.liveFacts({ subject: 'proposal-expired' }).length === 0
 })
 
-await check('mem_resolve confirm refuses a legacy preference proposal', async () => {
+await check('local mem_resolve confirms a legacy preference proposal', async () => {
   const legacy = store.insertProposal({
     fact: prepareFact({
       subject: 'legacy-preference',
@@ -662,14 +697,11 @@ await check('mem_resolve confirm refuses a legacy preference proposal', async ()
     expiresAt: '2027-01-01T00:00:00.000Z',
     supersedes: null,
   })
-  try {
-    await tools.get('mem_resolve').execute({ id: legacy.id, decision: 'confirm' })
-    return false
-  } catch (error) {
-    return error instanceof MemoryError
-      && /agent-rag/.test(error.message)
-      && store.getProposal(legacy.id)?.status === 'pending'
-  }
+  const value = await tools.get('mem_resolve').execute({ id: legacy.id, decision: 'confirm' })
+  return value.resolved === true
+    && value.status === 'confirmed'
+    && store.getProposal(legacy.id)?.status === 'confirmed'
+    && store.liveFacts({ subject: 'legacy-preference' }).some((fact) => fact.kind === 'preference')
 })
 
 await check('pending proposals survive a reopen and stay out of facts', () => {
@@ -1091,6 +1123,164 @@ await check('the fingerprint tracks the fact set and touch records the injection
     && injected.injectedAt === now.toISOString()
     && afterTouch.lastInjectedAt === now.toISOString()
     && grown.fingerprint !== before.fingerprint
+})
+
+// ---- Slice BR: memory provider (local default + agent-rag HTTP) --------------
+
+await check('provider config defaults to local and rejects a half-configured agent-rag', () => {
+  const local = readMemoryProviderConfig({})
+  let threw = false
+  try {
+    readMemoryProviderConfig({ DSH_WFXM_MEMORY_PROVIDER: 'agent-rag' })
+  } catch (error) {
+    threw = error instanceof Error && /DSH_WFXM_AGENT_RAG_URL/.test(error.message)
+  }
+  let invalid = false
+  try {
+    readMemoryProviderConfig({ DSH_WFXM_MEMORY_PROVIDER: 'cloud' })
+  } catch {
+    invalid = true
+  }
+  return local.provider === 'local' && local.agentRag === null && threw && invalid
+})
+
+await check('local provider renders facts with ids and recall ranks matches', async () => {
+  const s = createMemoryStore(join(dir, 'provider-local.sqlite'))
+  const release = seedFact(s, {
+    ...envFact(),
+    subject: 'release-branch',
+    predicate: 'policy',
+    value: 'always release',
+  })
+  seedFact(s, { ...envFact(), subject: 'disk', predicate: 'usage', value: '42%' })
+  const provider = createLocalMemoryProvider({ store: s })
+  const block = await provider.context({})
+  const hits = await provider.recall({ text: 'release branch' })
+  s.close()
+  return block.text?.includes('[user]') === true
+    && block.text.includes('release-branch')
+    && block.recordIds.length === 2
+    && block.recordIds.includes(release.id)
+    && hits.length === 1
+    && hits[0].id === release.id
+    && hits[0].title === 'release-branch.policy'
+})
+
+await check('local provider remember/feedback keep the local contract', async () => {
+  const s = createMemoryStore(join(dir, 'provider-remember.sqlite'))
+  const provider = createLocalMemoryProvider({ store: s })
+  const stored = await provider.remember({
+    scope: 'user',
+    kind: 'preference',
+    title: 'reply-style',
+    text: '先结论后细节',
+  })
+  const feedback = await provider.feedback({ recordIds: [stored.recordId], action: 'adopted' })
+  const live = s.liveFacts({ scope: 'global' })
+  s.close()
+  return stored.written === true
+    && stored.recordId !== null
+    && live.some((fact) => fact.kind === 'preference' && fact.value === '先结论后细节')
+    && feedback.accepted === 0
+    && /no recall scoring/.test(feedback.reason)
+})
+
+await check('agent-rag provider maps context/recall/remember/feedback over HTTP', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push({ url: String(url), auth: init.headers.authorization, body })
+    if (String(url).endsWith('/v1/context')) {
+      return new Response(JSON.stringify({
+        text: '## memory\n- release branch',
+        userHits: [{ record: { id: 'u1' } }],
+        projectHits: [{ record: { id: 'p1' } }],
+      }), { status: 200 })
+    }
+    if (String(url).endsWith('/v1/recall')) {
+      return new Response(JSON.stringify({
+        hits: [{ record: { id: 'r1', scope: 'user', kind: 'preference', title: 't', text: 'v' } }],
+      }), { status: 200 })
+    }
+    if (String(url).endsWith('/v1/remember')) {
+      return new Response(JSON.stringify({ record: { id: 'new-1' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ accepted: 1, duplicates: 0 }), { status: 200 })
+  }
+  const provider = createAgentRagProvider({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  const block = await provider.context({ goal: '发布', projectId: 'prj' })
+  const hits = await provider.recall({ text: 'release', projectId: 'prj', limit: 3 })
+  const stored = await provider.remember({ scope: 'user', kind: 'preference', title: 't', text: 'v' })
+  const feedback = await provider.feedback({ recordIds: ['u1'], action: 'adopted', note: 'ok' })
+  await provider.feedback({ recordIds: ['p1'], action: 'ignored' })
+  return block.text === '## memory\n- release branch'
+    && block.recordIds.join(',') === 'u1,p1'
+    && hits.length === 1
+    && hits[0].id === 'r1'
+    && stored.recordId === 'new-1'
+    && feedback.accepted === 1
+    && calls[0].auth === 'Bearer tok'
+    && calls[0].body.ownerId === 'owner-1'
+    && calls[0].body.goal === '发布'
+    && calls[0].body.maxChars === 1200
+    && calls[1].body.limit === 3
+    && calls[3].body.action === 'adopted'
+    && calls[3].body.surface === 'inject'
+    && calls[4].body.action === 'ignored'
+})
+
+await check('plugin context skips records already injected by the executor', async () => {
+  const applyDb = join(dir, 'apply-memory.sqlite')
+  const seeded = createMemoryStore(applyDb)
+  const injected = seedFact(seeded, {
+    ...envFact(),
+    subject: 'injected-fact',
+    predicate: 'value',
+    value: 'already-in-prompt',
+  })
+  seedFact(seeded, {
+    ...envFact(),
+    subject: 'remaining-fact',
+    predicate: 'value',
+    value: 'still-needed',
+  })
+  seeded.close()
+
+  const previous = {
+    db: process.env.DSH_WFXM_AUDIT_DB,
+    provider: process.env.DSH_WFXM_MEMORY_PROVIDER,
+    ids: process.env.DSH_WFXM_MEMORY_INJECTED_IDS,
+  }
+  process.env.DSH_WFXM_AUDIT_DB = applyDb
+  process.env.DSH_WFXM_MEMORY_PROVIDER = 'local'
+  process.env.DSH_WFXM_MEMORY_INJECTED_IDS = injected.id
+  const contexts = []
+  apply({
+    tools: { register: () => {} },
+    systemPrompt: { context: (entry) => contexts.push(entry) },
+    logger: {},
+  })
+  const text = contexts.length === 1 && typeof contexts[0].text === 'function'
+    ? contexts[0].text()
+    : ''
+  for (const [key, value] of Object.entries({
+    DSH_WFXM_AUDIT_DB: previous.db,
+    DSH_WFXM_MEMORY_PROVIDER: previous.provider,
+    DSH_WFXM_MEMORY_INJECTED_IDS: previous.ids,
+  })) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  return contexts.length === 1
+    && contexts[0].name === 'dsh-wfxm:memory'
+    && text.includes('remaining-fact')
+    && !text.includes('injected-fact')
 })
 
 store.close()

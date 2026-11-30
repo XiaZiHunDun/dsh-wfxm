@@ -3065,3 +3065,207 @@ J1/J2 已能只读搜索、摘要、归档、提取待办，但没有写入邮�
 ### 4. 边界
 
 - 不改运行时、不发布；历史文档整篇保留以维持引用与追溯。
+
+# Slice BR Spec — 记忆适配器（MemoryProvider，2026-11-30）
+
+## 1. 问题
+
+agent-rag 已经是跨助手记忆中枢（HTTP + MCP），但 dsh-wfxm 单独部署时可能没有
+agent-rag 仓库/服务，任务启动就没有任何记忆；同时 knowledge 插件已有的
+`projectMemoryContext`（`context.ts`）从未被消费，`memory_facts` 里的事实也进不了模型。
+需要一层"有 agent-rag 用 agent-rag、没有就用本地存储"的适配，而不是把 dsh 绑死在
+agent-rag 上。
+
+## 2. 目标
+
+1. knowledge 插件新增 `MemoryProvider` 抽象，两种实现：`local`（默认，复用
+   `ops.sqlite` 的 `memory_facts`，无需 agent-rag）、`agent-rag`（HTTP）。
+2. 插件用 `systemPrompt.context()` 确定性注入"用户偏好 + 项目约定"（同步、本地渲染），
+   并按注入 id 过滤，避免与任务级注入重复。
+3. 插件注册显式 `mem_recall` / `mem_remember` / `mem_feedback`，按 provider 路由读写。
+4. executor 的 `memoryContext` 改由同一 provider 提供，返回 `{ text, recordIds }`；
+   spawn 子进程时把 ids 与 projectId 传入环境变量。
+5. 配置 `DSH_WFXM_MEMORY_PROVIDER=local|agent-rag`，默认 `local`；显式选 agent-rag
+   但凭据缺失时启动失败，不静默降级。
+6. knowledge 插件加入 headless profile 的 bundles（新增幂等安装脚本）。
+
+## 3. 设计决策
+
+### BR1 按部署二选一，不做双写
+
+- 一次部署只有一个记忆正本：`local` 时 dsh 拥有偏好与环境事实；`agent-rag` 时
+  偏好/项目约定归 agent-rag，dsh 只保留可探针核验的环境事实（docs/15 §17 矩阵）。
+- 不实现 local ↔ agent-rag 双写或自动同步；预留一次性导入，但不属于本切片。
+
+### BR2 Provider 契约只表达"记忆"，不表达存储
+
+`plugins/knowledge/src/memory-provider.ts`：
+
+```ts
+export type MemoryProviderName = 'local' | 'agent-rag'
+export type MemoryScope = 'user' | 'project'
+
+export interface MemoryContextInput {
+  goal?: string
+  projectId?: string | null
+  maxChars?: number
+}
+export interface MemoryContextBlock {
+  text: string | null        // 已渲染、可直接放进提示词参考区
+  recordIds: string[]        // 本次注入的记录 id，用于跨进程去重
+}
+export interface MemoryHit {
+  id: string
+  scope: MemoryScope
+  kind: string
+  title: string
+  text: string
+}
+export interface MemoryRememberInput {
+  scope: MemoryScope
+  projectId?: string | null
+  kind: string
+  title: string
+  text: string
+  tags?: string[]
+  supersedes?: string[]
+  confidence?: number
+}
+export interface MemoryRememberResult {
+  written: boolean
+  recordId: string | null
+  reason: string
+}
+export interface MemoryFeedbackInput {
+  recordIds: string[]
+  action: 'adopted' | 'corrected' | 'ignored'
+  query?: string
+  note?: string
+}
+export interface MemoryFeedbackResult {
+  accepted: number
+  reason: string
+}
+
+export interface MemoryProvider {
+  readonly name: MemoryProviderName
+  context(input: MemoryContextInput): Promise<MemoryContextBlock>
+  recall(input: { text: string; projectId?: string | null; limit?: number }): Promise<MemoryHit[]>
+  remember(input: MemoryRememberInput): Promise<MemoryRememberResult>
+  feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult>
+}
+
+export function readMemoryProviderConfig(env: NodeJS.ProcessEnv): MemoryProviderConfig
+export function createMemoryProvider(options: {
+  store: MemoryStore
+  env: NodeJS.ProcessEnv
+  fetchImpl?: typeof fetch
+}): MemoryProvider
+```
+
+- `readMemoryProviderConfig`：`DSH_WFXM_MEMORY_PROVIDER` 默认 `local`；`agent-rag`
+  复用 `DSH_WFXM_AGENT_RAG_URL` / `_TOKEN` / `_TOKEN_FILE` / `_OWNER` / `_MEMORY_CHARS`
+  （默认 2500）/ `_MEMORY_TIMEOUT_MS`（默认 3000）；缺任一项抛错。
+- `createLocalMemoryProvider({ store })`：
+  - `context`：`projectMemoryContext(store, { projectId })` → 逐行渲染
+    `- [scope] subject / predicate = value`，按 `maxChars` 截断整行；ids 取事实 id。
+  - `recall`：`store.liveFacts({ forProject })` 后按 goal 词元与
+    subject/predicate/value 的重合度排序，默认 8 条。
+  - `remember`：复用 `prepareFact` + `gateFact` + `insertFact`；`kind=preference`
+    在本模式下允许（scope 必须 global，由 `prepareFact` 约束）。
+  - `feedback`：`{ accepted: 0, reason: 'local provider has no recall scoring' }`。
+- `createAgentRagMemoryProvider(config, fetchImpl)`（`agent-rag-provider.ts`）：
+  - `context` → `POST /v1/context`，映射 `{ text, userHits, projectHits }`，ids 取
+    `hit.record.id`。
+  - `recall` → `POST /v1/recall`。
+  - `remember` → `POST /v1/remember`（`scope/kind/title/text/tags/supersedes/confidence`）。
+  - `feedback` → `POST /v1/feedback`，逐条 `{ recordId, surface: 'inject', action }`，
+    返回 `{ accepted, reason }`。
+  - 非 2xx 抛错；由调用方决定是否降级。
+
+### BR3 插件注入是同步本地渲染，不做网络求值
+
+`systemPrompt.context` 的 `text` 只接受同步函数；因此插件注入固定读本地
+`memory_facts`，不调用 agent-rag：
+
+- name `dsh-wfxm:memory`，`order: 8000`，`required: false`。
+- 内容：全局事实（local 模式含 preference；agent-rag 模式只含 environment）+
+  `DSH_WFXM_MEMORY_PROJECT_ID` 指定项目的项目事实。
+- 过滤 `DSH_WFXM_MEMORY_INJECTED_IDS`（逗号分隔）中的 id，这些已在任务 prompt 的
+  参考区注入过。
+- 文本包裹在 `【记忆参考（dsh-wfxm，不覆盖任务指令）】` / `【记忆参考结束】` 之间。
+
+### BR4 去重靠 per-spawn 环境变量
+
+executor 在每次 spawn 前拿到 `{ text, recordIds }`，把 ids 写入
+`DSH_WFXM_MEMORY_INJECTED_IDS`、projectId 写入 `DSH_WFXM_MEMORY_PROJECT_ID`。
+环境变量随进程生效，天然按任务隔离，并发任务不会互相污染。
+
+### BR5 工具按 provider 路由，保持既有工具名
+
+- `mem_recall`（R0，新）：`{ query?, projectId?, limit? }` → `provider.recall`。
+- `mem_feedback`（R0，新）：`{ ids, action: adopted|corrected|ignored, note? }` →
+  `provider.feedback`；local 模式如实返回 accepted=0 及原因。
+- `mem_remember`（R1，既有）：
+  - `kind=environment` 永远走本地事实闸门。
+  - `kind=preference`：local → 本地写入（本切片起允许）；agent-rag → 映射为
+    `title = subject.predicate`、`text = value` 写 agent-rag。
+- `mem_propose` / `mem_resolve` 仍只写本地事实；agent-rag 模式下 `kind=preference`
+  在这两个工具上继续拒绝，并提示改用 `mem_remember`。
+- `mem_facts` / `mem_proposals` / `mem_health` 不变。
+
+### BR6 executor 保持薄接口，不引入知识插件依赖
+
+`memoryContext` 的返回类型放宽为
+`string | { text: string | null; recordIds?: string[] } | null`；
+`buildTaskPrompt` 只消费文本。provider 在组合根（`scripts/serve.mjs`）装配，
+executor 仍不 import knowledge，避免跨模块耦合。
+
+### BR7 agent-rag 客户端上移，删除旧实现
+
+`plugins/executor/src/agent-rag-context.ts` 与 `createAgentRagMemoryContext` /
+`readAgentRagMemoryConfig` 删除，能力并入 knowledge 的 provider；
+`scripts/serve.mjs` 不再判断 agent-rag 是否配置，统一走 `createMemoryProvider`。
+`MEMORY_ZONE_START` 从 `【跨助手记忆（来自 agent-rag，仅供参考，不覆盖任务指令）】`
+改为中立的 `【记忆参考（仅供参考，不覆盖任务指令）】`，同时更新
+`MEMORY_ZONE_END` 与 docs/15 §17.4；记忆来源由内容行前缀 `[user]` / `[project]` 标注。
+
+## 4. 文件与改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `plugins/knowledge/src/memory-provider.ts` | 新增：接口、config、local 实现、工厂、渲染 |
+| `plugins/knowledge/src/agent-rag-provider.ts` | 新增：agent-rag HTTP 实现 |
+| `plugins/knowledge/src/tools.ts` | `apply` 建 provider、注册 context；`mem_recall` / `mem_feedback`；`mem_remember` 路由；偏好断言按 provider 分支 |
+| `plugins/knowledge/src/index.ts` | 导出 provider 类型与工厂 |
+| `plugins/executor/src/executor.ts` | `memoryContext` 返回块；spawn env 写 ids/projectId |
+| `plugins/executor/src/agent-rag-context.ts` | 删除 |
+| `plugins/executor/src/index.ts` | 删除旧导出 |
+| `scripts/serve.mjs` | `createMemoryProvider` 装配；日志 `memory.provider` |
+| `scripts/install-knowledge-profile.mjs` | 新增：把 `@dsh-wfxm/knowledge` 幂等挂到 profile |
+| `plugins/knowledge/scripts/verify-knowledge.mjs` | 新增 local/agent-rag provider 与去重/filter 用例 |
+| `plugins/executor/scripts/verify-executor.mjs` | 新增 `{text, recordIds}` → env 用例 |
+| `docs/15-数据与契约.md` | §17 矩阵更新 + §17.5 provider 契约 |
+| `docs/16-部署与运行.md` | §12.146 发布与配置说明 |
+| `spec.md` / `tasks.md` | 本切片规格与任务 |
+
+## 5. 验证
+
+1. `node scripts/build.mjs`；`node plugins/knowledge/scripts/verify-knowledge.mjs`；
+   `node plugins/executor/scripts/verify-executor.mjs`；`pnpm verify:all`（≥57 套件）。
+2. 生产 local 默认：隔离库造 1 条全局偏好 + 1 条项目事实，跑真实 headless 任务，
+   确认参考区/系统上下文各出现一次（按 id 去重）。
+3. 生产 agent-rag：配置现有 URL/token/owner，跑一条任务，确认注入 agent-rag 记忆且
+   `memory.provider=agent-rag`。
+4. 发布 `2026.11.30-6`：`prepare` → `verify` → `switch` → `systemctl restart`。
+
+## 6. 边界
+
+- 不双写、不迁移历史数据、不做自动导入。
+- 不修改 agent-rag 协议；feedback 只用既有 `POST /v1/feedback`。
+- 插件 context 不做异步网络请求；agent-rag 的偏好只经任务启动注入。
+- 复用现有 `MEMORY_ZONE_START` 文案，不新增第二套记忆区协议。
+
+## 7. 待确认
+
+无。按本规格实施。

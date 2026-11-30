@@ -15,12 +15,24 @@ import { createPathProbe } from './probes.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
 import { createMemoryStore, type MemoryStore } from './store.js'
 import { DEFAULT_ENVIRONMENT_PREDICATES, gateFact, type FactProbe } from './verify.js'
+import {
+  DEFAULT_MEMORY_CHARS,
+  createLocalMemoryProvider,
+  createMemoryProvider,
+  renderMemoryFacts,
+  type MemoryProvider,
+  type MemoryProviderName,
+} from './memory-provider.js'
 
 /** Plugin name registered with the dsh Loader. */
 export const name = 'dsh-wfxm-knowledge'
 
-/** Host services this plugin consumes. */
-export const inject = ['tools']
+/**
+ * Host services this plugin consumes. `systemPrompt` is required (not probed)
+ * because cordis refuses an undeclared service read; the plugin is mounted in
+ * the headless profile, which always provides it.
+ */
+export const inject = ['tools', 'systemPrompt']
 
 /**
  * Risk baseline per tool (11 §九·补 A):
@@ -29,6 +41,8 @@ export const inject = ['tools']
  */
 export const MEMORY_TOOL_RISK = {
   mem_facts: 'R0',
+  mem_recall: 'R0',
+  mem_feedback: 'R0',
   mem_remember: 'R1',
   mem_propose: 'R1',
   mem_proposals: 'R0',
@@ -45,8 +59,11 @@ export const MEMORY_TOOL_PORT = 'Memory'
 const PREFERENCE_OWNER_MESSAGE =
   'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment facts only.'
 
-function assertDshFactKind(kind: FactKind): void {
-  if (kind === 'preference') throw new MemoryError('invalid-fact', PREFERENCE_OWNER_MESSAGE)
+/** dsh owns preferences only in the default `local` deployment (Slice BR). */
+function assertDshFactKind(kind: FactKind, provider: MemoryProviderName = 'local'): void {
+  if (kind === 'preference' && provider === 'agent-rag') {
+    throw new MemoryError('invalid-fact', PREFERENCE_OWNER_MESSAGE)
+  }
 }
 
 interface Logger {
@@ -54,8 +71,19 @@ interface Logger {
   warn?(...args: unknown[]): void
 }
 
+/** Structural twin of the `systemPrompt` service; no dsh package import. */
+interface SystemPromptLike {
+  context(entry: {
+    name: string
+    order: number
+    required: boolean
+    text: string | ((context: unknown) => string)
+  }): unknown
+}
+
 interface ContextLike {
   tools?: { register(tool: ToolDefinition): void }
+  systemPrompt?: SystemPromptLike
   logger?: Logger
   effect?(run: () => () => void): unknown
   on?(event: string, handler: () => void): void
@@ -67,6 +95,10 @@ export interface MemoryToolsDeps {
   probe?: FactProbe
   predicates?: readonly string[]
   now?: () => Date
+  /** Routing target for recall / remember(preference) / feedback. Defaults to local. */
+  provider?: MemoryProvider
+  /** Injected for tests; defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv
 }
 
 /** Same ops database as governance/svcops (single `ops.sqlite`, docs/15 §二). */
@@ -223,6 +255,37 @@ const RESOLVE_SCHEMA = {
   },
 } as const
 
+const HIT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    scope: { type: 'string', required: true },
+    kind: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    text: { type: 'string', required: true },
+  },
+} as const
+
+const RECALL_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    provider: { type: 'string', required: true },
+    total: { type: 'integer', required: true },
+    hits: { type: 'array', required: true, items: HIT_SCHEMA },
+  },
+} as const
+
+const FEEDBACK_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    accepted: { type: 'integer', required: true },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
 /** A proposal stores exactly the `PreparedFact` columns, so confirmation reuses the gate. */
 function factOf(proposal: MemoryProposal): PreparedFact {
   return {
@@ -290,6 +353,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     throw new Error('knowledge: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
   const now = deps.now ?? (() => new Date())
+  const provider: MemoryProvider = deps.provider ?? createLocalMemoryProvider({
+    store: deps.store,
+    ...deps.probe === undefined ? {} : { probe: deps.probe },
+    ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
+  })
+  const providerName: MemoryProviderName = provider.name
 
   registry.register(defineTool({
     name: 'mem_facts',
@@ -345,12 +414,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   registry.register(defineTool({
     name: 'mem_remember',
-    description: 'Write one fact card (module ⑥) when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference is rejected (its owner is agent-rag). Pass `supersedes` to replace an existing fact; rows are never deleted.',
+    description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference writes a local fact in the default deployment; when the agent-rag provider is active it is recorded there instead (dsh owns preferences only in local mode). Pass `supersedes` to replace an existing fact; rows are never deleted.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The asserted value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag and rejected here.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = owner-stated, stored locally by default or in agent-rag when that provider is active.' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
       projectId: { type: 'string', description: 'Required when scope=project.' },
@@ -371,12 +440,30 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }],
     },
     async execute(args) {
-      assertDshFactKind(args.kind as FactKind)
+      const kind = args.kind as FactKind
+      if (kind === 'preference' && providerName === 'agent-rag') {
+        const stored = await provider.remember({
+          scope: 'user',
+          kind: 'preference',
+          title: `${args.subject}.${args.predicate}`,
+          text: args.value,
+          ...args.confidence === undefined ? {} : { confidence: args.confidence },
+        })
+        return {
+          written: stored.written,
+          decision: stored.written ? 'allow' : 'reject',
+          reason: stored.reason,
+          factId: stored.recordId,
+          superseded: false,
+          redactions: 0,
+        }
+      }
+      assertDshFactKind(kind, providerName)
       const prepared = prepareFact({
         subject: args.subject,
         predicate: args.predicate,
         value: args.value,
-        kind: args.kind as FactKind,
+        kind,
         source: args.source as FactSource,
         ...args.scope === undefined ? {} : { scope: args.scope as FactScope },
         ...args.projectId === undefined ? {} : { projectId: args.projectId },
@@ -435,13 +522,77 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
   }))
 
   registry.register(defineTool({
+    name: 'mem_recall',
+    description: 'Recall memory through the active provider: local fact cards by default, agent-rag records when DSH_WFXM_MEMORY_PROVIDER=agent-rag. Read-only. Use this before asking the owner to repeat a preference or project convention.',
+    parameters: {
+      query: { type: 'string', description: 'What to look for. Empty lists the most recent records (local) or lets agent-rag rank by recency.' },
+      projectId: { type: 'string', description: 'Project scope. Defaults to the task project when the host passed one.' },
+      limit: { type: 'integer', description: 'Max hits, 1-50. Defaults to 8.' },
+    },
+    output: {
+      schema: RECALL_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.total === 0
+          ? `no memory hits (${value.provider})`
+          : value.hits
+            .map((hit) => `- ${hit.id} [${hit.scope}/${hit.kind}] ${hit.title}: ${hit.text}`)
+            .join('\n'),
+      }],
+    },
+    async execute(args) {
+      const projectId = args.projectId ?? deps.env?.DSH_WFXM_MEMORY_PROJECT_ID ?? null
+      const hits = await provider.recall({
+        text: args.query ?? '',
+        projectId,
+        ...args.limit === undefined ? {} : { limit: args.limit },
+      })
+      return { provider: providerName, total: hits.length, hits }
+    },
+  }))
+
+  registry.register(defineTool({
+    name: 'mem_feedback',
+    description: 'Report whether injected memory was useful. agent-rag records adoption/correction/dismissal per record id; the local provider has no recall scoring and returns accepted=0 with a reason. Read-only by design (it never rewrites facts).',
+    parameters: {
+      ids: {
+        type: 'array',
+        required: true,
+        items: { type: 'string' },
+        description: 'Record ids from mem_recall or from the memory block (1-50).',
+      },
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['adopted', 'corrected', 'ignored'],
+        description: 'adopted = used as-is; corrected = used after the owner fixed it; ignored = irrelevant.',
+      },
+      note: { type: 'string', description: 'Optional short reason, never the full conversation.' },
+    },
+    output: {
+      schema: FEEDBACK_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: `feedback accepted ${value.accepted}: ${value.reason}`,
+      }],
+    },
+    async execute(args) {
+      return provider.feedback({
+        recordIds: args.ids.slice(0, 50),
+        action: args.action as 'adopted' | 'corrected' | 'ignored',
+        ...args.note === undefined ? {} : { note: args.note },
+      })
+    },
+  }))
+
+  registry.register(defineTool({
     name: 'mem_propose',
     description: 'Propose one fact for the owner to confirm (G5 memory maintenance). Use this for inferred or observed facts the owner has not explicitly asked to store; when the owner already said "记住 X", write it with mem_remember instead. Nothing is written now: tell the owner the proposal id, and when they answer "记住 <id>"/"不记 <id>" call mem_resolve. An identical live fact returns duplicate; a different live value returns conflict and will supersede on confirm; two or more different live values must be cleaned up first.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The proposed value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag and rejected here.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag when that provider is active, and stored locally otherwise.' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       reason: { type: 'string', required: true, description: 'Why this is worth remembering, shown to the owner.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
@@ -465,7 +616,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }],
     },
     async execute(args) {
-      assertDshFactKind(args.kind as FactKind)
+      assertDshFactKind(args.kind as FactKind, providerName)
       const at = now()
       const prepared = prepareFact({
         subject: args.subject,
@@ -648,7 +799,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }
 
       const fact = factOf(proposal)
-      assertDshFactKind(fact.kind)
+      assertDshFactKind(fact.kind, providerName)
       const gate = await gateFact(fact, {
         ...deps.probe === undefined ? {} : { probe: deps.probe },
         ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
@@ -709,14 +860,61 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
   }))
 }
 
-/** Bundle entry point: open the memory store, then register the tools. */
+interface MemoryContextOptions {
+  store: MemoryStore
+  env: NodeJS.ProcessEnv
+  providerName: MemoryProviderName
+  maxChars?: number
+}
+
+/**
+ * Always-on reference block (Slice BR). Synchronous on purpose: the prompt
+ * assembler evaluates provider text without awaiting, so agent-rag memory is
+ * injected per task by the executor instead of here. Ids already injected by
+ * the executor are skipped, keeping one record from appearing twice.
+ */
+function registerMemoryContext(systemPrompt: SystemPromptLike, options: MemoryContextOptions): void {
+  const injected = new Set(
+    (options.env.DSH_WFXM_MEMORY_INJECTED_IDS ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item !== ''),
+  )
+  const projectId = options.env.DSH_WFXM_MEMORY_PROJECT_ID?.trim()
+  const maxChars = options.maxChars ?? DEFAULT_MEMORY_CHARS
+  systemPrompt.context({
+    name: 'dsh-wfxm:memory',
+    order: 8000,
+    required: false,
+    text: () => {
+      const facts = projectId === undefined || projectId === ''
+        ? options.store.liveFacts({ scope: 'global' })
+        : options.store.liveFacts({ forProject: projectId })
+      const visible = facts.filter((fact) =>
+        (options.providerName === 'local' || fact.kind === 'environment')
+        && !injected.has(fact.id))
+      return renderMemoryFacts(visible, maxChars).text ?? ''
+    },
+  })
+}
+
+/** Bundle entry point: open the memory store, pick the provider, register tools. */
 export function apply(ctx: ContextLike): void {
+  const env = process.env
   const store = createMemoryStore(memoryDbPath())
+  const probe = createPathProbe()
+  const provider = createMemoryProvider({ store, env, probe })
   ctx.logger?.info?.(`[knowledge] memory store ready at ${memoryDbPath()}`)
+  ctx.logger?.info?.(`[knowledge] memory provider: ${provider.name}`)
   // cordis has no `dispose` event; fiber-bound effects run on plugin unload.
   ctx.effect?.(() => () => store.close())
   ctx.logger?.info?.(
     `[knowledge] write gate probes: path only; predicates beyond ${DEFAULT_ENVIRONMENT_PREDICATES.join('/')} stay unverified`,
   )
-  registerMemoryTools(ctx, { store, probe: createPathProbe() })
+  if (ctx.systemPrompt !== undefined) {
+    registerMemoryContext(ctx.systemPrompt, { store, env, providerName: provider.name })
+  } else {
+    ctx.logger?.warn?.('[knowledge] systemPrompt service missing; memory context not injected')
+  }
+  registerMemoryTools(ctx, { store, probe, provider, env })
 }

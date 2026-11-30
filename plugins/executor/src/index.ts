@@ -9,11 +9,6 @@ export {
   MAX_ATTACHMENTS,
   NEED_INPUT_MARKER,
 } from './executor.js'
-export {
-  createAgentRagMemoryContext,
-  readAgentRagMemoryConfig,
-} from './agent-rag-context.js'
-export type { AgentRagMemoryConfig } from './agent-rag-context.js'
 export { BUILTIN_EXPERTS, createExpertExecutor } from './expert.js'
 export type {
   ExpertAdapter,
@@ -31,6 +26,8 @@ export type {
   ExecOutcome,
   ExecSuccess,
   ExecutorHooks,
+  ExecutorMemoryBlock,
+  ExecutorMemoryContext,
   ExecutorTaskRef,
   FailureKind,
   TaskExecutorFn,

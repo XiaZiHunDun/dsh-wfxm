@@ -38,6 +38,34 @@ export type {
   ProposalStatus,
 } from './proposals.js'
 export { PROPOSAL_TTL_DAYS, formatPendingProposals, proposalExpiry } from './proposals.js'
+export type {
+  AgentRagMemoryConfig,
+  CreateMemoryProviderOptions,
+  LocalMemoryProviderOptions,
+  MemoryContextBlock,
+  MemoryContextInput,
+  MemoryFeedbackInput,
+  MemoryFeedbackResult,
+  MemoryHit,
+  MemoryProvider,
+  MemoryProviderConfig,
+  MemoryProviderName,
+  MemoryRecallInput,
+  MemoryRememberInput,
+  MemoryRememberResult,
+  MemoryScope,
+} from './memory-provider.js'
+export {
+  DEFAULT_MEMORY_CHARS,
+  DEFAULT_MEMORY_TIMEOUT_MS,
+  MEMORY_BLOCK_END,
+  MEMORY_BLOCK_START,
+  createLocalMemoryProvider,
+  createMemoryProvider,
+  readMemoryProviderConfig,
+  renderMemoryFacts,
+} from './memory-provider.js'
+export { createAgentRagProvider } from './agent-rag-provider.js'
 export {
   MEMORY_TOOL_PORT,
   MEMORY_TOOL_RISK,

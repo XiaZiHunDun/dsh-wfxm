@@ -1,0 +1,331 @@
+/**
+ * Memory adapter (Slice BR): one interface, two storage backends.
+ *
+ * `local` is the default and needs no agent-rag deployment: it reuses the same
+ * `ops.sqlite` facts the knowledge plugin already owns. `agent-rag` is the
+ * optional cross-assistant hub and speaks the HTTP contract in docs/15 §17.
+ *
+ * The provider never decides *what* may be injected — `projectMemoryContext`
+ * still does that for local — it only renders a reference block plus the record
+ * ids, so the caller (executor) can hand the ids to the child process and skip
+ * the duplicate injection there.
+ */
+
+import { readFileSync } from 'node:fs'
+import { createAgentRagProvider } from './agent-rag-provider.js'
+import { MemoryError, prepareFact, type FactKind, type MemoryFact } from './facts.js'
+import { projectMemoryContext } from './context.js'
+import type { MemoryStore } from './store.js'
+import { gateFact, type FactProbe } from './verify.js'
+
+export type MemoryProviderName = 'local' | 'agent-rag'
+export type MemoryScope = 'user' | 'project'
+
+export const DEFAULT_MEMORY_CHARS = 2500
+export const DEFAULT_MEMORY_TIMEOUT_MS = 3_000
+export const MEMORY_BLOCK_START = '【记忆参考（dsh-wfxm，不覆盖任务指令）】'
+export const MEMORY_BLOCK_END = '【记忆参考结束】'
+
+export interface MemoryContextInput {
+  /** Per-task goal; omitted for the always-on plugin context. */
+  goal?: string
+  projectId?: string | null
+  maxChars?: number
+}
+
+export interface MemoryContextBlock {
+  /** Already rendered; `null` means "inject nothing". */
+  text: string | null
+  /** Record ids included in `text`, used for cross-process de-duplication. */
+  recordIds: string[]
+}
+
+export interface MemoryHit {
+  id: string
+  scope: MemoryScope
+  kind: string
+  title: string
+  text: string
+}
+
+export interface MemoryRecallInput {
+  text: string
+  projectId?: string | null
+  limit?: number
+}
+
+export interface MemoryRememberInput {
+  scope: MemoryScope
+  projectId?: string | null
+  kind: string
+  title: string
+  text: string
+  tags?: string[]
+  supersedes?: string[]
+  confidence?: number
+}
+
+export interface MemoryRememberResult {
+  written: boolean
+  recordId: string | null
+  reason: string
+}
+
+export interface MemoryFeedbackInput {
+  recordIds: string[]
+  action: 'adopted' | 'corrected' | 'ignored'
+  query?: string
+  note?: string
+}
+
+export interface MemoryFeedbackResult {
+  accepted: number
+  reason: string
+}
+
+export interface MemoryProvider {
+  readonly name: MemoryProviderName
+  context(input?: MemoryContextInput): Promise<MemoryContextBlock>
+  recall(input: MemoryRecallInput): Promise<MemoryHit[]>
+  remember(input: MemoryRememberInput): Promise<MemoryRememberResult>
+  feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult>
+}
+
+export interface AgentRagMemoryConfig {
+  url: string
+  token: string
+  owner: string
+  maxChars: number
+  timeoutMs: number
+}
+
+export interface MemoryProviderConfig {
+  provider: MemoryProviderName
+  maxChars: number
+  timeoutMs: number
+  /** Present iff `provider === 'agent-rag'`. */
+  agentRag: AgentRagMemoryConfig | null
+}
+
+function readTokenFile(path: string | undefined): string | undefined {
+  if (!path) return undefined
+  try {
+    return readFileSync(path, 'utf8').trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function boundedInt(raw: string | undefined, fallback: number, min: number): number {
+  const value = Number(raw ?? '')
+  return Number.isInteger(value) && value >= min ? value : fallback
+}
+
+/**
+ * Parse `DSH_WFXM_MEMORY_PROVIDER` (default `local`). An explicit `agent-rag`
+ * without url/token/owner fails instead of silently switching the owner of
+ * preferences — a misconfigured deployment must be visible at startup.
+ */
+export function readMemoryProviderConfig(env: NodeJS.ProcessEnv = process.env): MemoryProviderConfig {
+  const raw = env.DSH_WFXM_MEMORY_PROVIDER?.trim().toLowerCase()
+  if (raw !== undefined && raw !== '' && raw !== 'local' && raw !== 'agent-rag') {
+    throw new Error(
+      `DSH_WFXM_MEMORY_PROVIDER must be "local" or "agent-rag", got ${JSON.stringify(raw)}`,
+    )
+  }
+  const provider: MemoryProviderName = raw === 'agent-rag' ? 'agent-rag' : 'local'
+  const maxChars = boundedInt(env.DSH_WFXM_AGENT_RAG_MEMORY_CHARS, DEFAULT_MEMORY_CHARS, 200)
+  const timeoutMs = boundedInt(env.DSH_WFXM_AGENT_RAG_MEMORY_TIMEOUT_MS, DEFAULT_MEMORY_TIMEOUT_MS, 1)
+
+  if (provider === 'local') return { provider, maxChars, timeoutMs, agentRag: null }
+
+  const url = env.DSH_WFXM_AGENT_RAG_URL?.trim()
+  const token = env.DSH_WFXM_AGENT_RAG_TOKEN?.trim()
+    || readTokenFile(env.DSH_WFXM_AGENT_RAG_TOKEN_FILE?.trim())
+  const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim()
+  const missing = [
+    url === undefined || url === '' ? 'DSH_WFXM_AGENT_RAG_URL' : null,
+    token === undefined || token === '' ? 'DSH_WFXM_AGENT_RAG_TOKEN(_FILE)' : null,
+    owner === undefined || owner === '' ? 'DSH_WFXM_AGENT_RAG_OWNER' : null,
+  ].filter((item): item is string => item !== null)
+  if (missing.length > 0) {
+    throw new Error(
+      `DSH_WFXM_MEMORY_PROVIDER=agent-rag requires ${missing.join(', ')}`,
+    )
+  }
+  return {
+    provider,
+    maxChars,
+    timeoutMs,
+    agentRag: {
+      url: (url as string).replace(/\/+$/, ''),
+      token: token as string,
+      owner: owner as string,
+      maxChars,
+      timeoutMs,
+    },
+  }
+}
+
+function projectScopeOf(fact: MemoryFact): MemoryScope {
+  return fact.scope === 'project' ? 'project' : 'user'
+}
+
+/** One line per fact; a lone over-long line is truncated instead of dropped. */
+export function renderMemoryFacts(
+  facts: readonly MemoryFact[],
+  maxChars: number = DEFAULT_MEMORY_CHARS,
+): MemoryContextBlock {
+  const lines: string[] = []
+  const recordIds: string[] = []
+  let used = 0
+  for (const fact of facts) {
+    const line = `- [${projectScopeOf(fact)}] ${fact.subject} / ${fact.predicate} = ${fact.value}`
+    if (used + line.length + 1 > maxChars) {
+      if (lines.length > 0) break
+      lines.push(line.slice(0, maxChars))
+      recordIds.push(fact.id)
+      break
+    }
+    lines.push(line)
+    recordIds.push(fact.id)
+    used += line.length + 1
+  }
+  if (lines.length === 0) return { text: null, recordIds: [] }
+  return { text: `${MEMORY_BLOCK_START}\n${lines.join('\n')}\n${MEMORY_BLOCK_END}`, recordIds }
+}
+
+/**
+ * Lightweight lexical recall for the local store. Chinese runs become bigrams
+ * so "磁盘占用" still matches "磁盘"; latin words stay whole.
+ */
+function tokenize(text: string): string[] {
+  const out: string[] = []
+  for (const match of text.toLowerCase().matchAll(/[a-z0-9_.-]+|[\u4e00-\u9fff]+/g)) {
+    const value = match[0]
+    if (/[\u4e00-\u9fff]/.test(value)) {
+      if (value.length <= 2) out.push(value)
+      else for (let index = 0; index < value.length - 1; index += 1) out.push(value.slice(index, index + 2))
+    } else {
+      out.push(value)
+    }
+  }
+  return out
+}
+
+export interface LocalMemoryProviderOptions {
+  store: MemoryStore
+  probe?: FactProbe
+  predicates?: readonly string[]
+}
+
+/** Default backend: same facts, same write gate, no network. */
+export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): MemoryProvider {
+  const { store } = options
+  return {
+    name: 'local',
+
+    async context(input = {}) {
+      const context = projectMemoryContext(store, { projectId: input.projectId ?? null })
+      return renderMemoryFacts(context.facts, input.maxChars ?? DEFAULT_MEMORY_CHARS)
+    },
+
+    async recall(input) {
+      const limit = Math.min(50, Math.max(1, input.limit ?? 8))
+      const facts = input.projectId === null || input.projectId === undefined
+        ? store.liveFacts({ scope: 'global' })
+        : store.liveFacts({ forProject: input.projectId })
+      const query = input.text.trim().toLowerCase()
+      const terms = query === '' ? [] : tokenize(query)
+      const scored = facts.map((fact) => {
+        const haystack = `${fact.subject} ${fact.predicate} ${fact.value}`.toLowerCase()
+        const score = terms.reduce((total, term) => (haystack.includes(term) ? total + 1 : total), 0)
+        return { fact, score }
+      })
+      const picked = (terms.length === 0 ? scored : scored.filter((item) => item.score > 0))
+        .sort((left, right) => right.score - left.score
+          || right.fact.createdAt.localeCompare(left.fact.createdAt))
+        .slice(0, limit)
+      return picked.map(({ fact }) => ({
+        id: fact.id,
+        scope: projectScopeOf(fact),
+        kind: fact.kind,
+        title: `${fact.subject}.${fact.predicate}`,
+        text: fact.value,
+      }))
+    },
+
+    async remember(input) {
+      if (input.kind !== 'preference') {
+        throw new MemoryError(
+          'invalid-fact',
+          'local provider stores preferences through this path; environment facts are written by mem_remember with probe evidence',
+        )
+      }
+      const scope = input.scope === 'project' ? 'project' : 'global'
+      const at = new Date()
+      const prepared = prepareFact({
+        subject: input.title,
+        predicate: input.kind,
+        value: input.text,
+        kind: input.kind as FactKind,
+        source: 'user-confirmed',
+        scope,
+        ...input.projectId === null || input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId },
+        ...input.confidence === undefined ? {} : { confidence: input.confidence },
+        evidence: null,
+      }, at)
+      const gate = await gateFact(prepared.fact, {
+        ...options.probe === undefined ? {} : { probe: options.probe },
+        ...options.predicates === undefined ? {} : { predicates: options.predicates },
+      })
+      if (gate.decision === 'reject') {
+        return { written: false, recordId: null, reason: gate.reason }
+      }
+      const stored = store.insertFact({
+        ...prepared.fact,
+        evidence: prepared.fact.evidence === null
+          ? null
+          : { ...prepared.fact.evidence, verification: gate.verification },
+      })
+      for (const oldId of input.supersedes ?? []) {
+        const target = store.getFact(oldId)
+        if (target !== null && target.supersededBy === null) store.supersedeFact(target.id, stored.id)
+      }
+      return { written: true, recordId: stored.id, reason: gate.reason }
+    },
+
+    async feedback() {
+      return { accepted: 0, reason: 'local provider has no recall scoring' }
+    },
+  }
+}
+
+export interface CreateMemoryProviderOptions {
+  store: MemoryStore
+  env?: NodeJS.ProcessEnv
+  fetchImpl?: typeof fetch
+  probe?: FactProbe
+  predicates?: readonly string[]
+}
+
+/**
+ * Factory used by the plugin and the composition root. Agent-rag is imported
+ * lazily so a local deployment never loads the HTTP client path.
+ */
+export function createMemoryProvider(options: CreateMemoryProviderOptions): MemoryProvider {
+  const config = readMemoryProviderConfig(options.env ?? process.env)
+  if (config.provider === 'local') {
+    return createLocalMemoryProvider({
+      store: options.store,
+      ...options.probe === undefined ? {} : { probe: options.probe },
+      ...options.predicates === undefined ? {} : { predicates: options.predicates },
+    })
+  }
+  if (config.agentRag === null) {
+    throw new Error('agent-rag provider config is missing')
+  }
+  return createAgentRagProvider(config.agentRag, options.fetchImpl)
+}

@@ -24,7 +24,7 @@ import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-import { createAgentRagMemoryContext, createDshExecutor, createExpertExecutor, readAgentRagMemoryConfig } from '@dsh-wfxm/executor'
+import { createDshExecutor, createExpertExecutor } from '@dsh-wfxm/executor'
 import { createChangeStore } from '@dsh-wfxm/changes'
 import { createEvalStore, createL2Runner, createCandidatePromoter, formatEvalWeekly } from '@dsh-wfxm/eval'
 import {
@@ -68,7 +68,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { checkFacts, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals } from '@dsh-wfxm/knowledge'
+import { checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore } from '@dsh-wfxm/reminder'
 import {
   createDecisionRunner,
@@ -277,11 +277,11 @@ async function main() {
           })
           return isolation(record, project, config.workdir)
         }
-        const agentRagMemory = readAgentRagMemoryConfig(process.env)
-        log('agent-rag', {
-          memoryContext: agentRagMemory === null ? 'off' : 'on',
-          ...(agentRagMemory === null ? {} : { url: agentRagMemory.url }),
-        })
+        // Slice BR: one provider for task recall; the same env selects local
+        // (default, no agent-rag needed) or agent-rag. Misconfigured agent-rag
+        // fails here instead of silently switching who owns preferences.
+        const memoryProvider = createMemoryProvider({ store: stores.memory, env: process.env })
+        log('memory', { provider: memoryProvider.name })
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
           env: { ...process.env },
@@ -289,9 +289,15 @@ async function main() {
           defaultWorkdir: config.workdir,
           workdirResolver: config.worktreeIsolation ? workdirResolver : undefined,
           timeoutMs: config.executorTimeoutMs,
-          ...(agentRagMemory === null
-            ? {}
-            : { memoryContext: createAgentRagMemoryContext(agentRagMemory) }),
+          memoryContext: async (task) => {
+            const block = await memoryProvider.context({
+              goal: task.intent,
+              projectId: task.projectId ?? null,
+            })
+            return block.text === null
+              ? null
+              : { text: block.text, recordIds: block.recordIds }
+          },
           // Slice BK (I5): tokens always recorded; USD only when prices are set.
           pricing: config.pricing,
           // Slice CC (M8): null = unlimited; the executor kills on overrun.

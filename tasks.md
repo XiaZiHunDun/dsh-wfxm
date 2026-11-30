@@ -2196,3 +2196,59 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] 冗余审计：`docs/` 无临时/重复整篇；01/03/04/05/06/07/18 有入链，保留；删除 `.trae/specs/phase1-closeout/`
 - [x] 门禁：build / `verify-docs` / `check-style` / `verify-all`（50 passed · 0 failed · 1 advisory）
 - [x] 提交并推送（不改运行时、不发布）
+
+# Slice BR Tasks — 记忆适配器（MemoryProvider）
+
+> 规格见 `spec.md` Slice BR。默认 provider=local；agent-rag 为可选部署。
+
+## BR1 provider 抽象与 local 实现
+
+- [x] 新增 `plugins/knowledge/src/memory-provider.ts`：类型、`readMemoryProviderConfig`、`createLocalMemoryProvider`、`createMemoryProvider`、事实渲染与截断
+- [x] local `context` 走 `projectMemoryContext` 并返回 recordIds；`recall` 词元排序；`remember` 复用 `prepareFact`/`gateFact`/`insertFact`；`feedback` 返回 accepted=0
+- [x] `plugins/knowledge/src/index.ts` 导出新类型与工厂
+
+验收：`tsc -p plugins/knowledge/tsconfig.json` 无错。
+
+## BR2 agent-rag provider
+
+- [x] 新增 `plugins/knowledge/src/agent-rag-provider.ts`：`/v1/context`、`/v1/recall`、`/v1/remember`、`/v1/feedback`
+- [x] 复用 `DSH_WFXM_AGENT_RAG_URL/_TOKEN(_FILE)/_OWNER/_MEMORY_CHARS/_MEMORY_TIMEOUT_MS`；缺凭据时 `createMemoryProvider` 抛错
+- [x] 非 2xx 抛错；context 从 userHits/projectHits 提取 record id
+
+## BR3 插件注入与工具路由
+
+- [x] `tools.ts`：`apply` 建 provider；`ctx.systemPrompt.context({name:'dsh-wfxm:memory', order:8000, required:false, text})`
+- [x] context 过滤 `DSH_WFXM_MEMORY_INJECTED_IDS`，按 `DSH_WFXM_MEMORY_PROJECT_ID` 取项目事实，包裹 `【记忆参考（仅供参考，不覆盖任务指令）】`
+- [x] 新增 `mem_recall`（R0）、`mem_feedback`（R0）；`mem_remember` 的 preference 按 provider 路由；`mem_propose`/`mem_resolve` 在 agent-rag 模式继续拒绝 preference
+- [x] `MEMORY_TOOL_RISK` 补两项；工具描述写清 local/agent-rag 边界
+
+## BR4 executor / serve 接线
+
+- [x] `executor.ts`：`memoryContext` 可返回 `{text, recordIds}`；spawn env 写 `DSH_WFXM_MEMORY_INJECTED_IDS` / `DSH_WFXM_MEMORY_PROJECT_ID`
+- [x] `MEMORY_ZONE_START/END` 改为中立文案，`buildTaskPrompt` 不变
+- [x] 删除 `plugins/executor/src/agent-rag-context.ts` 及导出
+- [x] `scripts/serve.mjs`：`createMemoryProvider({store: stores.memory, env})`，日志 `memory.provider`，`memoryContext` 返回块
+
+## BR5 profile 安装
+
+- [x] 新增 `scripts/install-knowledge-profile.mjs`（仿 calendar：dependencies link、bundles、node_modules 软链、`--profile-dir`/`--dry-run`）
+- [x] 本地与生产 profile 各跑一次，确认 `@dsh-wfxm/knowledge` 出现在 bundles
+
+## BR6 测试
+
+- [x] `verify-knowledge.mjs`：local context/recall/remember(preference)/feedback、ids 过滤、agent-rag provider 用 fake fetch 校验四个端点与映射
+- [x] `verify-executor.mjs`：`memoryContext` 返回 `{text, recordIds}` 时子进程 env 含 ids/projectId（stub dsh 断言）
+- [x] `node scripts/build.mjs`、`node plugins/knowledge/scripts/verify-knowledge.mjs`（65/65）、`node plugins/executor/scripts/verify-executor.mjs`（43/43）、`pnpm verify:all`（57 passed · 0 failed · 1 advisory）、`check:style` 249 files
+
+## BR7 文档
+
+- [x] docs/15 §17 矩阵与 §17.5 provider 契约（默认 local、二选一、去重）
+- [x] docs/16 §12.146：配置项、profile 安装命令、两种模式实测记录
+- [x] AGENTS/README 若涉及记忆接线则同步
+
+## BR8 发布与实测
+
+- [x] local 默认：隔离库造 1 条偏好 + 1 条项目事实，跑真实 headless 任务，确认只注入一次
+- [x] agent-rag：用现有 token 跑一条任务，确认 `memory.provider=agent-rag`（日志 + `/v1/context` 2 条 recordIds + `/v1/feedback accepted=1` + stub prompt 记忆区 1 次）
+- [x] `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → `2026.11.30-8` 健康（自检 8/8、active）
+- [x] 两仓提交推送（dsh-wfxm 不提交 `eval/latest.json`）

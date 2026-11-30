@@ -908,6 +908,14 @@
   - **审批过期清扫（`2026.11.13-1`）**：③ 只在点击时才落 `expired`，所以 `host.pump()` 每 tick 先调
     `approvals.expireOverdue()`，把门控任务 `waiting_approval → failed` 并 patch 灰头「已过期」；
     否则不点的审批会让任务永停并把线程占死。`verify-approvals` 42、`verify-host` 35。
+- **切片 BR 已上线（2026-11-30）：记忆适配器 `MemoryProvider`** ——
+  `plugins/knowledge` 内加 provider 层，`DSH_WFXM_MEMORY_PROVIDER=local|agent-rag`（默认 `local`）。
+  agent-rag 部署须显式设为 `agent-rag` 并复用 `DSH_WFXM_AGENT_RAG_URL/_TOKEN(_FILE)/_OWNER`；
+  插件用 `systemPrompt.context` 注入偏好+项目事实，executor 写 `DSH_WFXM_MEMORY_INJECTED_IDS`
+  让插件跳过已注入项（同一轮只出现一次）。新增 `mem_recall` / `mem_feedback`（R0）；
+  `preference` 按 provider 路由，不双写。agent-rag 的 `ignored` 必须映射为 `ignored`（`dismissed` 会 400）。
+  headless profile 用 `scripts/install-knowledge-profile.mjs` 幂等挂载。发布 `2026.11.30-8`；
+  回滚：provider 改回 `local` 并重启，或 `release rollback`（两份记忆各自保留）。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 
