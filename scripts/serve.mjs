@@ -24,7 +24,7 @@ import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-import { createDshExecutor, createExpertExecutor } from '@dsh-wfxm/executor'
+import { createAgentRagMemoryContext, createDshExecutor, createExpertExecutor, readAgentRagMemoryConfig } from '@dsh-wfxm/executor'
 import { createChangeStore } from '@dsh-wfxm/changes'
 import { createEvalStore, createL2Runner, createCandidatePromoter, formatEvalWeekly } from '@dsh-wfxm/eval'
 import {
@@ -277,6 +277,11 @@ async function main() {
           })
           return isolation(record, project, config.workdir)
         }
+        const agentRagMemory = readAgentRagMemoryConfig(process.env)
+        log('agent-rag', {
+          memoryContext: agentRagMemory === null ? 'off' : 'on',
+          ...(agentRagMemory === null ? {} : { url: agentRagMemory.url }),
+        })
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
           env: { ...process.env },
@@ -284,6 +289,9 @@ async function main() {
           defaultWorkdir: config.workdir,
           workdirResolver: config.worktreeIsolation ? workdirResolver : undefined,
           timeoutMs: config.executorTimeoutMs,
+          ...(agentRagMemory === null
+            ? {}
+            : { memoryContext: createAgentRagMemoryContext(agentRagMemory) }),
           // Slice BK (I5): tokens always recorded; USD only when prices are set.
           pricing: config.pricing,
           // Slice CC (M8): null = unlimited; the executor kills on overrun.
