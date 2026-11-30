@@ -6,6 +6,10 @@ import { MAX_ASSERTIONS, prepareAssertions, type AssertionValidationOptions } fr
 import { TaskError, requiresCriteria, type RiskLevel, type Task, type TaskStatus } from './model.js'
 import { rollbackTask, type CheckpointRollbackPort } from './rollback.js'
 import { createTaskStore, type TaskStore } from './store.js'
+import {
+  createAgentRagReporter,
+  readAgentRagReportConfig,
+} from './agent-rag-reporter.js'
 import { completeTask, verifyTask, type VerificationResult, type VerifyContext } from './verify.js'
 
 /** Plugin name registered with the dsh Loader. */
@@ -561,8 +565,21 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
 
 /** Bundle entry point: open the task store, then register the tools. */
 export function apply(ctx: ContextLike): void {
-  const store = createTaskStore(taskDbPath())
+  const reportConfig = readAgentRagReportConfig()
+  const store = createTaskStore(taskDbPath(), { agentRagReport: reportConfig !== null })
   ctx.logger?.info?.(`[tasks] task store ready at ${taskDbPath()}`)
+  if (reportConfig === null) {
+    ctx.logger?.info?.(
+      '[tasks] agent-rag reporting disabled (set DSH_WFXM_AGENT_RAG_URL / TOKEN / OWNER)',
+    )
+  } else {
+    const reporter = createAgentRagReporter({ store, config: reportConfig, logger: ctx.logger })
+    ctx.effect?.(() => {
+      const stop = reporter.start()
+      return () => stop()
+    })
+    ctx.logger?.info?.(`[tasks] agent-rag reporting enabled → ${reportConfig.url}`)
+  }
   // cordis has no `dispose` event; fiber-bound effects run on plugin unload.
   ctx.effect?.(() => () => store.close())
   ctx.logger?.info?.(

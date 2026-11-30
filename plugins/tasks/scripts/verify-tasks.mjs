@@ -10,7 +10,9 @@ import {
   TASK_TOOL_RISK,
   TaskError,
   apply,
+  backoffMs,
   completeTask,
+  createAgentRagReporter,
   createTaskStore,
   createTaskWorker,
   currentCheckpointId,
@@ -20,10 +22,12 @@ import {
   name,
   parseExpertDirective,
   prepareAssertions,
+  readAgentRagReportConfig,
   registerTaskTools,
   rollbackTask,
   runWithCheckpoint,
   runWithTaskContext,
+  toAgentRagStatus,
   verifyTask,
 } from '../lib/index.js'
 // Cross-module acceptance only: ① consumes `v_task_anchors` (docs/15 §9.5).
@@ -65,7 +69,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 16)
+  assert.equal(row.version, 17)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -155,7 +159,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 16
+    && version.version === 17
     && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id']
       .every((column) => columns.includes(column))
     && objects.includes('ux_task_events_seq')
@@ -273,7 +277,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 16
+    && version.version === 17
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -2955,11 +2959,156 @@ await check('suggestions: stable ids, ordinal refs, accept/ignore suppression', 
   }
 })
 
+// ---- agent-rag reporting (15 §十七) -----------------------------------------
+
+const outboxDir = mkdtempSync(join(tmpdir(), 'agent-rag-outbox-'))
+
+await check('enabled store queues one report per terminal transition', () => {
+  const s = createTaskStore(join(outboxDir, 'enabled.sqlite'), { agentRagReport: true })
+  try {
+    const task = s.createTask({ intent: '修复登录超时', riskLevel: 'R1', correlationId: 'c1' })
+    s.claimTask({ owner: 'w1', leaseMs: 60_000, taskId: task.id })
+    s.transition(task.id, { to: 'failed', summary: '网关超时未通过测试', reason: 'verify-failed' })
+    const rows = s.pendingAgentRagReports()
+    const payload = JSON.parse(rows[0].payloadJson)
+    return rows.length === 1
+      && rows[0].taskId === task.id
+      && payload.intent === '修复登录超时'
+      && payload.status === 'failed'
+      && payload.summary === '网关超时未通过测试'
+      && payload.assertions.length === 0
+  } finally {
+    s.close()
+  }
+})
+
+await check('non-terminal transitions and disabled stores do not queue reports', () => {
+  const quiet = createTaskStore(join(outboxDir, 'quiet.sqlite'), { agentRagReport: true })
+  const off = createTaskStore(join(outboxDir, 'off.sqlite'))
+  try {
+    const a = quiet.createTask({ intent: '只做一半', riskLevel: 'R1', correlationId: 'c2' })
+    quiet.claimTask({ owner: 'w1', leaseMs: 60_000, taskId: a.id })
+    quiet.transition(a.id, { to: 'paused', summary: '等待依赖' })
+    const b = off.createTask({ intent: '关闭上报', riskLevel: 'R1', correlationId: 'c3' })
+    off.claimTask({ owner: 'w1', leaseMs: 60_000, taskId: b.id })
+    off.transition(b.id, { to: 'succeeded', summary: '已完成' })
+    return quiet.pendingAgentRagReports().length === 0
+      && off.pendingAgentRagReports().length === 0
+  } finally {
+    quiet.close()
+    off.close()
+  }
+})
+
+await check('reporter posts a completed task and marks it delivered', async () => {
+  const s = createTaskStore(join(outboxDir, 'deliver.sqlite'), { agentRagReport: true })
+  try {
+    const task = s.createTask({ intent: '重构网关', riskLevel: 'R1', correlationId: 'c4' })
+    s.claimTask({ owner: 'w1', leaseMs: 60_000, taskId: task.id })
+    s.setIsolation(task.id, {
+      isolation: 'worktree',
+      worktreePath: '/repo/.agents/worktrees/t1',
+      branch: 'wfxm/t1',
+      baseCommit: 'abc123',
+    })
+    s.transition(task.id, { to: 'succeeded', summary: '重构完成，测试通过' })
+    const calls = []
+    const reporter = createAgentRagReporter({
+      store: s,
+      config: {
+        url: 'http://rag.test',
+        token: 'token',
+        owner: 'u-1',
+        client: 'dsh-wfxm',
+        workspaceRoot: null,
+      },
+      fetchImpl: async (url, init) => {
+        calls.push({ url, body: JSON.parse(init.body) })
+        return { ok: true, status: 200, text: async () => '' }
+      },
+      diffFiles: async () => ['src/gateway/timeout.ts'],
+    })
+    const result = await reporter.flush()
+    return result.delivered === 1
+      && calls.length === 1
+      && calls[0].url === 'http://rag.test/v1/tasks/report'
+      && calls[0].body.status === 'completed'
+      && calls[0].body.goal === '重构网关'
+      && calls[0].body.project.localPath === '/repo/.agents/worktrees/t1'
+      && calls[0].body.changedFiles[0] === 'src/gateway/timeout.ts'
+      && s.pendingAgentRagReports().length === 0
+  } finally {
+    s.close()
+  }
+})
+
+await check('reporter retries a failed delivery with backoff', async () => {
+  const s = createTaskStore(join(outboxDir, 'retry.sqlite'), { agentRagReport: true })
+  try {
+    const task = s.createTask({ intent: '失败重试', riskLevel: 'R1', correlationId: 'c5' })
+    s.claimTask({ owner: 'w1', leaseMs: 60_000, taskId: task.id })
+    s.transition(task.id, { to: 'cancelled', summary: 'owner 取消' })
+    const base = new Date()
+    const reporter = createAgentRagReporter({
+      store: s,
+      config: {
+        url: 'http://rag.test',
+        token: 'token',
+        owner: 'u-1',
+        client: 'dsh-wfxm',
+        workspaceRoot: '/repo',
+      },
+      fetchImpl: async () => ({ ok: false, status: 503, text: async () => 'down' }),
+      now: () => base,
+    })
+    const result = await reporter.flush()
+    const dueLater = s.pendingAgentRagReports({
+      now: new Date(base.getTime() + 10_000),
+    })
+    const notYet = s.pendingAgentRagReports({
+      now: new Date(base.getTime() + 1_000),
+    })
+    return result.retried === 1
+      && result.delivered === 0
+      && dueLater.length === 1
+      && dueLater[0].attempts === 1
+      && notYet.length === 0
+  } finally {
+    s.close()
+  }
+})
+
+await check('agent-rag config is opt-in and status mapping is stable', () => {
+  const tokenFile = join(outboxDir, 'token.txt')
+  writeFileSync(tokenFile, 'file-token\n')
+  const off = readAgentRagReportConfig({})
+  const on = readAgentRagReportConfig({
+    DSH_WFXM_AGENT_RAG_URL: 'http://127.0.0.1:8787/',
+    DSH_WFXM_AGENT_RAG_TOKEN: 't',
+    DSH_WFXM_AGENT_RAG_OWNER: 'u-1',
+  })
+  const fromFile = readAgentRagReportConfig({
+    DSH_WFXM_AGENT_RAG_URL: 'http://127.0.0.1:8787',
+    DSH_WFXM_AGENT_RAG_TOKEN_FILE: tokenFile,
+    DSH_WFXM_AGENT_RAG_OWNER: 'u-1',
+  })
+  return off === null
+    && on.url === 'http://127.0.0.1:8787'
+    && on.client === 'dsh-wfxm'
+    && fromFile?.token === 'file-token'
+    && toAgentRagStatus('succeeded') === 'completed'
+    && toAgentRagStatus('failed') === 'failed'
+    && toAgentRagStatus('cancelled') === 'partial'
+    && backoffMs(1) === 5_000
+    && backoffMs(999) === 300_000
+})
+
 // ---- teardown ---------------------------------------------------------------
 
 httpServer.close()
 store.close()
 rmSync(dir, { recursive: true, force: true })
+rmSync(outboxDir, { recursive: true, force: true })
 
 console.log(`\ntasks: ${pass} passed, ${fail} failed`)
 if (fail > 0) process.exit(1)

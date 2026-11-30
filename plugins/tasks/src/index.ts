@@ -87,6 +87,21 @@ export type {
 } from './store.js'
 export { createTaskStore } from './store.js'
 export type {
+  AgentRagOutboxRow,
+  TaskStoreOptions,
+} from './store.js'
+export {
+  backoffMs,
+  createAgentRagReporter,
+  readAgentRagReportConfig,
+  toAgentRagStatus,
+} from './agent-rag-reporter.js'
+export type {
+  AgentRagReportConfig,
+  AgentRagReporter,
+  AgentRagReporterDeps,
+} from './agent-rag-reporter.js'
+export type {
   ResourceLockAcquireResult,
   ResourceLockGrant,
   ResourceLockHeartbeat,

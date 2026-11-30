@@ -246,6 +246,17 @@ export interface LifecycleAudit {
   counts: Record<LifecycleFindingKind, number>
 }
 
+export interface AgentRagOutboxRow {
+  id: string
+  taskId: string
+  payloadJson: string
+  attempts: number
+  nextAttemptAt: string
+  deliveredAt: string | null
+  lastError: string | null
+  createdAt: string
+}
+
 export interface TaskStore {
   createTask(input: CreateTaskInput): Task
   getTask(id: string): Task | null
@@ -273,6 +284,11 @@ export interface TaskStore {
   /** Slice CC (M8): tokens/cost accumulated on one local calendar day. */
   dailyUsage(day: string): TaskUsage
   transition(taskId: string, input: TransitionInput): Task
+  /** 跨助手记忆上报队列（15 §十七）：终态入队，后台投递 agent-rag。 */
+  projectRoot(projectId: string | null): string | null
+  pendingAgentRagReports(input?: { now?: Date; limit?: number }): AgentRagOutboxRow[]
+  markAgentRagReportDelivered(id: string, at?: Date): void
+  retryAgentRagReport(input: { id: string; error: string; nextAttemptAt: string }): void
   addAssertion(taskId: string, assertion: PreparedAssertion): TaskAssertion
   listAssertions(taskId: string): TaskAssertion[]
   setAssertionResult(
@@ -864,7 +880,12 @@ function generateTaskRef(): string {
   return ref
 }
 
-export function createTaskStore(dbPath: string): TaskStore {
+export interface TaskStoreOptions {
+  /** Queue a terminal task for the cross-assistant report (15 §十七). */
+  agentRagReport?: boolean
+}
+
+export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}): TaskStore {
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseConstructor(dbPath)
   db.pragma('journal_mode = WAL')
@@ -1103,6 +1124,27 @@ export function createTaskStore(dbPath: string): TaskStore {
   const setResult = db.prepare(
     'UPDATE task_assertions SET status = ?, evidence_json = ?, checked_at = ? WHERE id = ?',
   )
+
+  const enqueueAgentRagReport = db.prepare(`
+    INSERT OR IGNORE INTO agent_rag_outbox(
+      id, task_id, payload_json, attempts, next_attempt_at, delivered_at, last_error, created_at
+    ) VALUES (?, ?, ?, 0, ?, NULL, NULL, ?)
+  `)
+  const listAgentRagReports = db.prepare(`
+    SELECT * FROM agent_rag_outbox
+     WHERE delivered_at IS NULL AND next_attempt_at <= ?
+     ORDER BY next_attempt_at ASC, rowid ASC
+     LIMIT ?
+  `)
+  const markAgentRagReportDone = db.prepare(`
+    UPDATE agent_rag_outbox SET delivered_at = ?, last_error = NULL
+     WHERE id = ? AND delivered_at IS NULL
+  `)
+  const retryAgentRagReportRow = db.prepare(`
+    UPDATE agent_rag_outbox
+       SET attempts = attempts + 1, next_attempt_at = ?, last_error = ?
+     WHERE id = ? AND delivered_at IS NULL
+  `)
 
   const insertReceipt = db.prepare(`
     INSERT INTO receipts(
@@ -1656,6 +1698,32 @@ export function createTaskStore(dbPath: string): TaskStore {
           evidenceLocator: input.evidenceLocator ?? null,
         })
         appendEvent(taskId, 'task.receipt', { receiptId: receipt.id, round: receipt.round })
+        // Deterministic, not model-driven: every terminal transition (worker,
+        // cancel, lease recovery) lands here, so the report cannot be skipped.
+        if (options.agentRagReport === true) {
+          const assertions = (listAssertionsStmt.all(taskId) as AssertionRow[])
+            .map((row) => toAssertion(row))
+            .map((assertion) => ({ kind: assertion.kind, status: assertion.status }))
+          enqueueAgentRagReport.run(
+            `task:${taskId}:${task.round}`,
+            taskId,
+            JSON.stringify({
+              taskId,
+              intent: task.intent,
+              status: input.to,
+              summary: receipt.summary,
+              riskLevel: task.riskLevel,
+              projectId: task.projectId,
+              branch: task.branch,
+              baseCommit: task.baseCommit,
+              worktreePath: task.worktreePath,
+              finishedAt: at,
+              assertions,
+            }),
+            at,
+            at,
+          )
+        }
       }
     }).immediate()
 
@@ -2065,6 +2133,51 @@ export function createTaskStore(dbPath: string): TaskStore {
 
     transition(taskId, input) {
       return doTransition(taskId, input)
+    },
+
+    projectRoot(projectId) {
+      if (projectId === null) return null
+      try {
+        const row = db.prepare('SELECT root_path FROM projects WHERE id = ?').get(projectId) as
+          | { root_path: string }
+          | undefined
+        return row?.root_path ?? null
+      } catch {
+        // Standalone task stores (tests, tools) may not carry the projects table.
+        return null
+      }
+    },
+
+    pendingAgentRagReports(input) {
+      const at = (input?.now ?? new Date()).toISOString()
+      const limit = Math.max(1, Math.min(100, Math.floor(input?.limit ?? 20)))
+      return (listAgentRagReports.all(at, limit) as Array<{
+        id: string
+        task_id: string
+        payload_json: string
+        attempts: number
+        next_attempt_at: string
+        delivered_at: string | null
+        last_error: string | null
+        created_at: string
+      }>).map((row) => ({
+        id: row.id,
+        taskId: row.task_id,
+        payloadJson: row.payload_json,
+        attempts: row.attempts,
+        nextAttemptAt: row.next_attempt_at,
+        deliveredAt: row.delivered_at,
+        lastError: row.last_error,
+        createdAt: row.created_at,
+      }))
+    },
+
+    markAgentRagReportDelivered(id, at = new Date()) {
+      markAgentRagReportDone.run(at.toISOString(), id)
+    },
+
+    retryAgentRagReport(input) {
+      retryAgentRagReportRow.run(input.nextAttemptAt, input.error.slice(0, 500), input.id)
     },
 
     addAssertion(taskId, assertion) {
