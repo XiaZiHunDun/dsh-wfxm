@@ -6,10 +6,7 @@ import { MAX_ASSERTIONS, prepareAssertions, type AssertionValidationOptions } fr
 import { TaskError, requiresCriteria, type RiskLevel, type Task, type TaskStatus } from './model.js'
 import { rollbackTask, type CheckpointRollbackPort } from './rollback.js'
 import { createTaskStore, type TaskStore } from './store.js'
-import {
-  createAgentRagReporter,
-  readAgentRagReportConfig,
-} from './agent-rag-reporter.js'
+import { readAgentRagReportConfig } from './agent-rag-reporter.js'
 import { completeTask, verifyTask, type VerificationResult, type VerifyContext } from './verify.js'
 
 /** Plugin name registered with the dsh Loader. */
@@ -572,13 +569,6 @@ export function apply(ctx: ContextLike): void {
     ctx.logger?.info?.(
       '[tasks] agent-rag reporting disabled (set DSH_WFXM_AGENT_RAG_URL / TOKEN / OWNER)',
     )
-  } else {
-    const reporter = createAgentRagReporter({ store, config: reportConfig, logger: ctx.logger })
-    // Start eagerly: some loader contexts do not expose `effect`, and the queue
-    // must keep draining even then. Cleanup is registered only when available.
-    const stopReporter = reporter.start()
-    ctx.effect?.(() => stopReporter)
-    ctx.logger?.info?.(`[tasks] agent-rag reporting enabled → ${reportConfig.url}`)
   }
   // cordis has no `dispose` event; fiber-bound effects run on plugin unload.
   ctx.effect?.(() => () => store.close())

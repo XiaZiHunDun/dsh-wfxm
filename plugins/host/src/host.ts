@@ -98,9 +98,11 @@ import {
 } from '@dsh-wfxm/mail'
 import { nextDueAt as advanceReminder, type ReminderStore } from '@dsh-wfxm/reminder'
 import {
+  createAgentRagReporter,
   createTaskStore,
   createTaskWorker,
   planTaskRisk,
+  readAgentRagReportConfig,
   type CheckpointRollbackPort,
   type LifecycleAudit,
   type SnapshotPort,
@@ -596,8 +598,19 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   const evalRunRateLimitMs = evalConfig?.runRateLimitMs ?? 300_000
   let evalRunPending: Promise<void> | null = null
 
+  const agentRagConfig = readAgentRagReportConfig()
   const gateway = createGatewayStore(options.dbPath)
-  const tasks = createTaskStore(options.dbPath)
+  const tasks = createTaskStore(options.dbPath, { agentRagReport: agentRagConfig !== null })
+  // The flusher lives in the process that owns terminal transitions (host),
+  // not in the SDK runner: runner-side stores only enqueue.
+  const agentRagReporter = agentRagConfig === null
+    ? null
+    : createAgentRagReporter({
+        store: tasks,
+        config: agentRagConfig,
+        ...(options.logger == null ? {} : { logger: options.logger }),
+      })
+  const stopAgentRagReporter = agentRagReporter?.start() ?? null
   const approvals = options.approvals ?? null
   const reminders = options.reminders ?? null
   const changes = options.changes ?? null
@@ -2438,6 +2451,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     stop,
 
     close() {
+      stopAgentRagReporter?.()
       stop()
       try {
         telemetry?.close()
