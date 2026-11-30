@@ -574,10 +574,10 @@ export function apply(ctx: ContextLike): void {
     )
   } else {
     const reporter = createAgentRagReporter({ store, config: reportConfig, logger: ctx.logger })
-    ctx.effect?.(() => {
-      const stop = reporter.start()
-      return () => stop()
-    })
+    // Start eagerly: some loader contexts do not expose `effect`, and the queue
+    // must keep draining even then. Cleanup is registered only when available.
+    const stopReporter = reporter.start()
+    ctx.effect?.(() => stopReporter)
     ctx.logger?.info?.(`[tasks] agent-rag reporting enabled → ${reportConfig.url}`)
   }
   // cordis has no `dispose` event; fiber-bound effects run on plugin unload.
