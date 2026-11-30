@@ -38,6 +38,17 @@ export const MEMORY_TOOL_RISK = {
 
 export const MEMORY_TOOL_PORT = 'Memory'
 
+/**
+ * 偏好正本在 agent-rag（docs/15 §十七）。dsh 的 `memory_facts` 只保留可探针核验的
+ * 环境事实；在工具边界直接拒绝并给出替代路径，避免同一个偏好出现两个写者。
+ */
+const PREFERENCE_OWNER_MESSAGE =
+  'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment facts only.'
+
+function assertDshFactKind(kind: FactKind): void {
+  if (kind === 'preference') throw new MemoryError('invalid-fact', PREFERENCE_OWNER_MESSAGE)
+}
+
 interface Logger {
   info?(...args: unknown[]): void
   warn?(...args: unknown[]): void
@@ -334,12 +345,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   registry.register(defineTool({
     name: 'mem_remember',
-    description: 'Write one fact card (module ⑥) when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference is never probed. Pass `supersedes` to replace an existing fact; rows are never deleted.',
+    description: 'Write one fact card (module ⑥) when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference is rejected (its owner is agent-rag). Pass `supersedes` to replace an existing fact; rows are never deleted.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The asserted value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = owner-confirmed only.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag and rejected here.' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
       projectId: { type: 'string', description: 'Required when scope=project.' },
@@ -360,6 +371,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }],
     },
     async execute(args) {
+      assertDshFactKind(args.kind as FactKind)
       const prepared = prepareFact({
         subject: args.subject,
         predicate: args.predicate,
@@ -429,7 +441,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The proposed value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = owner-confirmed only.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag and rejected here.' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       reason: { type: 'string', required: true, description: 'Why this is worth remembering, shown to the owner.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
@@ -453,6 +465,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }],
     },
     async execute(args) {
+      assertDshFactKind(args.kind as FactKind)
       const at = now()
       const prepared = prepareFact({
         subject: args.subject,
@@ -635,6 +648,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }
 
       const fact = factOf(proposal)
+      assertDshFactKind(fact.kind)
       const gate = await gateFact(fact, {
         ...deps.probe === undefined ? {} : { probe: deps.probe },
         ...deps.predicates === undefined ? {} : { predicates: deps.predicates },

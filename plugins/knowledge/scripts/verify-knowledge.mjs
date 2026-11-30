@@ -371,6 +371,38 @@ await check('registers six tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_health === 'R0'
 })
 
+await check('mem_remember rejects kind=preference and points to agent-rag', async () => {
+  try {
+    await tools.get('mem_remember').execute({
+      subject: 'owner',
+      predicate: 'reply-style',
+      value: 'concise',
+      kind: 'preference',
+      source: 'user-confirmed',
+    })
+    return false
+  } catch (error) {
+    return error instanceof MemoryError && /agent-rag/.test(error.message)
+  }
+})
+
+await check('mem_propose rejects kind=preference', async () => {
+  try {
+    await tools.get('mem_propose').execute({
+      subject: 'owner',
+      predicate: 'reply-style',
+      value: 'concise',
+      kind: 'preference',
+      source: 'inferred',
+      confidence: 0.8,
+      reason: 'observing the owner',
+    })
+    return false
+  } catch (error) {
+    return error instanceof MemoryError && /agent-rag/.test(error.message)
+  }
+})
+
 await check('mem_remember writes a verified path fact', async () => {
   const value = await tools.get('mem_remember').execute({
     subject: 'workspace',
@@ -458,12 +490,12 @@ let demoProposalId = null
 await check('mem_propose files a pending proposal without writing a fact', async () => {
   const value = await tools.get('mem_propose').execute({
     subject: 'proposal-demo',
-    predicate: 'reply-language',
-    value: 'zh-CN',
-    kind: 'preference',
-    source: 'inferred',
-    confidence: 0.8,
-    reason: 'owner used Chinese in every turn this week',
+    predicate: 'path',
+    value: existingPath,
+    kind: 'environment',
+    source: 'observed',
+    probe: 'path',
+    reason: 'the workspace moved this week',
   })
   demoProposalId = value.proposalId
   return value.status === 'pending'
@@ -478,15 +510,17 @@ await check('mem_propose returns duplicate for an identical live fact', async ()
     subject: 'proposal-dup',
     predicate: 'note',
     value: 'same',
-    kind: 'preference',
-    source: 'user-confirmed',
+    kind: 'environment',
+    source: 'observed',
+    evidence: { probe: 'note', value: 'same' },
   }, now).fact)
   const value = await tools.get('mem_propose').execute({
     subject: 'proposal-dup',
     predicate: 'note',
     value: 'same',
-    kind: 'preference',
-    source: 'user-confirmed',
+    kind: 'environment',
+    source: 'observed',
+    probe: 'note',
     reason: 'same value again',
   })
   return value.status === 'duplicate'
@@ -551,7 +585,7 @@ await check('mem_proposals lists pending proposals with their reason', async () 
   return value.total >= 1
     && listed !== undefined
     && listed.subject === 'proposal-demo'
-    && listed.reason.includes('Chinese')
+    && listed.reason.includes('workspace')
     && listed.ageDays === 0
 })
 
@@ -561,7 +595,7 @@ await check('mem_resolve confirm writes the fact and closes the proposal', async
   const stored = store.getFact(value.factId)
   return value.resolved
     && value.status === 'confirmed'
-    && stored?.value === 'zh-CN'
+    && stored?.value === existingPath
     && proposal?.status === 'confirmed'
     && proposal.factId === value.factId
     && store.liveFacts({ subject: 'proposal-demo' }).length === 1
@@ -583,9 +617,9 @@ await check('mem_resolve reject writes nothing', async () => {
     subject: 'proposal-reject',
     predicate: 'tone',
     value: 'formal',
-    kind: 'preference',
-    source: 'inferred',
-    confidence: 0.6,
+    kind: 'environment',
+    source: 'observed',
+    probe: 'tone',
     reason: 'maybe',
   })
   const value = await tools.get('mem_resolve').execute({ id: created.proposalId, decision: 'reject' })
@@ -601,8 +635,9 @@ await check('an expired proposal cannot be confirmed', async () => {
       subject: 'proposal-expired',
       predicate: 'tone',
       value: 'short',
-      kind: 'preference',
-      source: 'user-confirmed',
+      kind: 'environment',
+      source: 'observed',
+      evidence: { probe: 'tone', value: 'short' },
     }, now).fact,
     reason: 'too old',
     expiresAt: '2026-11-01T00:00:00.000Z',
@@ -614,6 +649,29 @@ await check('an expired proposal cannot be confirmed', async () => {
     && store.liveFacts({ subject: 'proposal-expired' }).length === 0
 })
 
+await check('mem_resolve confirm refuses a legacy preference proposal', async () => {
+  const legacy = store.insertProposal({
+    fact: prepareFact({
+      subject: 'legacy-preference',
+      predicate: 'tone',
+      value: 'short',
+      kind: 'preference',
+      source: 'user-confirmed',
+    }, now).fact,
+    reason: 'created before the ownership move',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  try {
+    await tools.get('mem_resolve').execute({ id: legacy.id, decision: 'confirm' })
+    return false
+  } catch (error) {
+    return error instanceof MemoryError
+      && /agent-rag/.test(error.message)
+      && store.getProposal(legacy.id)?.status === 'pending'
+  }
+})
+
 await check('pending proposals survive a reopen and stay out of facts', () => {
   const path = join(dir, 'proposal-reopen.sqlite')
   const first = createMemoryStore(path)
@@ -622,8 +680,9 @@ await check('pending proposals survive a reopen and stay out of facts', () => {
       subject: 'persisted',
       predicate: 'note',
       value: 'v',
-      kind: 'preference',
-      source: 'user-confirmed',
+      kind: 'environment',
+      source: 'observed',
+      evidence: { probe: 'note', value: 'v' },
     }, now).fact,
     reason: 'persist me',
     expiresAt: '2027-01-01T00:00:00.000Z',
