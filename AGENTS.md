@@ -914,7 +914,7 @@
   插件用 `systemPrompt.context` 注入偏好+项目事实，executor 写 `DSH_WFXM_MEMORY_INJECTED_IDS`
   让插件跳过已注入项（同一轮只出现一次）。新增 `mem_recall` / `mem_feedback`（R0）；
   `preference` 按 provider 路由，不双写。agent-rag 的 `ignored` 必须映射为 `ignored`（`dismissed` 会 400）。
-  headless profile 用 `scripts/install-knowledge-profile.mjs` 幂等挂载。发布 `2026.11.30-8`；
+  headless profile 用 `scripts/install-knowledge-profile.mjs` 幂等挂载。发布 `2026.11.30-9`；
   回滚：provider 改回 `local` 并重启，或 `release rollback`（两份记忆各自保留）。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。

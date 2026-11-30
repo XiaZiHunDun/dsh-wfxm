@@ -2250,5 +2250,5 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 
 - [x] local 默认：隔离库造 1 条偏好 + 1 条项目事实，跑真实 headless 任务，确认只注入一次
 - [x] agent-rag：用现有 token 跑一条任务，确认 `memory.provider=agent-rag`（日志 + `/v1/context` 2 条 recordIds + `/v1/feedback accepted=1` + stub prompt 记忆区 1 次）
-- [x] `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → `2026.11.30-8` 健康（自检 8/8、active）
+- [x] `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → `2026.11.30-9` 健康（自检 8/8、active）
 - [x] 两仓提交推送（dsh-wfxm 不提交 `eval/latest.json`）
