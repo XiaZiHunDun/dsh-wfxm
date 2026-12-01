@@ -20,6 +20,12 @@
 
 import type { OutboxItem } from './model.js'
 import type { GatewayStore } from './store.js'
+import type { PresentationMeta } from './presentation.js'
+import {
+  composeOutboundSafe,
+  presentationPayload,
+  taskResultDraft,
+} from './presentation.js'
 
 export interface TaskReceipt {
   id: string
@@ -72,6 +78,13 @@ export interface ReceiptRelayOptions {
    * keeps the receipt pending for the next pump instead of losing the anchor.
    */
   onReplayed?: (input: { receipt: TaskReceipt; item: OutboxItem; externalMsgId: string }) => void
+  /**
+   * Slice BT: compose before `enqueueOutbox` (default on). `false` keeps the
+   * pre-BT copy so a rollback needs only a restart.
+   */
+  presentation?: boolean
+  /** Slice BT observability: metadata only, never the body. */
+  onPresented?: (meta: PresentationMeta) => void
 }
 
 /** Chat-side excerpt when the body went to a file. */
@@ -249,6 +262,13 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
         const excerpt = receipt.summary.length <= SPILL_EXCERPT_CHARS
           ? receipt.summary
           : `${receipt.summary.slice(0, SPILL_EXCERPT_CHARS)}…`
+        // Slice BT: compose first (deterministic), then enqueue; a retry reuses
+        // this payload byte-for-byte. Composition failure falls back to the
+        // legacy copy instead of blocking the receipt.
+        const presentation = options.presentation === false
+          ? null
+          : composeOutboundSafe(taskResultDraft(receipt), receiptText(receipt))
+        if (presentation !== null) options.onPresented?.(presentation.meta)
         store.enqueueOutbox({
           topic,
           payload: {
@@ -257,7 +277,9 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
             round: receipt.round,
             summary: receipt.summary,
             evidenceLocator: receipt.evidenceLocator,
-            text: receiptText(receipt),
+            ...(presentation === null
+              ? { text: receiptText(receipt) }
+              : presentationPayload(presentation)),
             ...spilled === null
               ? {}
               : {
@@ -265,6 +287,7 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
                 filePath: spilled.path,
                 fileName: spilled.name,
                 text: `${receiptHead(receipt)}\n${excerpt}\n（完整回执 ${receipt.summary.length} 字，见附件 ${spilled.name}）`,
+                ...(presentation === null ? {} : { presentation: 1 }),
               },
           },
           taskId: receipt.taskId,

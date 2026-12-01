@@ -2105,7 +2105,28 @@ await check('BD 2: the digest fires once at AT and is persisted', async () => {
     && outbox !== null
     && outbox.threadId === thread.id
     && outbox.topic === 'say'
+    && outbox.payload.presentation === 1
     && state.lastDate === '2026-11-10'
+  host.close()
+  return ok
+})
+
+await check('BT 1: DSH_WFXM_PRESENTATION=0 keeps the pre-BT digest payload', async () => {
+  const statePath = join(dir, `digest-old-${hostSeq + 1}.json`)
+  const { host } = makeHost({
+    options: {
+      now: () => new Date('2026-11-10T00:30:00.000Z'),
+      presentation: false,
+      mailDigest: digestConfig(statePath, async () => '邮件摘要：今天 3 封'),
+    },
+  })
+  host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT })
+  const report = await host.pump()
+  const outbox = host.stores.gateway.findOutboxByDedupe('mail-digest:2026-11-10')
+  const ok = report.digest === true
+    && outbox !== null
+    && outbox.payload.text === '邮件摘要：今天 3 封'
+    && outbox.payload.presentation === undefined
   host.close()
   return ok
 })

@@ -916,6 +916,16 @@
   `preference` 按 provider 路由，不双写。agent-rag 的 `ignored` 必须映射为 `ignored`（`dismissed` 会 400）。
   headless profile 用 `scripts/install-knowledge-profile.mjs` 幂等挂载。发布 `2026.11.30-9`；
   回滚：provider 改回 `local` 并重启，或 `release rollback`（两份记忆各自保留）。
+- **切片 BT 已落地（2026-12-01）：出站呈现层（Presentation）** ——
+  任务回执、长任务进度、巡检/健康告警、日报/周报/邮件摘要在进 ① outbox 前统一组稿：
+  `plugins/gateway/src/presentation.ts` 的 `OutboundDraft` + `composeOutbound`（**纯函数、零模型调用**），
+  顺序固定脱敏 → 抽取 → 按整行截断，同一输入字节一致（重试不重组）。预算见 `OUTBOUND_BUDGETS`
+  （回执 400 字 / 进度 120 字 / 告警 200 字 / 摘要 800 字 20 行）。
+  payload 新增 `text`（兜底）+ 可选 `card {type,data,fallbackText}` + `presentation:1`；
+  飞书新增 `task_result`（失败卡）与 `alert`（attention 卡），正文一律 `plain_text`，
+  未知类型/永久失败回落文本。**审批卡的字段、按钮与回调值保持不变。**
+  开关 `DSH_WFXM_PRESENTATION`（默认开；`0/false/off/no` 回旧文案），改开关+重启即可回滚，无 schema 变更。
+  验证：gateway 155、feishu 70、host 75、patrol 40；`verify:all` 57 套全绿。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 

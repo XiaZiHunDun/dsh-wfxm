@@ -151,6 +151,36 @@ export type {
 } from './digest.js'
 export { summarizeConversationDigest } from './digest.js'
 export { inboundText, redactedText } from './text.js'
+export type {
+  AlertInput,
+  DigestGroup,
+  DigestInput,
+  OutboundAction,
+  OutboundBudget,
+  OutboundDraft,
+  OutboundKind,
+  OutboundUrgency,
+  Presentation,
+  PresentationCard,
+  PresentationCardType,
+  PresentationMeta,
+  TaskProgressInput,
+  TaskResultInput,
+} from './presentation.js'
+export {
+  OUTBOUND_BUDGETS,
+  alertDraft,
+  composeOutbound,
+  composeOutboundSafe,
+  digestDraft,
+  digestTextDraft,
+  presentationEnabled,
+  presentationPayload,
+  shortTrace,
+  taskProgressDraft,
+  taskResultDraft,
+  taskStatusLabel,
+} from './presentation.js'
 export type { OutboundGuardOptions, OutboundGuardResult } from './outbound.js'
 export { MAX_OUTBOUND_TEXT_CHARS, guardOutboundPayload } from './outbound.js'
 export type {

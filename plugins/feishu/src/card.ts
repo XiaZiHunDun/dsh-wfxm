@@ -37,6 +37,26 @@ export interface ApprovalResultPayload {
   readonly externalMsgId?: string | null
 }
 
+/**
+ * Slice BT: neutral presentation cards. ① describes `{ type, data }`; this file
+ * is still the only place that knows the Feishu JSON shape (AR32). All strings
+ * render as `plain_text` — task output is untrusted and never parsed as Markdown.
+ */
+export interface TaskResultCardData {
+  readonly status?: string | null
+  readonly title?: string
+  readonly facts?: unknown
+  readonly detailRef?: string | null
+  readonly actions?: unknown
+}
+
+export interface AlertCardData {
+  readonly title?: string
+  readonly facts?: unknown
+  readonly severity?: string | null
+  readonly detailRef?: string | null
+}
+
 /** Read-only detail view (Slice L); rendered as a separate card, never a patch. */
 export interface ApprovalDetailPayload {
   readonly kind: 'approval_detail'
@@ -219,6 +239,125 @@ export function buildApprovalResultCard(payload: {
       title: { tag: 'plain_text', content: approved ? '已批准' : expired ? '已过期' : '已拒绝' },
     },
     elements: [{ tag: 'div', text: { tag: 'lark_md', content: content.join('\n') } }],
+  }
+}
+
+function stringList(value: unknown, limit: number): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    .slice(0, limit)
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/**
+ * Failure receipt card (Slice BT): title, up to three facts, details, and the
+ * two text-equivalent actions. Buttons carry `{ action: id }`; they never add a
+ * new callback — the backend keeps ignoring unknown card actions.
+ */
+export function buildTaskResultCard(data: TaskResultCardData): Json {
+  const title = stringValue(data.title) || '任务失败'
+  const facts = stringList(data.facts, 3)
+  const detail = nonEmpty(data.detailRef)
+  const actions = Array.isArray(data.actions)
+    ? data.actions
+      .map((item) => asRecord(item))
+      .filter((item): item is Record<string, unknown> => item !== null)
+      .map((item) => ({ id: stringValue(item.id), label: stringValue(item.label) }))
+      .filter((item) => item.id !== '' && item.label !== '')
+      .slice(0, 2)
+    : []
+
+  const elements: Json[] = [
+    { tag: 'div', text: { tag: 'plain_text', content: title } },
+  ]
+  if (facts.length > 0) {
+    elements.push({ tag: 'div', text: { tag: 'plain_text', content: facts.join('\n') } })
+  }
+  if (detail !== null) {
+    elements.push({ tag: 'div', text: { tag: 'plain_text', content: `详情：${detail}` } })
+  }
+  if (actions.length > 0) {
+    elements.push({
+      tag: 'action',
+      actions: actions.map((action) => button(action.label, 'default', { action: action.id })),
+    })
+  }
+
+  return {
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      template: 'red',
+      title: { tag: 'plain_text', content: '任务失败' },
+    },
+    elements,
+  }
+}
+
+const SEVERITY_LABELS: Readonly<Record<string, string>> = {
+  fail: '失败',
+  error: '失败',
+  warn: '警告',
+  warning: '警告',
+}
+
+/** Attention alert card (Slice BT): severity, facts, and a details locator. */
+export function buildAlertCard(data: AlertCardData): Json {
+  const severity = stringValue(data.severity) || 'warn'
+  const label = SEVERITY_LABELS[severity] ?? severity
+  const title = stringValue(data.title) || '需要注意'
+  const facts = stringList(data.facts, 3)
+  const detail = nonEmpty(data.detailRef)
+  const template = severity === 'fail' || severity === 'error' ? 'red' : 'orange'
+
+  const elements: Json[] = [
+    { tag: 'div', text: { tag: 'plain_text', content: title } },
+  ]
+  if (facts.length > 0) {
+    elements.push({ tag: 'div', text: { tag: 'plain_text', content: facts.join('\n') } })
+  }
+  if (detail !== null) {
+    elements.push({ tag: 'div', text: { tag: 'plain_text', content: `详情：${detail}` } })
+  }
+
+  return {
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      template,
+      title: { tag: 'plain_text', content: `注意 · ${label}` },
+    },
+    elements,
+  }
+}
+
+/** Payload shape produced by ①'s presentation layer (`presentationPayload`). */
+export interface PresentationCardPayload {
+  readonly card: {
+    readonly type: string
+    readonly data: Record<string, unknown>
+    readonly fallbackText?: string
+  }
+}
+
+export function isPresentationCardPayload(payload: Json): payload is Json & PresentationCardPayload {
+  const record = asRecord(payload)
+  const card = asRecord(record?.card)
+  return card !== null && typeof card.type === 'string' && asRecord(card.data) !== null
+}
+
+/**
+ * Maps a neutral card to Feishu JSON; `null` means "no card for this type, use
+ * the text fallback". Only implemented types are upgraded — unknown kinds stay
+ * text (BT3).
+ */
+export function buildPresentationCard(type: string, data: Record<string, unknown>): Json | null {
+  switch (type) {
+    case 'task_result': return buildTaskResultCard(data as TaskResultCardData)
+    case 'alert': return buildAlertCard(data as AlertCardData)
+    default: return null
   }
 }
 

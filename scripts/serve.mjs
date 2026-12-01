@@ -45,9 +45,12 @@ import {
 } from '@dsh-wfxm/feishu'
 import { createApprovalStore, createGrantStore, loadPolicy } from '@dsh-wfxm/governance'
 import {
+  composeOutboundSafe,
   createAdmission,
+  digestTextDraft,
   inboundText,
   parseAdmissionEnv,
+  presentationPayload,
   redactedText,
   summarizeConversationDigest,
 } from '@dsh-wfxm/gateway'
@@ -173,6 +176,8 @@ async function main() {
   }
   log('[startup] 1/8 config ok')
   log('config', { dataDir: config.dataDir, db: config.dbPath, channel: config.channel, foreground: config.foreground })
+  // Slice BT: one flag for the whole outbound presentation layer.
+  log('presentation', { enabled: config.presentation })
 
   // Filled in by the startup steps, closed by `shutdown`.
   let stores = null
@@ -352,6 +357,7 @@ async function main() {
           executor,
           telemetry,
           transport: forwardedTransport,
+          presentation: config.presentation,
           duplicateWindowMs: config.duplicateWindowSeconds * 1000,
           snapshot: snapshotPort,
           project: projectPort,
@@ -1145,7 +1151,7 @@ async function main() {
           })
           return formatSuggestionDigest(records)
         },
-        deliver: ({ text, dedupeKey }) => {
+        deliver: ({ text, dedupeKey, draft }) => {
           // v1 has one owner; `listBindings` is ascending, so the newest live
           // binding is the current recipient.
           const bindings = host.stores.gateway.listBindings()
@@ -1154,9 +1160,19 @@ async function main() {
             log('patrol:warn', 'no live owner binding; push dropped')
             return
           }
+          // Slice BT: compose before enqueue; the same draft always yields the
+          // same payload, so a retry never re-renders.
+          let payload = { text, openId }
+          if (config.presentation) {
+            const composed = composeOutboundSafe(draft ?? digestTextDraft(text), text, (error) => {
+              log('presentation:warn', error instanceof Error ? error.message : String(error))
+            })
+            payload = { ...presentationPayload(composed), openId }
+            log('presentation', composed.meta)
+          }
           const item = host.stores.gateway.enqueueOutbox({
             topic: 'say',
-            payload: { text, openId },
+            payload,
             dedupeKey,
           })
           log('patrol', { queued: dedupeKey, outbox: item.id })

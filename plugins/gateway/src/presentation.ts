@@ -1,0 +1,548 @@
+/**
+ * Outbound presentation layer (Slice BT).
+ *
+ * Producers no longer hand ① a free-form string: they describe *what* happened
+ * (`OutboundDraft`) and this module decides *how it reads* — redaction first,
+ * then extraction, then a per-kind length budget. It never changes a fact, never
+ * calls a model, and is a pure function of its input, so a retried outbox row
+ * reuses byte-identical text (BT4).
+ *
+ * Cards are described, not rendered: `Presentation.card` only carries
+ * `{ type, data, fallbackText }`, and the channel adapter (Feishu) owns the
+ * JSON shape (AR32). Every message keeps a plain-text fallback.
+ *
+ * Vocabulary is protocol neutral; product names never appear here.
+ */
+
+import type { Json, JsonObject } from './model.js'
+import { redactedText } from './text.js'
+
+export type OutboundKind =
+  | 'task_ack'
+  | 'task_progress'
+  | 'task_result'
+  | 'approval_request'
+  | 'approval_result'
+  | 'alert'
+  | 'digest'
+  | 'answer'
+
+export type OutboundUrgency = 'action' | 'attention' | 'info'
+
+export interface OutboundAction {
+  id: string
+  label: string
+}
+
+/** A type-tagged message before composition. `raw` is for audit, never rendered. */
+export interface OutboundDraft {
+  kind: OutboundKind
+  urgency: OutboundUrgency
+  /** One-sentence conclusion; redacted and flattened by `composeOutbound`. */
+  title: string
+  /** At most a few lines; each is clipped to the kind's fact budget. */
+  facts?: string[]
+  /** File / detail card / log locator for the full body. */
+  detailRef?: string
+  actions?: OutboundAction[]
+  /** Alert only: `fail` / `warn` / any stable severity word. */
+  severity?: string
+  raw?: unknown
+}
+
+export type PresentationCardType =
+  | 'task_result'
+  | 'alert'
+  | 'digest'
+  | 'approval_card'
+  | 'approval_result'
+
+export interface PresentationCard {
+  type: PresentationCardType
+  data: Record<string, Json>
+  fallbackText: string
+}
+
+export interface PresentationMeta {
+  kind: OutboundKind
+  chars: number
+  truncated: boolean
+  card: boolean
+  /** True when composition threw and the caller's raw text was used instead. */
+  fallback?: boolean
+}
+
+export interface Presentation {
+  /** Deliverable on every channel. */
+  text: string
+  /** Strength-reduced card, or `null` for text-only messages. */
+  card: PresentationCard | null
+  meta: PresentationMeta
+}
+
+export interface OutboundBudget {
+  /** Character cap for the whole text. */
+  chars: number
+  /** Max fact lines kept. */
+  maxFacts: number
+  /** Per-fact character cap. */
+  factChars: number
+  /** Max lines including the title. */
+  maxLines: number
+}
+
+/** BT2 budget table: one row per kind, all caps in characters / lines. */
+export const OUTBOUND_BUDGETS: Readonly<Record<OutboundKind, OutboundBudget>> = {
+  task_ack: { chars: 60, maxFacts: 0, factChars: 0, maxLines: 1 },
+  task_progress: { chars: 120, maxFacts: 2, factChars: 60, maxLines: 3 },
+  task_result: { chars: 400, maxFacts: 3, factChars: 80, maxLines: 4 },
+  approval_request: { chars: 400, maxFacts: 0, factChars: 0, maxLines: 1 },
+  approval_result: { chars: 80, maxFacts: 1, factChars: 40, maxLines: 2 },
+  alert: { chars: 200, maxFacts: 3, factChars: 80, maxLines: 4 },
+  digest: { chars: 800, maxFacts: 19, factChars: 200, maxLines: 20 },
+  answer: { chars: 300, maxFacts: 3, factChars: 80, maxLines: 4 },
+}
+
+const FALLBACK_TITLES: Readonly<Record<OutboundKind, string>> = {
+  task_ack: '任务已收到。',
+  task_progress: '任务仍在运行。',
+  task_result: '任务已结束。',
+  approval_request: '需要确认。',
+  approval_result: '审批已处理。',
+  alert: '需要注意。',
+  digest: '摘要',
+  answer: '回复',
+}
+
+/** `0 / false / off / no` (any case) turns presentation off; empty keeps the default. */
+export function presentationEnabled(value: string | undefined | null): boolean {
+  if (value === undefined || value === null) return true
+  const raw = value.trim()
+  if (raw === '') return true
+  return !['0', 'false', 'off', 'no'].includes(raw.toLowerCase())
+}
+
+/** Redact, drop Markdown markers and collapse line breaks; used for title/facts. */
+function plainText(value: string): string {
+  return redactedText(value)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+[.)]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Cuts at a sentence/space boundary and never leaves a bare digit pair. The
+ * ellipsis is part of the budget, so the result never exceeds `limit`.
+ */
+function clip(value: string, limit: number): string {
+  if (limit <= 0) return ''
+  if (value.length <= limit) return value
+  const head = value.slice(0, Math.max(1, limit - 1))
+  const boundary = Math.max(
+    head.lastIndexOf('。'),
+    head.lastIndexOf('！'),
+    head.lastIndexOf('？'),
+    head.lastIndexOf('；'),
+    head.lastIndexOf('.'),
+    head.lastIndexOf('!'),
+    head.lastIndexOf('?'),
+    head.lastIndexOf(';'),
+    head.lastIndexOf(' '),
+  )
+  const cut = boundary >= Math.floor(limit / 2) ? head.slice(0, boundary + 1) : head
+  return `${cut.trimEnd()}…`
+}
+
+/** Truncates a raw multi-line fallback at a line boundary, keeping its layout. */
+function clipBlock(value: string, limit: number): { text: string; truncated: boolean } {
+  const redacted = redactedText(value).trim()
+  if (redacted.length <= limit) return { text: redacted, truncated: false }
+  const head = redacted.slice(0, limit)
+  const boundary = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('。'), head.lastIndexOf('；'), head.lastIndexOf(' '))
+  const cut = boundary >= Math.floor(limit / 2) ? head.slice(0, boundary) : head
+  return { text: `${cut.trimEnd()}…`, truncated: true }
+}
+
+function normalizeFacts(
+  facts: readonly string[] | undefined,
+  budget: OutboundBudget,
+  title: string,
+): string[] {
+  if (facts === undefined || budget.maxFacts <= 0 || budget.factChars <= 0) return []
+  const seen = new Set<string>()
+  const kept: string[] = []
+  for (const fact of facts) {
+    const flat = plainText(fact)
+    if (flat === '' || flat === title || seen.has(flat)) continue
+    seen.add(flat)
+    kept.push(clip(flat, budget.factChars))
+    if (kept.length >= budget.maxFacts) break
+  }
+  return kept
+}
+
+function joinedLength(lines: readonly string[]): number {
+  return lines.reduce((total, line, index) => total + line.length + (index === 0 ? 0 : 1), 0)
+}
+
+function cardFor(
+  draft: OutboundDraft,
+  title: string,
+  facts: readonly string[],
+  text: string,
+): PresentationCard | null {
+  if (draft.kind === 'task_result' && draft.urgency === 'action') {
+    const data: Record<string, Json> = {
+      status: 'failed',
+      title,
+      facts: [...facts],
+      actions: (draft.actions ?? []).map((action) => ({ id: action.id, label: action.label })),
+    }
+    if (draft.detailRef !== undefined && draft.detailRef !== '') data.detailRef = draft.detailRef
+    return { type: 'task_result', data, fallbackText: text }
+  }
+  if (draft.kind === 'alert' && draft.urgency === 'attention') {
+    const data: Record<string, Json> = {
+      title,
+      facts: [...facts],
+      severity: draft.severity ?? 'warn',
+    }
+    if (draft.detailRef !== undefined && draft.detailRef !== '') data.detailRef = draft.detailRef
+    return { type: 'alert', data, fallbackText: text }
+  }
+  return null
+}
+
+/**
+ * Deterministic composition: same draft in, same text/card out. Order is
+ * redact → extract → truncate (BT2), so a truncation cut never exposes a
+ * half-masked secret.
+ */
+export function composeOutbound(draft: OutboundDraft): Presentation {
+  const budget = OUTBOUND_BUDGETS[draft.kind] ?? OUTBOUND_BUDGETS.answer
+  const title = plainText(draft.title) || FALLBACK_TITLES[draft.kind] || FALLBACK_TITLES.answer
+  const facts = normalizeFacts(draft.facts, budget, title)
+  const detail = draft.detailRef === undefined ? '' : plainText(draft.detailRef)
+  const lines: string[] = [title, ...facts]
+
+  let truncated = false
+  if (detail !== '' && joinedLength([...lines, `详情：${detail}`]) <= budget.chars) {
+    lines.push(`详情：${detail}`)
+  }
+  if (lines.length > budget.maxLines) {
+    lines.length = budget.maxLines
+    truncated = true
+  }
+  while (lines.length > 1 && joinedLength(lines) > budget.chars) {
+    lines.pop()
+    truncated = true
+  }
+  if (lines.length === 1 && lines[0].length > budget.chars) {
+    lines[0] = clip(lines[0], budget.chars)
+    truncated = true
+  }
+  if (truncated && detail !== '') {
+    const note = `完整内容见详情：${detail}`
+    if (joinedLength([...lines, note]) <= budget.chars) lines.push(note)
+  }
+
+  const text = lines.join('\n')
+  const card = cardFor(draft, title, facts, text)
+  return {
+    text,
+    card,
+    meta: { kind: draft.kind, chars: text.length, truncated, card: card !== null },
+  }
+}
+
+/**
+ * Composition must never block delivery (BT6). On a throw the caller's raw text
+ * is redacted and clipped to the kind budget; `meta.fallback` records why.
+ */
+export function composeOutboundSafe(
+  draft: OutboundDraft,
+  fallbackText: string,
+  onError?: (error: unknown) => void,
+): Presentation {
+  try {
+    return composeOutbound(draft)
+  } catch (error) {
+    onError?.(error)
+    const budget = OUTBOUND_BUDGETS[draft.kind] ?? OUTBOUND_BUDGETS.answer
+    const fallback = clipBlock(fallbackText === '' ? draft.title : fallbackText, budget.chars)
+    return {
+      text: fallback.text,
+      card: null,
+      meta: {
+        kind: draft.kind,
+        chars: fallback.text.length,
+        truncated: fallback.truncated,
+        card: false,
+        fallback: true,
+      },
+    }
+  }
+}
+
+/** Outbox payload fragment: text + optional card + the `presentation: 1` marker. */
+export function presentationPayload(presentation: Presentation): JsonObject {
+  const payload: JsonObject = { text: presentation.text, presentation: 1 }
+  if (presentation.card !== null) {
+    payload.card = {
+      type: presentation.card.type,
+      data: presentation.card.data,
+      fallbackText: presentation.card.fallbackText,
+    }
+  }
+  return payload
+}
+
+// -- task result ---------------------------------------------------------------------------
+
+export interface TaskResultInput {
+  taskId: string
+  taskRef?: string | null
+  status?: string | null
+  summary: string
+  evidenceLocator?: string | null
+  failurePhase?: string | null
+  errorCode?: string | null
+  failureKind?: string | null
+  traceId?: string | null
+  attempt?: number | null
+}
+
+const PHASE_LABELS: Readonly<Record<string, string>> = {
+  ingest: '接入',
+  task: '任务',
+  attempt: '尝试',
+  execute: '执行',
+  tool: '工具调用',
+  verify: '验证',
+  isolation: '隔离',
+  merge: '合并',
+  deliver: '投递',
+}
+
+export function taskStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'succeeded': return '已完成'
+    case 'failed': return '失败'
+    case 'cancelled': return '已取消'
+    default: return '已结束'
+  }
+}
+
+/** Short chat handle; `/diag` prints the full trace id. */
+export function shortTrace(traceId: string | null | undefined): string | null {
+  if (typeof traceId !== 'string' || traceId === '') return null
+  return `tr_${traceId.replace(/-/g, '').slice(0, 8)}`
+}
+
+function firstSentence(text: string): string {
+  const match = /^[^。！？.!?\n]+[。！？.!?]?/.exec(text.trim())
+  return match === null ? text.trim() : match[0]
+}
+
+/** Title = first sentence; remaining sentences/lines become candidate facts. */
+function summaryParts(summary: string): { first: string; rest: string[] } {
+  const lines = summary.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '')
+  if (lines.length === 0) return { first: '', rest: [] }
+  const first = firstSentence(lines[0]!)
+  const rest: string[] = []
+  const leftover = lines[0]!.slice(first.length).trim()
+  if (leftover !== '') rest.push(leftover)
+  rest.push(...lines.slice(1))
+  if (rest.length === 0) {
+    const sentences = lines[0]!.split(/(?<=[。！？.!?])\s*/).map((part) => part.trim()).filter(Boolean)
+    rest.push(...sentences.slice(1))
+  }
+  return { first, rest }
+}
+
+/**
+ * BT5: replaces the receipt copy. Success keeps the summary's first sentence as
+ * the conclusion and up to three extracted facts; failure keeps the P6-2
+ * four-line structure and gets the retry/details actions.
+ */
+export function taskResultDraft(input: TaskResultInput): OutboundDraft {
+  const ref = input.taskRef ?? input.taskId.slice(0, 8)
+  const summary = typeof input.summary === 'string' ? input.summary.trim() : ''
+
+  if (input.status === 'failed') {
+    const facts: string[] = []
+    if (typeof input.failurePhase === 'string' && input.failurePhase !== '') {
+      facts.push(`阶段：${PHASE_LABELS[input.failurePhase] ?? input.failurePhase}`)
+    }
+    if (typeof input.errorCode === 'string' && input.errorCode !== '') {
+      const kind = input.failureKind !== null
+        && input.failureKind !== undefined
+        && input.failureKind !== input.errorCode
+        ? `（${input.failureKind}）`
+        : ''
+      facts.push(`原因：${input.errorCode}${kind}`)
+    }
+    const trace = shortTrace(input.traceId)
+    if (trace !== null) facts.push(`追踪：${trace}`)
+    if (facts.length === 0 && summary !== '') facts.push(firstSentence(summary))
+    if (facts.length < 3) facts.push('如需重试，请补充要求后重新发送。')
+    return {
+      kind: 'task_result',
+      urgency: 'action',
+      title: `任务 ${ref} 失败。`,
+      facts,
+      actions: [{ id: 'retry', label: '重试' }, { id: 'details', label: '看详情' }],
+      raw: input,
+    }
+  }
+
+  const { first, rest } = summaryParts(summary)
+  const head = `任务 ${ref} ${taskStatusLabel(input.status)}。`
+  return {
+    kind: 'task_result',
+    urgency: 'info',
+    title: first === '' ? head : `${head}${first}`,
+    ...(rest.length === 0 ? {} : { facts: rest.slice(0, 3) }),
+    ...(input.evidenceLocator === null || input.evidenceLocator === undefined || input.evidenceLocator === ''
+      ? {}
+      : { detailRef: input.evidenceLocator }),
+    raw: input,
+  }
+}
+
+// -- task progress -------------------------------------------------------------------------
+
+export interface TaskProgressInput {
+  taskId: string
+  taskRef?: string | null
+  elapsedMs: number
+  intent?: string | null
+  stall?: boolean
+  silentMs?: number
+  stuckPhase?: string | null
+  paused?: boolean
+}
+
+function minutes(ms: number): number {
+  return Math.max(1, Math.floor(ms / 60_000))
+}
+
+/** BT5: one 1–2 line progress notice with the same tone as a receipt. */
+export function taskProgressDraft(input: TaskProgressInput): OutboundDraft {
+  const ref = input.taskRef ?? input.taskId.slice(0, 8)
+  const elapsed = minutes(input.elapsedMs)
+  if (input.stall === true) {
+    const phase = input.stuckPhase ?? '未知阶段'
+    const facts = [
+      `已运行 ${elapsed} 分钟`,
+      input.paused === true
+        ? `已自动暂停；回复「继续 ${ref}」重新执行（会从头开始）。`
+        : `不会自动停止：回复「停止 ${ref}」可取消，或继续等待。`,
+    ]
+    return {
+      kind: 'task_progress',
+      urgency: 'attention',
+      title: `任务 ${ref} 已 ${minutes(input.silentMs ?? 0)} 分钟没有新事件，卡在「${phase}」。`,
+      facts,
+      raw: input,
+    }
+  }
+  return {
+    kind: 'task_progress',
+    urgency: 'info',
+    title: `任务 ${ref} 仍在运行（已运行 ${elapsed} 分钟）。`,
+    ...(typeof input.intent === 'string' && input.intent.trim() !== ''
+      ? { facts: [`目标：${input.intent}`] }
+      : {}),
+    raw: input,
+  }
+}
+
+// -- alert ---------------------------------------------------------------------------------
+
+export interface AlertInput {
+  title: string
+  facts?: string[]
+  severity?: string
+  detailRef?: string
+  urgency?: OutboundUrgency
+}
+
+/** BT5: inspection / health alerts; `attention` upgrades them to a card. */
+export function alertDraft(input: AlertInput): OutboundDraft {
+  return {
+    kind: 'alert',
+    urgency: input.urgency ?? 'attention',
+    title: input.title,
+    ...(input.facts === undefined ? {} : { facts: input.facts }),
+    ...(input.severity === undefined ? {} : { severity: input.severity }),
+    ...(input.detailRef === undefined ? {} : { detailRef: input.detailRef }),
+    raw: input,
+  }
+}
+
+// -- digest --------------------------------------------------------------------------------
+
+export interface DigestGroup {
+  label: string
+  items: readonly string[]
+}
+
+export interface DigestInput {
+  title: string
+  /** Preferred form: one line per group, Top 3 + "其余 N 条". */
+  groups?: readonly DigestGroup[]
+  /** Flat lines when the producer has no grouping. */
+  lines?: readonly string[]
+  /** Max body lines before the "其余 N 行" note; defaults to the budget. */
+  maxLines?: number
+}
+
+const DIGEST_TOP = 3
+
+/**
+ * BT5: daily/weekly/mail digests. Grouped input renders "label: top three
+ * (其余 N 条)"; flat input keeps its lines. Both are capped by `composeOutbound`.
+ */
+export function digestDraft(input: DigestInput): OutboundDraft {
+  const lines: string[] = []
+  if (input.groups !== undefined) {
+    for (const group of input.groups) {
+      const items = group.items.map((item) => item.trim()).filter((item) => item !== '')
+      if (items.length === 0) continue
+      const top = items.slice(0, DIGEST_TOP)
+      const rest = items.length - top.length
+      lines.push(`${group.label}：${top.join('；')}${rest > 0 ? `（其余 ${rest} 条）` : ''}`)
+    }
+  } else if (input.lines !== undefined) {
+    lines.push(...input.lines.map((line) => line.trim()).filter((line) => line !== ''))
+  }
+
+  const maxLines = Math.max(1, Math.floor(input.maxLines ?? OUTBOUND_BUDGETS.digest.maxFacts))
+  if (lines.length > maxLines) {
+    const dropped = lines.length - maxLines
+    lines.length = maxLines
+    lines.push(`其余 ${dropped} 行未展示`)
+  }
+
+  return {
+    kind: 'digest',
+    urgency: 'info',
+    title: input.title,
+    ...(lines.length === 0 ? {} : { facts: lines }),
+    raw: input,
+  }
+}
+
+/** Convenience for producers that already have a rendered multi-line digest. */
+export function digestTextDraft(text: string, title?: string): OutboundDraft {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '')
+  const head = title ?? lines[0] ?? ''
+  return digestDraft({ title: head, lines: lines.slice(1) })
+}

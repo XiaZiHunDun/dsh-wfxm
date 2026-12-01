@@ -22,9 +22,12 @@ import {
   createOutboxDispatcher,
   createReceiptRelay,
   createTaskProgressRelay,
+  composeOutboundSafe,
+  digestTextDraft,
   ingestInbound,
   parseEvalCommand,
   parseSuggestionCommand,
+  presentationPayload,
   redactedText,
   type DispatchReport,
   type DiagCommand,
@@ -37,6 +40,7 @@ import {
   type OutboxItem,
   type OutboxTransport,
   type ProjectLookupPort,
+  type PresentationMeta,
   type ReceiptRelayReport,
   type RouteAction,
   type RunningTaskSnapshot,
@@ -476,6 +480,11 @@ export interface WfxmHostOptions {
   spill?: { dir: string; thresholdChars?: number } | null
   /** Slice R: long-task notices; `null` disables them, absent uses defaults. */
   progress?: HostProgressOptions | null
+  /**
+   * Slice BT: compose outbound messages before they enter ①'s outbox.
+   * Defaults to on; `false` keeps the pre-BT copy (flag-only rollback).
+   */
+  presentation?: boolean
   /** Outbox pump cadence in `start()`; defaults to 1s. */
   pumpIntervalMs?: number
   /** Slice AO.1: identical-message dedupe window; `0` disables, defaults to 60s. */
@@ -617,6 +626,11 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   const restoreWorkspace = options.restoreWorkspace ?? null
   const haltFile = options.haltFile ?? null
   const mailDigest = options.mailDigest ?? null
+  // Slice BT: one flag governs every host-side composer; metadata-only logging.
+  const presentation = options.presentation !== false
+  const onPresented = presentation
+    ? (meta: PresentationMeta): void => logger?.info?.(`presentation ${JSON.stringify(meta)}`)
+    : undefined
   /** Slice BD: 失败后的内存退避，避免每秒重打 IMAP 或刷日志。 */
   let digestRetryAt = 0
 
@@ -664,6 +678,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     },
     spill: spillPort,
     spillThresholdChars: spillOptions?.thresholdChars ?? DEFAULT_SPILL_CHARS,
+    presentation,
+    ...(onPresented === undefined ? {} : { onPresented }),
     // L3: a row that went out before its receipt was settled rebuilds the
     // anchor here first; the relay then settles with that message id.
     onReplayed: ({ item, externalMsgId }) => bindReceiptAnchor(item, externalMsgId),
@@ -781,6 +797,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     : createTaskProgressRelay({
       store: gateway,
       now,
+      presentation,
+      ...(onPresented === undefined ? {} : { onPresented }),
       ...progressOptions.milestonesMs === undefined ? {} : { milestonesMs: progressOptions.milestonesMs },
       ...progressOptions.stallMs === undefined ? {} : { stallMs: progressOptions.stallMs },
       ...progressOptions.pauseOnStall === undefined ? {} : { pauseOnStall: progressOptions.pauseOnStall },
@@ -1104,9 +1122,13 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       return false
     }
 
+    // Slice BT: the mail digest is one more producer; composition happens
+    // before the row enters the outbox, so a retry reuses the same text.
+    const presented = presentation ? composeOutboundSafe(digestTextDraft(text), text) : null
+    if (presented !== null) onPresented?.(presented.meta)
     gateway.enqueueOutbox({
       topic: 'say',
-      payload: { text },
+      payload: presented === null ? { text } : presentationPayload(presented),
       threadId: thread.id,
       dedupeKey: `mail-digest:${local.date}`,
     })

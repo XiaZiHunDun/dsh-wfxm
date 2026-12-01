@@ -2252,3 +2252,83 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] agent-rag：用现有 token 跑一条任务，确认 `memory.provider=agent-rag`（日志 + `/v1/context` 2 条 recordIds + `/v1/feedback accepted=1` + stub prompt 记忆区 1 次）
 - [x] `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → `2026.11.30-9` 健康（自检 8/8、active）
 - [x] 两仓提交推送（dsh-wfxm 不提交 `eval/latest.json`）
+
+# Slice BT Tasks — 出站呈现层（Presentation）
+
+> 规格见 `spec.md` Slice BT。**确定性组稿、零模型调用**；`DSH_WFXM_PRESENTATION=0` 可回旧文案。
+
+## BT1 契约与组稿核心
+
+- [x] 新增 `plugins/gateway/src/presentation.ts`：`OutboundKind` / `OutboundDraft` / `Presentation`、预算表
+- [x] `composeOutbound(draft)`：先 `redactedText`，再按 kind 抽取标题/事实，最后按整行截断
+- [x] 四个 draft 构造：`taskResultDraft` / `taskProgressDraft` / `alertDraft` / `digestDraft`
+- [x] `plugins/gateway/src/index.ts` 导出新类型与函数
+
+验收：`node scripts/build.mjs` 无错。
+
+## BT2 混合渲染
+
+- [x] `Presentation.card` 描述 `{type,data,fallbackText}`；未知 kind 一律回落 `text`
+- [x] `plugins/feishu/src/card.ts` 增 `task_result`（失败）与 `alert`（attention）卡片；字段用 `plain_text`
+- [x] 审批卡 `approval_card` / `approval_result` 保持原结构与按钮值不变
+- [x] `plugins/feishu/src/index.ts` 导出新卡片构造
+
+验收：`verify-feishu` 断言新卡片结构、文本兜底与审批卡不变。
+
+## BT3 回执与进度迁移
+
+- [x] `receipt-relay`：`receiptText/failureText` 改用 `taskResultDraft`；保留 `payload.summary` / `receiptId` 等字段
+- [x] `task-progress`：改用 `taskProgressDraft`，统一 1–2 行
+- [x] 组稿发生在 `enqueueOutbox` 之前；payload 增 `text` / `card` / `presentation: 1`
+- [x] 失败卡「重试 / 看详情」按钮值复用现有语义，不新增回调
+
+## BT4 告警与摘要迁移
+
+- [x] host `deliver` 端口改为接收 `OutboundDraft`；健康告警、巡检异常走 `alertDraft`
+- [x] gateway `digest.ts`、svcops 巡检摘要、mail `digest.ts`、host 日报/周报统一为 `DigestInput` → `digestDraft`
+- [x] 摘要规则：分组 + 每组 Top 3 + 「其余 N 条」，总计 ≤20 行
+
+## BT5 接线、开关与观测
+
+- [x] `scripts/serve.mjs`：读 `DSH_WFXM_PRESENTATION`（默认开）、装配 `deliver`、启动日志 `presentation`
+- [x] `DSH_WFXM_PRESENTATION=0` 走旧文案；组稿抛错回落 `raw` 截断文本，不阻断发送
+- [x] 日志只记 `{kind,chars,truncated,card,fallback}`，不记正文
+- [x] `deploy/systemd/dsh-wfxm.env.example` 补开关说明
+
+## BT6 测试
+
+- [x] `verify-gateway.mjs`：8 种 kind 预算、同输入同输出、脱敏、整行截断、未知 kind 回落、开关关闭、组稿抛错不阻断
+- [x] `verify-feishu.mjs`：`task_result` / `alert` 卡片结构与文本兜底
+- [x] `verify-host.mjs` / `verify-serve.mjs`：`deliver` 接线与开关
+- [x] `node scripts/build.mjs`、`pnpm verify:all`、`node scripts/check-style.mjs`
+
+## BT7 文档
+
+- [x] docs/15 出站章节补 `OutboundDraft` 与 payload 契约
+- [x] docs/14 补 `task_result` / `alert` 卡片类型
+- [x] docs/16 §12.147：开关、实测记录、回滚
+- [x] AGENTS §4 补切片 BT
+
+## BT8 发布与实测
+
+- [x] 生产实测：长回执（>600 字）、失败回执、健康告警、周报各一条；手机端不超预算、详情可追溯
+- [x] 审批卡与现状一致（字段、按钮、回调值）
+- [x] `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → 健康；`DSH_WFXM_PRESENTATION=0` 回滚实测
+- [x] 提交推送（不提交 `eval/latest.json`）
+
+### BT 验证记录（2026-12-01）
+
+| 套件 | 结果 |
+|---|---|
+| gateway | 155 ✅ |
+| feishu | 70 ✅ |
+| host | 75 ✅ |
+| patrol | 40 ✅ |
+| verify:all | 57 passed · 0 failed · 1 advisory（既有 preimages） |
+| check-style | 250 files ok |
+| verify-docs | 23 files / 661 links / 93 env / 59 suites ok |
+
+发布：`2026.12.01-1`（verify 8/8）→ switch → restart → active；启动日志
+`presentation {"enabled":true}`；`DSH_WFXM_PRESENTATION=0` 重启日志 `{"enabled":false}`，恢复后
+`{"enabled":true}`。发布版代码 + 隔离库实测四类消息；真实巡检日报以
+`presentation {"kind":"digest","chars":273,"truncated":false,"card":false}` 入库。

@@ -102,6 +102,8 @@ check('runOnce: fail pushes once, quiet window suppresses, retry after it', asyn
   assert.equal(deliveries.length, 1)
   assert.match(deliveries[0].text, /根分区使用率: 95%/)
   assert.match(deliveries[0].dedupeKey, /^patrol-alert:h:disk:/)
+  assert.equal(deliveries[0].draft?.kind, 'alert')
+  assert.equal(deliveries[0].draft?.severity, 'fail')
 
   const quiet = await patrol.runOnce()
   assert.equal(quiet.pushed, null)

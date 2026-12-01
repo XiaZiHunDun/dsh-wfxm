@@ -21,6 +21,12 @@
 
 import type { Json } from './model.js'
 import type { GatewayStore } from './store.js'
+import type { PresentationMeta } from './presentation.js'
+import {
+  composeOutboundSafe,
+  presentationPayload,
+  taskProgressDraft,
+} from './presentation.js'
 
 export const TASK_PROGRESS_TOPIC = 'task.progress'
 export const DEFAULT_MILESTONES_MS: readonly number[] = [2 * 60_000, 10 * 60_000]
@@ -60,6 +66,13 @@ export interface TaskProgressOptions {
   pauseOnStall?: boolean
   /** Max running tasks scanned per pump; defaults to 50. */
   limit?: number
+  /**
+   * Slice BT: compose before enqueue (default on). `false` keeps the pre-BT
+   * copy for a flag-only rollback.
+   */
+  presentation?: boolean
+  /** Slice BT observability: metadata only, never the body. */
+  onPresented?: (meta: PresentationMeta) => void
 }
 
 export interface TaskProgressReport {
@@ -163,8 +176,19 @@ export function createTaskProgressRelay(options: TaskProgressOptions): TaskProgr
 
         const milestone = reachedMilestone(elapsedMs, milestones)
         if (milestone !== null) {
-          const text = `任务 ${refOf(snapshot)} 仍在运行（已运行 ${minutes(elapsedMs)} 分钟）。`
+          const legacy = `任务 ${refOf(snapshot)} 仍在运行（已运行 ${minutes(elapsedMs)} 分钟）。`
             + `目标：${oneLine(snapshot.intent, 80)}`
+          const presentation = options.presentation === false
+            ? null
+            : composeOutboundSafe(
+              taskProgressDraft({
+                taskId: snapshot.taskId,
+                taskRef: snapshot.taskRef,
+                elapsedMs,
+                intent: snapshot.intent,
+              }),
+              legacy,
+            )
           const outcome = enqueue(
             snapshot,
             threadId,
@@ -175,11 +199,13 @@ export function createTaskProgressRelay(options: TaskProgressOptions): TaskProgr
               taskRef: snapshot.taskRef,
               elapsedMs,
               milestoneMs: milestone,
-              text,
+              ...(presentation === null ? { text: legacy } : presentationPayload(presentation)),
             },
           )
-          if (outcome === 'enqueued') report.enqueued += 1
-          else report.skippedDuplicate += 1
+          if (outcome === 'enqueued') {
+            if (presentation !== null) options.onPresented?.(presentation.meta)
+            report.enqueued += 1
+          } else report.skippedDuplicate += 1
         }
 
         if (stallMs !== null && stallMs > 0 && snapshot.lastEventAt !== null) {
@@ -189,12 +215,27 @@ export function createTaskProgressRelay(options: TaskProgressOptions): TaskProgr
             const seq = snapshot.lastEventSeq ?? 0
             const ref = refOf(snapshot)
             const phase = phaseOf(snapshot.lastEventType)
-            const text = pauseOnStall
+            const legacy = pauseOnStall
               ? `任务 ${ref} 已 ${minutes(silentMs)} 分钟没有新事件，`
                 + `卡在「${phase}」，已自动暂停；回复「继续 ${ref}」重新执行（会从头开始）。`
               : `任务 ${ref} 已 ${minutes(silentMs)} 分钟没有新事件，`
                 + `卡在「${phase}」，已运行 ${minutes(elapsedMs)} 分钟。`
                 + `不会自动停止：回复「停止 ${ref}」可取消，或继续等待。`
+            const presentation = options.presentation === false
+              ? null
+              : composeOutboundSafe(
+                taskProgressDraft({
+                  taskId: snapshot.taskId,
+                  taskRef: snapshot.taskRef,
+                  elapsedMs,
+                  intent: snapshot.intent,
+                  stall: true,
+                  silentMs,
+                  stuckPhase: phase,
+                  paused: pauseOnStall,
+                }),
+                legacy,
+              )
             const outcome = enqueue(
               snapshot,
               threadId,
@@ -209,10 +250,11 @@ export function createTaskProgressRelay(options: TaskProgressOptions): TaskProgr
                 stuckAt: snapshot.lastEventType ?? null,
                 stuckPhase: phase,
                 options: pauseOnStall ? ['resume', 'stop'] : ['wait', 'stop'],
-                text,
+                ...(presentation === null ? { text: legacy } : presentationPayload(presentation)),
               },
             )
             if (outcome === 'enqueued') {
+              if (presentation !== null) options.onPresented?.(presentation.meta)
               report.enqueued += 1
               if (pauseOnStall) report.stalled.push({ taskId: snapshot.taskId, silentMs })
             } else report.skippedDuplicate += 1

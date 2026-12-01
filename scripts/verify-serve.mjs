@@ -182,6 +182,9 @@ await check('配置非法值拒绝启动（步 1），默认路径由 DATA_DIR �
   assert(config.resourceLocks === false, 'resource locks should default off')
   assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_RESOURCE_LOCKS: '1' }).resourceLocks === true,
     'DSH_WFXM_RESOURCE_LOCKS=1 did not enable it')
+  assert(config.presentation === true, 'presentation should default to on')
+  assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_PRESENTATION: '0' }).presentation === false,
+    'DSH_WFXM_PRESENTATION=0 did not disable it')
   assert(config.asr === null, 'ASR should default off')
   const keyFile = join(tempDir('asr'), 'asr.key')
   writeFileSync(keyFile, 'test-secret\n')

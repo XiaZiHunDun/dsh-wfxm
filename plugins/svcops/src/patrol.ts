@@ -177,10 +177,35 @@ export function isoWeekKey(at: Date): string {
   return `${year}-W${pad2(week)}`
 }
 
+/**
+ * Slice BT: a protocol-neutral description of what to show. The composition
+ * root (serve) turns it into text/card before the outbox; the patrol keeps
+ * producing the legacy `text` so a flag-only rollback stays possible.
+ */
+export interface PatrolDraft {
+  kind: 'alert' | 'digest'
+  urgency: 'action' | 'attention' | 'info'
+  title: string
+  facts?: string[]
+  severity?: string
+}
+
 export interface PatrolDelivery {
   text: string
   /** Passed to the outbox so a retry/restart cannot push twice. */
   dedupeKey: string
+  draft?: PatrolDraft
+}
+
+/** Splits a rendered digest into title + lines for `digestDraft`. */
+function digestDraftOf(text: string): PatrolDraft {
+  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '')
+  return {
+    kind: 'digest',
+    urgency: 'info',
+    title: lines[0] ?? '',
+    ...(lines.length <= 1 ? {} : { facts: lines.slice(1) }),
+  }
 }
 
 /** O2 (Slice BU): the memory owner renders the section; `conflicts` gates the alert. */
@@ -401,6 +426,17 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
           // Bucket by the quiet window so a restart cannot re-push the same
           // failure inside it, while a reminder after it still gets a new key.
           dedupeKey: `${key}:${Math.floor(at.getTime() / quietMs)}`,
+          draft: {
+            kind: 'alert',
+            urgency: 'attention',
+            title: `[巡检告警] ${target} · ${record.status}`,
+            facts: [
+              `清单 ${record.checklistId} · ${record.ranAt}`,
+              ...alert.reasons.slice(0, 2),
+              '已记录为候选（observe，不自动建任务）。',
+            ],
+            severity: record.status === 'fail' ? 'fail' : 'warn',
+          },
         })
         lastAlertAt.set(key, at.getTime())
         pushed = 'alert'
@@ -418,6 +454,13 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
         push({
           text: `[事实体检] ${target} · 冲突 ${memory.conflicts} 条\n${memory.text}`,
           dedupeKey: `${key}:${Math.floor(at.getTime() / quietMs)}`,
+          draft: {
+            kind: 'alert',
+            urgency: 'attention',
+            title: `[事实体检] ${target} · 冲突 ${memory.conflicts} 条`,
+            facts: memory.text.split(/\r?\n/).filter((line) => line.trim() !== '').slice(0, 2),
+            severity: 'warn',
+          },
         })
         lastAlertAt.set(key, at.getTime())
         pushed = pushed === null ? 'memory' : `${pushed}+memory`
@@ -441,6 +484,13 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
             '查看：node scripts/trace.mjs stats --since 7d',
           ].join('\n'),
           dedupeKey: `${key}:${Math.floor(at.getTime() / quietMs)}`,
+          draft: {
+            kind: 'alert',
+            urgency: 'attention',
+            title: `[轨迹告警] ${target} · 近 ${DEFAULT_DIGEST_WINDOW_HOURS}h`,
+            facts: trace.reasons.slice(0, 2),
+            severity: 'warn',
+          },
         })
         lastAlertAt.set(key, at.getTime())
         pushed = pushed === null ? 'trace' : `${pushed}+trace`
@@ -480,7 +530,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
             sections ?? '',
             outbox ?? '',
           ].filter((line) => line !== '').join('\n')
-          push({ text, dedupeKey: `weekly-digest:${week}` })
+          push({ text, dedupeKey: `weekly-digest:${week}`, draft: digestDraftOf(text) })
           pushed = pushed === null ? 'weekly' : `${pushed}+weekly`
           weeklySent = true
           lastDigestDay = day
@@ -508,17 +558,19 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
               `suggestions failed: ${error instanceof Error ? error.message : String(error)}`,
             )
           }
+          const text = [
+            formatInspectionDigest(digest, target),
+            candidateSection ?? '',
+            memory === null ? '' : `事实体检：\n${memory.text}`,
+            suggestionSection ?? '',
+            readOutboxLine(from, at) ?? '',
+          ]
+            .filter((line) => line !== '')
+            .join('\n')
           push({
-            text: [
-              formatInspectionDigest(digest, target),
-              candidateSection ?? '',
-              memory === null ? '' : `事实体检：\n${memory.text}`,
-              suggestionSection ?? '',
-              readOutboxLine(from, at) ?? '',
-            ]
-              .filter((line) => line !== '')
-              .join('\n'),
+            text,
             dedupeKey: `patrol-digest:${target}:${day}`,
+            draft: digestDraftOf(text),
           })
           pushed = pushed === null ? 'digest' : `${pushed}+digest`
         }
@@ -531,7 +583,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
           options.logger?.warn?.(`task digest failed: ${error instanceof Error ? error.message : String(error)}`)
         }
         if (tasks !== null && tasks !== '') {
-          push({ text: tasks, dedupeKey: `task-digest:${day}` })
+          push({ text: tasks, dedupeKey: `task-digest:${day}`, draft: digestDraftOf(tasks) })
           pushed = pushed === null ? 'tasks' : `${pushed}+tasks`
         }
         // Conversation digest (Slice N/O): independent message + key, so neither
@@ -546,7 +598,11 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
           )
         }
         if (conversations !== null && conversations !== '') {
-          push({ text: conversations, dedupeKey: `conversation-digest:${day}` })
+          push({
+            text: conversations,
+            dedupeKey: `conversation-digest:${day}`,
+            draft: digestDraftOf(conversations),
+          })
           pushed = pushed === null ? 'conversations' : `${pushed}+conversations`
         }
         lastDigestDay = day

@@ -3269,3 +3269,193 @@ executor 仍不 import knowledge，避免跨模块耦合。
 ## 7. 待确认
 
 无。按本规格实施。
+
+# Slice BT Spec — 出站呈现层（Presentation，2026-12-01）
+
+> 状态：**已批准，待实施**。前置：Slice BR 已上线。
+> 目标：任务回执、长任务进度、巡检/健康告警、日报/周报在进入 ① outbox 之前，
+> 统一经过「类型化 → 确定性组稿 → 混合渲染」，让手机端看到结论先行、长度受控、
+> 可展开详情的消息。**呈现层不改事实、不改审批语义、不调用模型。**
+
+## 1. 问题
+
+任务回执、进度、告警、摘要各自拼文本：
+
+- `receipt-relay`：成功回执直接带 `receipt.summary`（executor 上限 4000 字），
+  只有超过 `spillChars` 才落文件；失败回执有固定 4 行结构。
+- `task-progress`：1–2 行短文本，但与回执语气/结构不统一。
+- 巡检、健康告警、会话日报、周报、邮件摘要：各插件自己的 formatter，长度和信息密度不一。
+- Feishu 只有审批是结构化卡片，其余全是纯文本。
+
+统一出口（outbox）已经存在，但**统一呈现层**没有；用户手机端读到的质量取决于
+每个生产者的自觉，而不是一条可测试的管线。
+
+## 2. 目标
+
+1. 定义 `OutboundDraft` 契约，生产者不再拼自由文本。
+2. 在 ① 内新增**确定性组稿**：按 kind 的预算、抽取、脱敏、截断；零模型调用。
+3. 混合渲染：审批/失败/attention 用卡片，短消息用文本；每条消息都有文本兜底。
+4. 组稿发生在入 outbox **之前**；重试复用同一份文本，保持幂等。
+5. 首批迁移四类：任务回执、长任务进度、巡检/健康告警、日报/周报。
+6. 开关 `DSH_WFXM_PRESENTATION`（默认开）可一键回旧文案，无需回滚数据。
+
+## 3. 设计决策
+
+### BT1 消息契约：类型 + 紧急度 + 原始载荷
+
+`plugins/gateway/src/presentation.ts`：
+
+```ts
+export type OutboundKind =
+  | 'task_ack' | 'task_progress' | 'task_result'
+  | 'approval_request' | 'approval_result'
+  | 'alert' | 'digest' | 'answer'
+
+export type OutboundUrgency = 'action' | 'attention' | 'info'
+
+export interface OutboundDraft {
+  kind: OutboundKind
+  urgency: OutboundUrgency
+  title: string                 // 一句话结论，已脱敏
+  facts?: string[]              // 最多 4 条，每条约 80 字
+  detailRef?: string            // 文件 / 详情卡 / 日志定位
+  actions?: { id: string; label: string }[]
+  raw?: unknown                 // 原回执/原数据，保留给审计与 agent-rag
+}
+
+export interface Presentation {
+  text: string                  // 任何渠道都能发的兜底文本
+  card: {
+    type: 'task_result' | 'alert' | 'digest' | 'approval_card' | 'approval_result'
+    data: Record<string, unknown>
+    fallbackText: string
+  } | null
+  meta: { kind: OutboundKind; chars: number; truncated: boolean; card: boolean }
+}
+```
+
+- `raw` 不参与渲染；呈现层只消费结构化字段，避免为了好看改事实。
+- 新增字段放在 outbox payload 的 `text` / `card` / `presentation: 1`，
+  **不改**现有 payload 里 `kind` 的语义（审批卡仍按原样走）。
+- `composeOutbound(draft)` 是纯函数：同一输入必得同一输出（便于幂等与测试）。
+
+### BT2 确定性组稿与预算
+
+| kind | 组稿规则 | 上限 | 默认形态 |
+|---|---|---|---|
+| `task_ack` | 任务号 + 收到开始处理 | 60 字 | 文本 |
+| `task_progress` | 任务号 + 已运行时长 + 当前阶段 | 120 字 | 文本 |
+| `task_result` 成功 | `title` = summary 第一句；`facts` = 断言/变更/耗时，最多 3 条 | 400 字 | 文本 + 详情 |
+| `task_result` 失败 | 任务、阶段、原因、追踪 4 行 + 重试/详情 | 4 行 | 卡片 |
+| `approval_request` | 沿用现有审批卡，不经过组稿 | 结构化 | 卡片 |
+| `approval_result` | 已批准/已拒绝 + 任务号 | 80 字 | 文本 |
+| `alert` | 严重度 + 事实 + 影响 + 建议 | 200 字 | attention 用卡片 |
+| `digest` | 分组 + 每组 Top 3 + 「其余 N 条」 | 20 行 / 800 字 | 文本（P1 折叠卡） |
+| `answer` | 结论 + 必要细节 | 300 字 | 文本 |
+
+规则：
+
+- 先脱敏（复用 gateway 的 `redactedText`），再抽取，最后截断。
+- 截断按整行/整句边界，不切开数字与单位；被截断且有 `detailRef` 才加「完整内容见详情」。
+- `facts` 去空、去重、按重要性排序；标题去掉 Markdown 标记与换行。
+- 失败回执保留现有 P6-2 的 4 行结构；`traceId` 只显示短码。
+- 摘要只做**抽取式**：首句、列表项、断言结果、变更文件数量、耗时；
+  本切片不引入任何模型调用。
+
+### BT3 混合渲染：卡片只负责交互，文本兜底
+
+- 卡片类型：
+  - `approval_card` / `approval_result`：沿用现有实现与按钮值，不改语义。
+  - `task_result`（仅失败）：标题、4 行事实、「重试」「看详情」按钮。
+  - `alert`（仅 `urgency=attention`）：严重度、事实、建议、详情入口。
+  - `digest`（P1）：分组折叠，P0 先用文本。
+- Feishu 仍是唯一知道卡片 JSON 长什么样子的地方（AR32）：presentation 只产出
+  `card.type + data + fallbackText`，由 `plugins/feishu/src/card.ts` 映射。
+- 不支持卡片的渠道直接发 `text`；未知 `kind` 一律回落文本 + `raw` 截断。
+
+### BT4 入队前组稿，重试不重组
+
+- `ReceiptRelay` / `TaskProgress` / 告警 / 摘要先 `composeOutbound`，再 `enqueueOutbox`：
+  payload 存 `{ text, card?, presentation: 1 }`。
+- dispatcher 只搬运 payload，重试时**不重新组稿**；同一 receipt id 的文本字节一致。
+- 现有 `dedupe_key`、`outbox` 状态机、回执回填都不变。
+
+### BT5 迁移四个生产点
+
+| 生产点 | 改造 |
+|---|---|
+| 任务回执 | `receipt-relay` 的 `receiptText/failureText` 换成 `taskResultDraft(receipt)`；`payload.summary/receiptId` 等字段保持 |
+| 长任务进度 | `task-progress` 换成 `taskProgressDraft(snapshot)`，统一行数与语气 |
+| 巡检/健康告警 | host 的 `deliver({ text })` 端口改为接收 `OutboundDraft`；告警走 `alertDraft` |
+| 日报/周报/邮件摘要 | gateway `digest.ts`、svcops 巡检摘要、mail `digest.ts`、host 日报/周报统一为 `DigestInput` → `digestDraft` |
+
+命令回复（`/status`、`/eval` 等）本切片保持原样，但生产者接口预留 `answer` 类型。
+
+### BT6 失败语义与安全
+
+- 组稿抛错**不得阻断发送**：捕获后回落 `raw` 文本（截断到该 kind 上限）并记 warn。
+- 卡片与文本都只能使用已脱敏内容；日志只记元数据
+  `{ kind, chars, truncated, card }`，不记正文。
+- 任务输出按不可信数据处理：标题/事实用 `plain_text`，不解析其中的 Markdown/链接。
+- 审批请求不走组稿；按钮值、`nonce`、审批结果文案与现状完全一致。
+
+### BT7 开关、观测与回滚
+
+- `DSH_WFXM_PRESENTATION`（flag，默认开；`0/false/off/no` 关闭）。
+- 关闭时走旧文案路径；启动日志 `presentation {"enabled":true}`。
+- 组稿日志字段：`kind`、`chars`、`truncated`、`card`、`fallback`；
+  用于观察长度分布与回落率，不含内容。
+- 回滚：改开关并重启即可，无 schema 变更、无数据迁移。
+
+### BT8 明确不做
+
+- 不接模型摘要/润色；不新增消息队列或表。
+- 不改回执正文字段、agent-rag 上报内容、审批语义与验证结论。
+- 不新增 Feishu 之外的渠道实现，只保留文本兜底接口。
+- 不改 outbox 重试/去重/回填逻辑。
+
+## 4. 文件与改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `plugins/gateway/src/presentation.ts` | 新增：类型、预算、抽取、脱敏、截断、`composeOutbound`、四类 draft 构造 |
+| `plugins/gateway/src/receipt-relay.ts` | 回执改用 `taskResultDraft`；payload 增 `text/card/presentation` |
+| `plugins/gateway/src/task-progress.ts` | 进度改用 `taskProgressDraft` |
+| `plugins/gateway/src/digest.ts` | 输出 `DigestInput`，交给 `digestDraft` |
+| `plugins/gateway/src/index.ts` | 导出新类型与函数 |
+| `plugins/feishu/src/card.ts` | 新增 `task_result` / `alert`（P1 `digest`）卡片映射与文本兜底 |
+| `plugins/feishu/src/index.ts` | 导出新卡片构造 |
+| `plugins/host/src/host.ts` | `deliver` 端口接收 draft；日报/周报走 `digestDraft` |
+| `scripts/serve.mjs` | 读 `DSH_WFXM_PRESENTATION`、装配 `deliver`、启动日志 |
+| `plugins/svcops/src/patrol.ts` + 巡检摘要 | 告警/摘要改用 draft |
+| `plugins/mail/src/digest.ts` | 摘要改用 `DigestInput` |
+| `plugins/gateway/scripts/verify-gateway.mjs` | 预算、确定性、脱敏、截断、回落、开关用例 |
+| `plugins/feishu/scripts/verify-feishu.mjs` | 新卡片结构 + 文本兜底断言 |
+| `plugins/host/scripts/verify-host.mjs`、`scripts/verify-serve.mjs` | deliver 接线与开关 |
+| `docs/15-数据与契约.md` | 出站章节补 `OutboundDraft` 与 payload 契约 |
+| `docs/14-飞书接入方案.md` | 补 `task_result` / `alert` 卡片类型 |
+| `docs/16-部署与运行.md` | §12.147：开关、实测、回滚 |
+| `AGENTS.md` §4 | 切片 BT 现状 |
+| `spec.md` / `tasks.md` | 本切片规格与任务 |
+
+## 5. 验证
+
+1. `node scripts/build.mjs`；`node plugins/gateway/scripts/verify-gateway.mjs`；
+   `node plugins/feishu/scripts/verify-feishu.mjs`；`node plugins/host/scripts/verify-host.mjs`；
+   `pnpm verify:all`（≥57 套件）。
+2. 单测覆盖：8 种 kind 的预算、同输入同输出、脱敏、整行截断、未知 kind 回落、
+   `DSH_WFXM_PRESENTATION=0` 回旧文案、组稿抛错不阻断发送。
+3. 生产：真实长回执（>600 字）、失败回执、健康告警、周报各一条；
+   手机端可见部分不超预算，详情可追溯，审批卡与现状一致。
+4. `release prepare/verify/switch` → `systemctl restart dsh-wfxm` → 健康；开关回滚实测一次。
+
+## 6. 边界
+
+- 不改变任何事实（数字、状态、错误码、验证结论），只决定「怎么展示」。
+- 不在发送路径上做网络/模型调用；组稿失败必须回落。
+- 卡片只增不改：现有审批卡的字段、按钮与回调值保持不变。
+- 四类之外的 producer 本切片不迁移，只保证接口兼容。
+
+## 7. 待确认
+
+无。按本规格实施。

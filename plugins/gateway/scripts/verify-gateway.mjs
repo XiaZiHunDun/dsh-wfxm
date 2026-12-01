@@ -28,6 +28,16 @@ import {
   resolveFollowUp,
   guardOutboundPayload,
   MAX_OUTBOUND_TEXT_CHARS,
+  OUTBOUND_BUDGETS,
+  alertDraft,
+  composeOutbound,
+  composeOutboundSafe,
+  digestDraft,
+  digestTextDraft,
+  presentationEnabled,
+  presentationPayload,
+  taskProgressDraft,
+  taskResultDraft,
 } from '../lib/index.js'
 import {
   createMemoryStore,
@@ -2729,7 +2739,7 @@ const failRow = readableStore.findOutboxByDedupe('task-receipt:rc_fail')
 await check('receipt text names the task, its terminal state and the next step', () => {
   return typeof okRow?.payload.text === 'string'
     && okRow.payload.text.includes('任务 T-OK 已完成')
-    && okRow.payload.text.includes('证据：run:7')
+    && okRow.payload.text.includes('run:7')
     && okRow.payload.summary === '部署完成'
     && typeof failRow?.payload.text === 'string'
     && failRow.payload.text.includes('任务 T-FAIL 失败')
@@ -2945,7 +2955,8 @@ await check('AS 1: a receipt over the threshold becomes a file payload; short on
     && long.payload.text.includes('见附件 receipt-rc_long.md')
     && spillStore.findOutboxByDedupe('task-receipt:rc_long')?.id === long.id
     && short.payload.kind === undefined
-    && short.payload.text === '任务 t_short 已结束。\n一句话回执'
+    && short.payload.text === '任务 t_short 已结束。一句话回执'
+    && short.payload.presentation === 1
     && spillRelay.receiptIdOf({ topic: 'task.receipt', payload: long.payload }) === 'rc_long'
 })
 
@@ -3225,6 +3236,251 @@ await check('a task without an addressable live thread is skipped, not sent', ()
     && first.skippedNoThread === 1
     && second.skippedNoThread === 1
     && rows.length === 0
+})
+
+// ---- Slice BT: presentation contract, budgets, composition -------------------
+
+await check('BT1: all eight kinds have a budget and composition is deterministic', () => {
+  const kinds = ['task_ack', 'task_progress', 'task_result', 'approval_request', 'approval_result', 'alert', 'digest', 'answer']
+  const draft = taskResultDraft({
+    taskId: 'task_bt',
+    taskRef: 'BT-1',
+    status: 'succeeded',
+    summary: '部署完成\n- 健康检查通过\n- 变更 2 个文件\n- 耗时 42s',
+  })
+  const first = composeOutbound(draft)
+  const second = composeOutbound(draft)
+  return kinds.every((kind) => typeof OUTBOUND_BUDGETS[kind]?.chars === 'number')
+    && OUTBOUND_BUDGETS.task_result.chars === 400
+    && OUTBOUND_BUDGETS.alert.chars === 200
+    && OUTBOUND_BUDGETS.digest.chars === 800
+    && JSON.stringify(first) === JSON.stringify(second)
+    && first.text.includes('任务 BT-1 已完成。部署完成')
+    && first.meta.chars === first.text.length
+    && first.meta.card === false
+})
+
+await check('BT2: composition redacts secrets first and flattens Markdown in titles', () => {
+  const secret = 'AKIAABCDEFGHIJKLMNOP'
+  const draft = {
+    kind: 'answer',
+    urgency: 'info',
+    title: `## 结论\n**令牌 ${secret} 无效**`,
+  }
+  const composed = composeOutbound(draft)
+  return composed.text.includes('[redacted:aws-access-key:20]')
+    && !composed.text.includes(secret)
+    && !composed.text.includes('**')
+    && !composed.text.includes('##')
+})
+
+await check('BT2: over-budget text is cut at a boundary and reports truncation', () => {
+  const long = '甲'.repeat(600)
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title: `任务 BT-2 已完成。${long}`,
+    detailRef: 'run:bt-2',
+  })
+  const lines = composed.text.split('\n')
+  return composed.text.length <= OUTBOUND_BUDGETS.task_result.chars
+    && composed.meta.truncated === true
+    && lines.length <= OUTBOUND_BUDGETS.task_result.maxLines
+    && composed.text.endsWith('…')
+})
+
+await check('BT2: failure receipts keep four lines and gain a card + actions', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_bt_fail',
+    taskRef: 'BT-FAIL',
+    status: 'failed',
+    summary: 'boom: exit 1',
+    failurePhase: 'execute',
+    errorCode: 'exit-1',
+    failureKind: 'tool',
+    traceId: '12345678-aaaa-bbbb-cccc-1234567890ab',
+  })
+  const composed = composeOutbound(draft)
+  const lines = composed.text.split('\n')
+  return draft.urgency === 'action'
+    && lines.length === 4
+    && composed.text.includes('任务 BT-FAIL 失败。')
+    && composed.text.includes('阶段：执行')
+    && composed.text.includes('tr_12345678')
+    && composed.card?.type === 'task_result'
+    && composed.card.data.actions.length === 2
+    && composed.meta.card === true
+})
+
+await check('BT2: progress and alert drafts stay inside their budgets', () => {
+  const progress = composeOutbound(taskProgressDraft({
+    taskId: 'task_bt_progress',
+    taskRef: 'BT-P',
+    elapsedMs: 12 * 60_000,
+    intent: '整理日志并汇报',
+  }))
+  const alert = composeOutbound(alertDraft({
+    title: '[巡检告警] host-a · fail',
+    facts: ['磁盘 95%', '服务 unit 失败', '持续 2 个周期', '第四条会被裁掉'],
+    severity: 'fail',
+  }))
+  return progress.text.length <= OUTBOUND_BUDGETS.task_progress.chars
+    && progress.text.split('\n').length <= 3
+    && progress.card === null
+    && alert.text.length <= OUTBOUND_BUDGETS.alert.chars
+    && alert.text.includes('磁盘 95%')
+    && !alert.text.includes('第四条')
+    && alert.card?.type === 'alert'
+    && alert.card.data.severity === 'fail'
+})
+
+await check('BT2: digests group Top 3 and cap the total line count', () => {
+  const composed = composeOutbound(digestDraft({
+    title: '会话日报 12-01：会话 2',
+    groups: [
+      { label: '会话 a', items: ['消息 3', '新任务 1', '最后 09:10', '第四条'] },
+      { label: '会话 b', items: ['消息 1'] },
+    ],
+  }))
+  const lines = composed.text.split('\n')
+  return composed.text.includes('会话 a：消息 3；新任务 1；最后 09:10（其余 1 条）')
+    && composed.text.includes('会话 b：消息 1')
+    && lines.length <= OUTBOUND_BUDGETS.digest.maxLines
+})
+
+await check('BT2: unknown kinds fall back to text with the answer budget', () => {
+  const composed = composeOutbound({ kind: 'unknown_kind', urgency: 'info', title: 'x'.repeat(400) })
+  return composed.text.length <= OUTBOUND_BUDGETS.answer.chars
+    && composed.card === null
+    && composed.meta.kind === 'unknown_kind'
+})
+
+await check('BT6: composition failure falls back to raw text instead of throwing', () => {
+  const draft = {
+    kind: 'task_result',
+    urgency: 'alert',
+    get title() {
+      throw new Error('compose boom')
+    },
+  }
+  const composed = composeOutboundSafe(draft, '原始回执正文\n第二行', () => {})
+  return composed.meta.fallback === true
+    && composed.card === null
+    && composed.text.startsWith('原始回执正文')
+})
+
+await check('BT7: the presentation flag defaults on and only 0/false/off/no disable it', () => {
+  return presentationEnabled(undefined) === true
+    && presentationEnabled('') === true
+    && presentationEnabled('1') === true
+    && presentationEnabled('0') === false
+    && presentationEnabled('FALSE') === false
+    && presentationEnabled('off') === false
+    && presentationEnabled('no') === false
+})
+
+await check('BT3: presentation off keeps the pre-BT receipt copy and payload', () => {
+  const legacyStore = createGatewayStore(join(dir, 'receipt-legacy.sqlite'))
+  const legacyThread = legacyStore.resolveThread({
+    channelId: 'feishu',
+    chatId: 'chat_legacy',
+    rootMsgId: 'root_legacy',
+  })
+  const relay = createReceiptRelay({
+    store: legacyStore,
+    presentation: false,
+    receipts: {
+      pendingReceipts: () => [{
+        id: 'rc_legacy',
+        taskId: 't_legacy',
+        round: 1,
+        summary: '一句话回执',
+        evidenceLocator: null,
+        threadId: legacyThread.id,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        taskRef: 'T-LEGACY',
+        status: 'succeeded',
+      }],
+      markReceiptDelivered: () => ({}),
+    },
+  })
+  relay.pump()
+  const row = legacyStore.findOutboxByDedupe('task-receipt:rc_legacy')
+  legacyStore.close()
+  return row?.payload.text === '任务 T-LEGACY 已完成。\n一句话回执'
+    && row.payload.presentation === undefined
+})
+
+await check('BT3: a failure receipt carries payload.card and presentation: 1', () => {
+  const cardStore = createGatewayStore(join(dir, 'receipt-card.sqlite'))
+  const cardThread = cardStore.resolveThread({
+    channelId: 'feishu',
+    chatId: 'chat_card',
+    rootMsgId: 'root_card',
+  })
+  const relay = createReceiptRelay({
+    store: cardStore,
+    receipts: {
+      pendingReceipts: () => [{
+        id: 'rc_card',
+        taskId: 't_card',
+        round: 1,
+        summary: 'boom',
+        evidenceLocator: null,
+        threadId: cardThread.id,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        taskRef: 'T-CARD',
+        status: 'failed',
+        errorCode: 'exit-1',
+        failurePhase: 'execute',
+      }],
+      markReceiptDelivered: () => ({}),
+    },
+  })
+  relay.pump()
+  const row = cardStore.findOutboxByDedupe('task-receipt:rc_card')
+  cardStore.close()
+  return row?.payload.presentation === 1
+    && row.payload.card?.type === 'task_result'
+    && row.payload.card.data.status === 'failed'
+    && row.payload.text.includes('任务 T-CARD 失败。')
+})
+
+await check('BT3: progress payload gains presentation: 1 without a card', () => {
+  const progressPath = join(dir, 'progress-bt.sqlite')
+  const btStore = createGatewayStore(progressPath)
+  const btThread = btStore.resolveThread({ channelId: 'feishu', chatId: 'chat_bt', rootMsgId: 'root_bt' })
+  const relay = createTaskProgressRelay({
+    store: btStore,
+    tasks: {
+      listRunningTasks: () => [{
+        taskId: 'task_bt_p',
+        taskRef: 'BT-P',
+        intent: '整理日志',
+        startedAt: '2026-12-01T00:00:00.000Z',
+        lastEventAt: '2026-12-01T00:01:00.000Z',
+        lastEventSeq: 1,
+        threadIds: [btThread.id],
+      }],
+    },
+    now: () => new Date('2026-12-01T00:05:00.000Z'),
+    milestonesMs: [120_000],
+    stallMs: null,
+  })
+  relay.pump()
+  const row = btStore.listOutbox()[0]
+  btStore.close()
+  return row?.payload.presentation === 1
+    && row.payload.card === undefined
+    && row.payload.text.includes('任务 BT-P 仍在运行')
+    && row.payload.text.length <= OUTBOUND_BUDGETS.task_progress.chars
+})
+
+await check('BT4: a rendered digest is wrapped as a title + lines draft', () => {
+  const composed = composeOutbound(digestTextDraft('[巡检日报] host · 近 24h\n巡检 1 次\n最新：ok'))
+  return composed.text.startsWith('[巡检日报] host · 近 24h')
+    && composed.text.includes('巡检 1 次')
+    && composed.meta.kind === 'digest'
 })
 
 // ---- tools -------------------------------------------------------------------

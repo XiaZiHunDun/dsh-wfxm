@@ -22,10 +22,12 @@ import {
   buildApprovalConfirmCard,
   buildApprovalDetailCard,
   buildApprovalResultCard,
+  buildPresentationCard,
   isApprovalCardPayload,
   isApprovalConfirmPayload,
   isApprovalDetailPayload,
   isApprovalResultPayload,
+  isPresentationCardPayload,
 } from './card.js'
 import { FEISHU_TEXT_SEGMENT_LIMIT, segmentText } from './segment.js'
 
@@ -545,6 +547,35 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
           delivery.id,
         )
         return { externalMsgId: messageId }
+      }
+
+      // Slice BT: a presentation card (`payload.card`) is rendered here; a
+      // permanent failure or an unsupported type falls through to the text
+      // fallback below, so an upgraded message is never lost.
+      if (isPresentationCardPayload(payload)) {
+        const card = buildPresentationCard(payload.card.type, payload.card.data)
+        if (card !== null) {
+          const address = await addressOf(delivery)
+          try {
+            const messageId = await sendMessage(
+              address,
+              'interactive',
+              JSON.stringify(card),
+              delivery.id,
+            )
+            return { externalMsgId: messageId }
+          } catch (error) {
+            const permanent = error instanceof FeishuTransportError
+              && (error.code === 'too-large' || error.code === 'rejected')
+            const fallback = outboundText(payload)
+            if (!permanent || fallback === null || fallback === '') throw error
+            options.logger?.warn('feishu presentation card failed; falling back to text', {
+              delivery: delivery.id,
+              type: payload.card.type,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
       }
 
       const text = outboundText(payload)

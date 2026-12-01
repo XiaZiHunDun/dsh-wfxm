@@ -185,6 +185,9 @@ export function parseServeConfig(env = process.env) {
     semanticDigest: readFlag(env, 'DSH_WFXM_SEMANTIC_DIGEST', true),
     // Slice R: long-task notices (2m / 10m milestones, 15m silence by default).
     taskProgress: readFlag(env, 'DSH_WFXM_TASK_PROGRESS', true),
+    // Slice BT: outbound presentation (typed drafts + deterministic composition).
+    // Default on; `0`/`false` keeps the pre-BT copy without a data rollback.
+    presentation: readFlag(env, 'DSH_WFXM_PRESENTATION', true),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),
     // Slice AO.1: identical plain-text message in one thread inside this window

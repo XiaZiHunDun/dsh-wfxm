@@ -21,21 +21,28 @@ export { safeAttachmentName, stageAttachments } from './attachment.js'
 export type { AudioTranscriber, AudioTranscript, AudioTranscriptInput, OpenAiTranscriberOptions } from './asr.js'
 export { createOpenAiTranscriber } from './asr.js'
 export type {
+  AlertCardData,
   ApprovalCardPayload,
   ApprovalConfirmPayload,
   ApprovalDetailPayload,
   ApprovalResultPayload,
+  PresentationCardPayload,
+  TaskResultCardData,
 } from './card.js'
 export {
+  buildAlertCard,
   buildApprovalCard,
   buildApprovalConfirmCard,
   buildApprovalDetailCard,
   buildApprovalResultCard,
+  buildPresentationCard,
+  buildTaskResultCard,
   formatImpact,
   isApprovalCardPayload,
   isApprovalConfirmPayload,
   isApprovalDetailPayload,
   isApprovalResultPayload,
+  isPresentationCardPayload,
 } from './card.js'
 export { FEISHU_TEXT_SEGMENT_LIMIT, segmentText } from './segment.js'
 export type {

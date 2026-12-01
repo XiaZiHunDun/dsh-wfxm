@@ -8,10 +8,13 @@ import {
   FEISHU_TEXT_SEGMENT_LIMIT,
   FeishuTransportError,
   apply,
+  buildAlertCard,
   buildApprovalCard,
   buildApprovalConfirmCard,
   buildApprovalDetailCard,
   buildApprovalResultCard,
+  buildPresentationCard,
+  buildTaskResultCard,
   classifyFeishuError,
   createFeishuChannel,
   createFeishuTransport,
@@ -757,6 +760,92 @@ await check('card 10: an unpatched confirmation degrades to a text reminder', as
     && client.calls[0].method === 'reply'
     && JSON.parse(client.calls[0].input.data.content).text.includes('需要再次确认')
     && ack.externalMsgId === 'om_replied'
+})
+
+// -- Slice BT: presentation cards --------------------------------------------------------
+
+await check('BT card 1: a task_result card is plain_text with facts and two actions', () => {
+  const card = buildTaskResultCard({
+    status: 'failed',
+    title: '任务 T-1 失败。',
+    facts: ['阶段：执行', '原因：exit-1', '追踪：tr_12345678'],
+    actions: [{ id: 'retry', label: '重试' }, { id: 'details', label: '看详情' }],
+  })
+  const body = JSON.stringify(card.elements)
+  const actions = card.elements.find((item) => item.tag === 'action')
+  return card.header.template === 'red'
+    && card.header.title.content === '任务失败'
+    && body.includes('阶段：执行')
+    && body.includes('reason') === false
+    && body.includes('原因：exit-1')
+    && actions.actions.length === 2
+    && actions.actions[0].text.content === '重试'
+    && actions.actions[0].value.action === 'retry'
+    && actions.actions[1].value.action === 'details'
+    && card.elements.every((item) => item.text === undefined || item.text.tag === 'plain_text')
+})
+
+await check('BT card 2: an attention alert card carries severity, facts and detail', () => {
+  const card = buildAlertCard({
+    severity: 'fail',
+    title: '[巡检告警] host-a · fail',
+    facts: ['磁盘 95%', 'unit 失败'],
+    detailRef: 'node scripts/trace.mjs stats',
+  })
+  const body = JSON.stringify(card.elements)
+  return card.header.template === 'red'
+    && card.header.title.content.includes('失败')
+    && body.includes('磁盘 95%')
+    && body.includes('详情：node scripts/trace.mjs stats')
+    && buildAlertCard({ severity: 'warn', title: 't' }).header.template === 'orange'
+})
+
+await check('BT card 3: an unsupported presentation type returns null (text fallback)', () => {
+  return buildPresentationCard('digest', { title: 'x' }) === null
+    && buildPresentationCard('unknown', {}) === null
+})
+
+await check('BT card 4: payload.card is sent as an interactive message', async () => {
+  const client = fakeClient()
+  const transport = createFeishuTransport({ client })
+  const ack = await transport.send(delivery({
+    topic: 'task.receipt',
+    replyToMsgId: 'om_anchor',
+    payload: {
+      presentation: 1,
+      text: '任务 T-1 失败。\n阶段：执行',
+      card: {
+        type: 'task_result',
+        data: { status: 'failed', title: '任务 T-1 失败。', facts: ['阶段：执行'], actions: [] },
+        fallbackText: '任务 T-1 失败。\n阶段：执行',
+      },
+    },
+  }))
+  const call = client.calls[0]
+  const content = JSON.parse(call.input.data.content)
+  return client.calls.length === 1
+    && call.method === 'reply'
+    && call.input.data.msg_type === 'interactive'
+    && content.header.title.content === '任务失败'
+    && ack.externalMsgId === 'om_replied'
+})
+
+await check('BT card 5: an unsupported card type still sends the text fallback', async () => {
+  const client = fakeClient()
+  const transport = createFeishuTransport({ client })
+  await transport.send(delivery({
+    topic: 'task.progress',
+    replyToMsgId: 'om_anchor',
+    payload: {
+      presentation: 1,
+      text: '任务 T-1 仍在运行。',
+      card: { type: 'digest', data: { title: 'x' }, fallbackText: '任务 T-1 仍在运行。' },
+    },
+  }))
+  const call = client.calls[0]
+  return client.calls.length === 1
+    && call.input.data.msg_type === 'text'
+    && JSON.parse(call.input.data.content).text === '任务 T-1 仍在运行。'
 })
 
 // -- channel (fake SDK module) ----------------------------------------------------------
