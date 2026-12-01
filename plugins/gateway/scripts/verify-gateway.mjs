@@ -3579,6 +3579,88 @@ await check('disposition_record appends a decision with its reason', async () =>
     && value.reason === 'owner followed up on task task_t'
 })
 
+// ---- Slice BW: `say` + turn tickets ------------------------------------------
+
+const bwStore = createGatewayStore(join(dir, 'tools-bw.sqlite'))
+const bwOnly = []
+registerGatewayTools({ tools: { register: (tool) => bwOnly.push(tool) } }, { store: bwStore, only: ['say'] })
+const bwNone = []
+registerGatewayTools({ tools: { register: (tool) => bwNone.push(tool) } }, { store: bwStore, only: ['none'] })
+const bwTools = new Map(bwOnly.map((tool) => [tool.name, tool]))
+
+await check('BW: only filters the surface; say stays and `none` registers nothing', () => {
+  return bwOnly.length === 1
+    && bwTools.has('say')
+    && bwNone.length === 0
+})
+
+const bwFirst = bwStore.acceptInbound({
+  channelId: 'cli_bw',
+  msgId: 'bw_m1',
+  content: { text: '第一轮' },
+  chatId: 'chat_bw',
+  threadId: 'thr_bw',
+})
+const bwSecond = bwStore.acceptInbound({
+  channelId: 'cli_bw',
+  msgId: 'bw_m2',
+  content: { text: '第二轮' },
+  chatId: 'chat_bw',
+  threadId: 'thr_bw',
+  replyToMsgId: 'bw_root',
+})
+const bwTickets = []
+registerGatewayTools(
+  { tools: { register: (tool) => bwTickets.push(tool) } },
+  { store: bwStore, only: ['say'], requireTurn: true },
+)
+const bwSay = new Map(bwTickets.map((tool) => [tool.name, tool])).get('say')
+
+async function bwRefusal(args) {
+  try {
+    await bwSay.execute(args)
+    return false
+  } catch (error) {
+    return error instanceof GatewayError && error.code === 'invalid-input'
+  }
+}
+
+await check('BW: requireTurn rejects a missing, unknown, foreign or stale turn id', async () => {
+  assert.equal(await bwRefusal({ text: '无票据' }), true)
+  assert.equal(await bwRefusal({ text: '未知', turnId: '01a00000-0000-7000-8000-000000000000' }), true)
+  assert.equal(await bwRefusal({ text: '串线', turnId: bwSecond.inbox.id, threadId: 'thr_other' }), true)
+  assert.equal(await bwRefusal({ text: '旧票', turnId: bwFirst.inbox.id }), true)
+  return bwStore.listOutbox({ status: 'pending' }).length === 0
+})
+
+await check('BW: a valid ticket derives thread + reply anchor and marks the turn as answered', async () => {
+  const value = await bwSay.execute({ text: '第二轮回复', turnId: bwSecond.inbox.id })
+  const row = bwStore.getOutbox(value.id)
+  const decisions = bwStore.listRouteDecisions({ triggerId: bwSecond.inbox.id, action: 'answer' })
+  return row.threadId === 'thr_bw'
+    && row.replyToMsgId === 'bw_root'
+    && decisions.length === 1
+    && decisions[0].reason === `front-say:${row.id}`
+    && decisions[0].threadId === 'thr_bw'
+})
+
+await check('BW: the ticket falls back to the inbound msg id when there is no reply anchor', async () => {
+  const third = bwStore.acceptInbound({
+    channelId: 'cli_bw',
+    msgId: 'bw_m3',
+    content: { text: '第三轮' },
+    chatId: 'chat_bw',
+    threadId: 'thr_bw',
+  })
+  const value = await bwSay.execute({ text: '第三轮回复', turnId: third.inbox.id })
+  return bwStore.getOutbox(value.id).replyToMsgId === 'bw_m3'
+})
+
+await check('BW: listInbox scopes to one thread', () => {
+  const scoped = bwStore.listInbox({ threadId: 'thr_bw' })
+  return scoped.length === 3 && scoped.every((item) => item.threadId === 'thr_bw')
+})
+
 await check('apply opens the configured database, registers tools and closes on dispose', () => {
   const previous = process.env.DSH_WFXM_AUDIT_DB
   const applyDb = join(dir, 'apply.sqlite')

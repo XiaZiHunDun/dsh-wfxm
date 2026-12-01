@@ -52,6 +52,16 @@ interface ContextLike {
 
 export interface GatewayToolsDeps {
   store: GatewayStore
+  /**
+   * Slice BW: front-desk surface. When set, only these tools are registered
+   * (`say` for the orchestrator).
+   */
+  only?: readonly string[]
+  /**
+   * Slice BW: require `turnId` (the inbox id of the current turn) on `say`, so
+   * an injected message cannot pick an arbitrary thread / reply anchor.
+   */
+  requireTurn?: boolean
 }
 
 /** Same ops database as governance/svcops/knowledge/tasks (single `ops.sqlite`, 15 §二). */
@@ -168,13 +178,23 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
     throw new Error('gateway: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
 
-  registry.register(defineTool({
+  // Slice BW: the same bundle is mounted by the executor (all tools) and by the
+  // front desk (`only: ['say']`). Filtering at registration keeps the surface
+  // small instead of relying on the prompt.
+  const allowed = deps.only === undefined ? null : new Set(deps.only)
+  const register = (tool: ToolDefinition): void => {
+    if (allowed !== null && !allowed.has(tool.name)) return
+    registry.register(tool)
+  }
+
+  register(defineTool({
     name: 'say',
-    description: 'Reply to the owner through the gateway outbox (module ①). This only enqueues the message; the single dispatcher delivers it and records the transport message id. Use `threadId` (and `replyToMsgId` when replying in place) from the inbound message.',
+    description: 'Reply to the owner through the gateway outbox (module ①). This only enqueues the message; the single dispatcher delivers it and records the transport message id. Pass `turnId` (the inbound message id of this turn) so the reply lands in the right thread and cannot be redirected.',
     parameters: {
       text: { type: 'string', required: true, description: 'What to tell the owner.' },
-      threadId: { type: 'string', required: true, description: 'Thread (channel chat / topic) to reply in.' },
-      replyToMsgId: { type: 'string', description: 'Anchor message id; replies in place, never opens a new chat.' },
+      turnId: { type: 'string', description: 'Turn ticket: inbox id of the inbound message being answered. Derives the thread and reply anchor, and must be the latest inbound of that thread.' },
+      threadId: { type: 'string', description: 'Thread (channel chat / topic) to reply in. Optional when `turnId` is given; must match it otherwise.' },
+      replyToMsgId: { type: 'string', description: 'Anchor message id; replies in place, never opens a new chat. Derived from `turnId` when omitted.' },
       taskId: { type: 'string', description: 'Task this message belongs to, when it is a task receipt / progress note.' },
     },
     output: {
@@ -185,17 +205,53 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
       }],
     },
     async execute(args) {
-      return deps.store.enqueueOutbox({
+      if (deps.requireTurn === true && args.turnId === undefined) {
+        throw new GatewayError('invalid-input', 'say needs turnId: the inbox id of the message being answered')
+      }
+      let threadId = args.threadId
+      let replyToMsgId = args.replyToMsgId
+      if (args.turnId !== undefined) {
+        const inbox = deps.store.getInbox(args.turnId)
+        if (inbox === null) throw new GatewayError('invalid-input', `unknown turnId: ${args.turnId}`)
+        if (inbox.threadId === null) throw new GatewayError('invalid-input', `turn ${args.turnId} has no thread`)
+        if (threadId !== undefined && threadId !== inbox.threadId) {
+          throw new GatewayError('invalid-input', `turn ${args.turnId} belongs to ${inbox.threadId}, not ${threadId}`)
+        }
+        // A turn ticket is only valid for the turn that is current in its
+        // thread: replaying an old inbox id must not reopen an old conversation.
+        const threadInbox = deps.store.listInbox({ threadId: inbox.threadId })
+        const latest = threadInbox[threadInbox.length - 1]
+        if (latest === undefined || latest.id !== args.turnId) {
+          throw new GatewayError('invalid-input', `turnId ${args.turnId} is not the latest inbound in its thread`)
+        }
+        threadId = inbox.threadId
+        replyToMsgId ??= inbox.replyToMsgId ?? inbox.msgId
+      }
+      if (threadId === undefined) {
+        throw new GatewayError('invalid-input', 'say needs threadId or turnId')
+      }
+      const row = deps.store.enqueueOutbox({
         topic: 'say',
         payload: { text: args.text },
-        threadId: args.threadId,
-        ...args.replyToMsgId === undefined ? {} : { replyToMsgId: args.replyToMsgId },
+        threadId,
+        ...replyToMsgId === undefined ? {} : { replyToMsgId },
         ...args.taskId === undefined ? {} : { taskId: args.taskId },
       })
+      if (args.turnId !== undefined) {
+        // Observable "this turn already spoke" marker for the host: append-only,
+        // no outbox schema change, and multi-part answers each get their own row.
+        deps.store.appendRouteDecision({
+          triggerId: args.turnId,
+          action: 'answer',
+          reason: `front-say:${row.id}`,
+          threadId,
+        })
+      }
+      return row
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'thread_lookup',
     description: 'Read the thread routing state (module ①, read-only): the thread anchor, which session its chat maps to, the recorded route decisions, and whether a follow-up belongs to a live task. Use it before answering a follow-up so the reply lands in the right place and is not attached to the wrong task.',
     parameters: {
@@ -258,7 +314,7 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'disposition_record',
     description: 'Record what the gateway did with an inbound message and why (module ①, append-only). This answers "why did it not respond" / "why was this attached to that task" without reading the conversation.',
     parameters: {
@@ -295,7 +351,7 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'outbox_retry',
     description:
       'Requeue a failed outbox row (module ①). Use when the dispatcher has given up on a channel delivery (6 failed attempts) but you want to try again. Returns the row after retry; only rows in `failed` state can be retried.',
@@ -377,6 +433,11 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
   }))
 }
 
+function readEnvFlag(name: string): boolean {
+  const raw = (process.env[name] ?? '').trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
+}
+
 /** Bundle entry point: open the gateway store, then register the tools. */
 export function apply(ctx: ContextLike): void {
   const store = createGatewayStore(gatewayDbPath())
@@ -386,5 +447,16 @@ export function apply(ctx: ContextLike): void {
   ctx.logger?.info?.(
     '[gateway] outbox dispatcher not started: no channel transport is configured yet (inject OutboxTransport to deliver)',
   )
-  registerGatewayTools(ctx, { store })
+  // Slice BW: same bundle, different surfaces. Empty = every tool (executor);
+  // `none` = nothing; `say` = the front desk's write surface.
+  const only = (process.env.DSH_WFXM_GATEWAY_TOOL_ONLY ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+  const requireTurn = readEnvFlag('DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN')
+  registerGatewayTools(ctx, {
+    store,
+    ...(only.length === 0 ? {} : { only }),
+    ...(requireTurn ? { requireTurn: true } : {}),
+  })
 }

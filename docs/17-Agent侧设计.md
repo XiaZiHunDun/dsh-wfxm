@@ -56,6 +56,12 @@
   再输出 `{"action":"task","taskId":...}`；宿主用 `adoptTask` 补 `originMsgId`/`correlationId`、绑定线程、做确定性风险升级，
   **不再二次建任务**。没带 id 或 id 不可采纳 → 降级规则前台并留痕。`say` / `task_control` / `task_rollback` 仍未开放（需要回合票据防越权），
   因此对外发消息与停止任务仍由宿主代码执行；开关 `DSH_WFXM_FRONTDESK_TOOLS` 默认关，置 0 即回退纯 JSON 决策（profile 不必卸载）。
+- **切片 BW（2026-12-01）接上 `say` 与回合票据**：专用 `sdk` profile 再挂 `@dsh-wfxm/gateway`，只注册 `say`；
+  `turnId` 必须是本轮 `inbox.id`（提示词注入），工具内校验「存在 / 属于该线程 / 是该线程最新 inbound」，
+  由票据派生 `threadId` 与 `replyToMsgId`，成功后写 `route_decisions(answer, front-say:<outboxId>)`。
+  宿主 `reply` 分支看到本轮 `front-say:` 决策就不再重复入 outbox（多段 `say` 各自成行）。
+  开关 `DSH_WFXM_FRONTDESK_WRITE_TOOLS` 默认关且依赖 `DSH_WFXM_FRONTDESK_TOOLS`；
+  `task_control` / `task_rollback` 因需要「任务归属当前线程」的跨 store 校验，仍留在下一片。
 - **确定性第一手（切片 E，2026-11-11）**：只读状态问题（磁盘/内存/负载/任务进度）先由规则 + 探针直接作答，**不跑模型、不建任务**；
   判定保守（短、单句、有资源名词与询问词、无动作词），探针读不到或多句就落回模型。这是 §一 原则 2「规则先于模型」的落地位置。
 

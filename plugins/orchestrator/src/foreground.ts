@@ -145,6 +145,11 @@ export interface OrchestratorForegroundOptions {
    * decision must carry the submitted task id and is adopted, not re-created.
    */
   toolsEnabled?: boolean
+  /**
+   * Slice BW: the runtime exposes `say`, bound to this turn's inbox id. The
+   * host suppresses the reply when the model already spoke (see `front-say:`).
+   */
+  sayEnabled?: boolean
   /** 可注入时钟（测试与提醒的相对时间换算）。 */
   now?: () => Date
 }
@@ -283,6 +288,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
   const toolsEnabled = options.toolsEnabled === true
+  const sayEnabled = options.sayEnabled === true
 
   /** Rule-shaped actions, so a model decision and a fallback look the same. */
   function createTask(
@@ -477,6 +483,8 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       todosEnabled: mailTodos !== null,
       calendarEnabled: calendarView !== null,
       toolsEnabled,
+      sayEnabled,
+      turnId: result.inbox.id,
       reminders: pendingReminders.map((item, index) => ({
         index: index + 1,
         when: item.when,

@@ -126,6 +126,15 @@ function readFlag(env, key, fallback) {
   return !['0', 'false', 'off', 'no'].includes(raw.toLowerCase())
 }
 
+/**
+ * Slice BW: which front-desk tool surfaces are live. The headless runner stays
+ * tool-less, and `say` never turns on without the task surface (no half state).
+ */
+export function frontdeskSurfaces(config) {
+  const tools = config.frontdeskTools === true && config.decideRunner !== 'headless'
+  return { tools, write: tools && config.frontdeskWriteTools === true }
+}
+
 /** Comma-separated minutes (1..1440), deduplicated and ascending (Slice R). */
 function readMinuteList(env, key, fallback, problems) {
   const raw = readString(env, key, null)
@@ -191,6 +200,9 @@ export function parseServeConfig(env = process.env) {
     // Slice BV: mount task_submit/task_status into the resident front desk.
     // Default off until the profile has the tasks bundle (install-profile-bundle).
     frontdeskTools: readFlag(env, 'DSH_WFXM_FRONTDESK_TOOLS', false),
+    // Slice BW: front desk may also speak through `say`, bound to the turn's
+    // inbox id. Default off; requires FRONTDESK_TOOLS=1 as well.
+    frontdeskWriteTools: readFlag(env, 'DSH_WFXM_FRONTDESK_WRITE_TOOLS', false),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),
     // Slice AO.1: identical plain-text message in one thread inside this window

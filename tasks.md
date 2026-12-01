@@ -2384,3 +2384,63 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 → 日志 `front:tools task_submit / task_status enabled`。隔离库端到端：
 `task_submit` → `{"action":"task","taskId":…}` → `adoptTask`（`originMsgId`/`correlationId`/线程绑定）
 → 单任务 `task.created + task.adopted` → ack 出站。开关 `=0` 重启无工具面（任务数 0），恢复后正常。
+
+# Slice BW Tasks — 前台 `say` 与回合票据
+
+> 依赖 `spec.md` 的 Slice BW 段。目标：`say` 只能发给本轮 inbound 所在线程，且与宿主 `reply` 不重复出站。
+
+## BW1 gateway 回合票据
+
+- [x] `InboxFilter` 增加 `threadId`；`listInbox` 统一出口按线程过滤
+- [x] `registerGatewayTools` 增加 `only` / `requireTurn`，`register` 按白名单过滤
+- [x] `say` 增加 `turnId`：存在性、线程归属、最新 inbound、`threadId` 冲突校验；派生 `replyToMsgId`
+- [x] `say` 成功后写 `route_decisions(answer, front-say:<outboxId>)`
+- [x] `apply` 读 `DSH_WFXM_GATEWAY_TOOL_ONLY` / `DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN`
+
+## BW2 前台提示与接线
+
+- [x] `buildDecisionPrompt` 增加 `turnId` / `sayEnabled`：票据行、`say` 用法、“用了 say 仍输出 reply，宿主去重”
+- [x] `createOrchestratorForeground` 增加 `sayEnabled`，传 `turnId = result.inbox.id`
+- [x] `startup.mjs` 增加 `frontdeskWriteTools`
+- [x] `serve.mjs` 依赖关系、sdk env、`sayEnabled`、日志；`env.example` 说明
+
+## BW3 宿主去重
+
+- [x] `host.ts` 查询本轮 `answer` 决策，`front-say:` 前缀命中时跳过 `reply` 出站
+
+## BW4 测试
+
+- [x] `verify-gateway`：白名单、缺票据/未知/过期/线程冲突、派生字段、决策落库（160）
+- [x] `verify-orchestrator`：提示含/不含票据与 `say` 说明（90）
+- [x] `verify-serve`：开关默认关、`WRITE_TOOLS` 依赖 `TOOLS`（14）
+- [x] `verify-host`：`front-say:` 决策抑制重复 reply（77）
+- [x] `node scripts/build.mjs`、`node scripts/verify-all.mjs`、`node scripts/check-style.mjs`（251 files）
+
+## BW5 文档
+
+- [x] `docs/17 §二` 实施记、`docs/16 §12.149`、`docs/15`（route_decisions 用法）、`AGENTS §4`、`spec.md`/`tasks.md` 状态
+
+## BW6 发布与实测
+
+- [x] release prepare/verify/switch → 重启 → 安装 `@dsh-wfxm/gateway` → 开 `DSH_WFXM_FRONTDESK_WRITE_TOOLS=1`
+- [x] 真机验证：安装版 + 真实模型 `say` 出站 1 条（决策 `reply` 被宿主去重）；票据拒绝/派生/`none` 空工具面通过；任务工具不受影响
+- [x] 开关关闭回滚（`GATEWAY_TOOL_ONLY=none`，无 `front:write-tools`），恢复后正常
+- [ ] 提交推送（不提交 `eval/latest.json`）
+
+### BW 验证记录（2026-12-01）
+
+| 套件 | 结果 |
+|---|---|
+| gateway | 160 ✅ |
+| orchestrator | 90 ✅ |
+| host | 77 ✅ |
+| serve | 14 ✅ |
+| verify:all | 57 passed · 0 failed · 1 advisory（既有 preimages） |
+| check-style | 251 files ok |
+
+发布：`2026.12.01-6`（verify 8/8）→ switch → sdk profile 安装 `@dsh-wfxm/gateway` →
+`DSH_WFXM_FRONTDESK_WRITE_TOOLS=1` → 重启 active，日志 `front:tools … enabled` +
+`front:write-tools say enabled (turn ticket)`。安装版 + 真实模型（隔离库）：
+模型 `say` 1 次 → `route_decisions(answer, front-say:<outboxId>)` 1 行；决策 `reply` 但 outbox 仅 1 条 `say`，
+宿主去重生效。同版另测缺票据/旧票据拒绝、`threadId`/`replyToMsgId` 派生、`ONLY=none` 0 工具、默认 4 工具。
+开关 `=0` 重启后无 `front:write-tools`（任务工具仍在），恢复 `=1` 正常。飞书 owner 真机项待触发（`docs/06 §六`）。

@@ -3521,3 +3521,131 @@ export interface Presentation {
 - 不做多步工具循环预算（本轮仍是一次工具调用 + 一个 JSON 决策）。
 - 不改变审批旁路与结构化命令旁路。
 - 不新增表；只新增 `task.adopted` 事件与 `adoptTask` 方法。
+
+# Slice BW Spec — 前台 `say` 与回合票据（2026-12-01）
+
+> 状态：**已实施**（2026-12-01，release `2026.12.01-6`）。承接 Slice BV：BV 让前台能建任务，BW 让前台能自己回话，同时用回合票据把“能对谁说话”钉死在本轮 inbound 上。
+> 依据 `docs/17 §二`（`orchestrator` 工具面含 `say`）、`docs/17 §4.1`（`say` = Channel / R0）。
+
+## 1. 问题
+
+BV 之后前台仍不能直接发消息：所有文字都靠 `{"action":"reply"}` 交宿主入 outbox。
+直接开放现有 `say`（参数 `threadId` / `replyToMsgId` 由模型自填）等于把“往任意线程、任意消息锚点外发”的权限交给模型：
+一条提示注入就能让机器人去别的会话发消息。缺少的是**本轮票据**。
+
+## 2. 目标
+
+```
+模型 → say(text, turnId = 本轮 inbox.id) → ① 校验票据（存在 / 属于该线程 / 是该线程最新 inbound）
+     → outbox(pending) + route_decisions(answer, reason=front-say:<outboxId>)
+宿主 → foreground 返回后查本轮 answer 决策 → 已说过则不再重复发 reply
+```
+
+**验收点**
+
+| # | 验收点 | 落点 |
+|---|---|---|
+| 1 | `say` 可省略 `turnId`（普通挂载），`requireTurn` 时缺失即 `invalid-input` | `verify-gateway` |
+| 2 | 未知 `turnId` / 无 thread / 非该线程最新 inbound → 拒绝 | `verify-gateway` |
+| 3 | 同时给 `threadId` 且与票据线程不一致 → 拒绝 | `verify-gateway` |
+| 4 | 合法票据派生 `threadId` 与 `replyToMsgId`（`inbox.reply_to_msg_id ?? inbox.msg_id`） | `verify-gateway` |
+| 5 | `say` 成功后写 `route_decisions`（`answer` / `front-say:<outboxId>`） | `verify-gateway` |
+| 6 | `only` 过滤后只注册 `say`，工具面为空时注入 `none` | `verify-gateway` / 生产回滚 |
+| 7 | 提示只在 `sayEnabled` 时出现“本轮回合票据”与 `say` 用法 | `verify-orchestrator` |
+| 8 | 本轮已有 `front-say:` 决策 → 宿主不再重复发 `reply` | `verify-host` |
+| 9 | 开关默认关；`WRITE_TOOLS=1` 但 `TOOLS=0` 时不生效 | `verify-serve` |
+
+## 3. 设计决策
+
+### W1 票据复用 `inbox` 行，不新增表
+
+`inbox.id` 本身带 `thread_id` / `msg_id` / `reply_to_msg_id` / `received_at`，就是天然的回合票据。
+校验规则：`getInbox(turnId)` 存在 → `thread_id` 非空 → 同一线程内按 `received_at,rowid` 升序的最后一条就是它。
+旧票据（历史轮）因此不可重放；模型也只在本轮提示里拿到一个 id。
+
+### W2 默认兼容，前台才强制
+
+`registerGatewayTools` 增加 `only` / `requireTurn`。不传时行为与今天完全一致（`say` 仍可用显式 `threadId`），
+避免影响其他挂载方；前台子进程用 env `DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN=1` 强制票据。
+
+### W3 仍不建 RPC：gateway 就是 dsh bundle
+
+子进程挂 `@dsh-wfxm/gateway`，`apply` 读 `DSH_WFXM_GATEWAY_TOOL_ONLY`（`say` 或 `none`）。宿主与子进程共享同一 `ops.sqlite`。
+
+### W4 去重靠 append-only 决策，不改 outbox schema
+
+`say` 成功后由工具写 `route_decisions(action='answer', triggerId=inbox.id, reason='front-say:<outboxId>')`；
+宿主 `reply` 分支用 `listRouteDecisions({ triggerId, action:'answer' })` 判断本轮是否已说。
+不新增列、不做迁移；多段 `say` 也天然共存（每条一个决策）。
+
+### W5 `task_control` / `task_rollback` 本片不开放（BX）
+
+它们需要“任务归属当前线程”的校验（⑤ `task_threads` × ① `inbox` 跨 store），与票据模型分开设计。
+本片先把外发通道封好，控制面留到下一片，避免半套授权。
+
+### W6 开关分两级
+
+`DSH_WFXM_FRONTDESK_WRITE_TOOLS`（默认关）且 `DSH_WFXM_FRONTDESK_TOOLS=1` 同时成立才挂 `say`。
+关闭时子进程收到 `DSH_WFXM_GATEWAY_TOOL_ONLY=none`；profile 不必卸载，改开关+重启即回滚。
+
+## 4. 改动清单
+
+1. `plugins/gateway/src/store.ts`
+   - `InboxFilter` 增加 `threadId?: string`；`listInbox` 在统一出口按 `row.thread_id` 过滤（窗口分支同样生效）。
+2. `plugins/gateway/src/tools.ts`
+   - `GatewayToolsDeps` 增加 `only?: readonly string[]`、`requireTurn?: boolean`；`register` 包一层按 `only` 过滤。
+   - `say` 参数增加 `turnId?: string`；`execute` 做 W1 校验并派生 `threadId` / `replyToMsgId`，成功后写 `route_decisions`。
+   - `apply` 读 `DSH_WFXM_GATEWAY_TOOL_ONLY` / `DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN`。
+3. `plugins/orchestrator/src/prompt.ts`
+   - `DecisionContextInput` 增加 `turnId?: string`、`sayEnabled?: boolean`；`sayEnabled` 时注入“本轮回合票据：<id>”、`say` 用法与“用 say 后仍输出 reply，宿主去重”。
+4. `plugins/orchestrator/src/foreground.ts`
+   - `OrchestratorForegroundOptions` 增加 `sayEnabled?: boolean`，构造提示时传 `turnId: result.inbox.id`。
+5. `plugins/host/src/host.ts`
+   - 新增 `saidThisTurn(inboxId)`：查本轮 `answer` 决策且 `reason` 以 `front-say:` 开头；`turn.action === 'reply'` 分支命中则跳过入 outbox。
+6. `scripts/lib/startup.mjs`
+   - `frontdeskWriteTools: readFlag(env, 'DSH_WFXM_FRONTDESK_WRITE_TOOLS', false)`。
+7. `scripts/serve.mjs`
+   - `const frontdeskWriteTools = frontdeskTools && config.frontdeskWriteTools === true`；sdk env 注入 `DSH_WFXM_GATEWAY_TOOL_ONLY`（`say` / `none`）与 `DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN=1`；`createOrchestratorForeground({ sayEnabled: frontdeskWriteTools })`；日志 `front:write-tools say enabled`。
+8. `deploy/systemd/dsh-wfxm.env.example`
+   - 说明新开关与 `install-profile-bundle.mjs --bundle @dsh-wfxm/gateway` 安装命令。
+9. 部署时额外执行一次 `scripts/install-profile-bundle.mjs --bundle @dsh-wfxm/gateway ...`（脚本已通用，无需改动）。
+
+## 5. 边界
+
+- 不开放 `task_control` / `task_rollback`（BX 专项）。
+- 不改 `outbox` / `inbox` schema，不新增表。
+- `say` 仍走 `enqueueOutbox` 的 `guardOutboundPayload`（脱敏 + 长度上限），不绕过出站闸。
+- 只对 `reply` 做去重；任务 ack、提醒确认、回执等宿主文案不受影响。
+- 不改变审批旁路、结构化命令旁路与规则前台降级。
+
+## 6. 验证
+
+| 套件 | 内容 |
+|---|---|
+| `verify-gateway` | 验收点 1–6；`only` 过滤、票据校验、派生字段、决策落库 |
+| `verify-orchestrator` | 验收点 7；提示含/不含票据与 `say` 说明 |
+| `verify-serve` | 验收点 9；开关默认关与依赖关系 |
+| `verify-host` | 验收点 8；已有 `front-say:` 决策时不重复出站 |
+| 全局 | `node scripts/build.mjs`、`node scripts/verify-all.mjs`、`node scripts/check-style.mjs` |
+
+## 7. 发布与回滚
+
+- `release.mjs prepare/verify/switch` → `systemctl restart dsh-wfxm`。
+- 安装 `@dsh-wfxm/gateway` 到服务 `sdk` profile → `/etc/dsh-wfxm/env` 置 `DSH_WFXM_FRONTDESK_WRITE_TOOLS=1`（`TOOLS=1` 已在）→ 重启。
+- 实测：owner 发一句寒暄/状态询问，模型经 `say` 出站；确认本轮只有一条消息（宿主去重）。
+- 回滚：`WRITE_TOOLS=0` 重启，子进程 `GATEWAY_TOOL_ONLY=none`，工具面为空；任务工具不受影响。
+
+## 8. 实施记录（2026-12-01，release `2026.12.01-6`）
+
+- `gateway`：`InboxFilter.threadId`、`registerGatewayTools({ only, requireTurn })`、`say.turnId` 三段校验与
+  `front-say:<outboxId>` 决策、`apply` 读 `DSH_WFXM_GATEWAY_TOOL_ONLY` / `_REQUIRE_TURN`。
+- `orchestrator`：`sayEnabled` / `turnId` 注入提示、`createOrchestratorForeground` 透传、`serve` 的
+  `frontdeskSurfaces()` 保证 `WRITE_TOOLS` 依赖 `TOOLS` 且 headless 永远无工具。
+- `host`：`reply` 分支按本轮 `answer` 决策的 `front-say:` 前缀去重；多段 `say` 各自成行。
+- 验证：gateway **160**、orchestrator **90**、host **77**、serve **14**；`verify:all` 57 passed / 0 failed /
+  1 advisory；`check-style` 251 files；`build` 全绿。
+- 生产：release `2026.12.01-6` → sdk profile 安装 `@dsh-wfxm/gateway` → `FRONTDESK_WRITE_TOOLS=1` 重启；
+  日志 `front:write-tools say enabled (turn ticket)`。安装版 + 真实模型冒烟（隔离库）4.7s：模型 `say` 1 次、
+  标记 1 行、决策 `reply` 但 outbox 仅 1 条；同版票据拒绝/派生/`none` 空工具面通过。
+  开关回滚 `=0` 后无 `front:write-tools`，任务工具仍在，恢复 `=1` 正常。
+- 留待下一片：`task_control` / `task_rollback`（任务归属当前线程的跨 store 校验）。

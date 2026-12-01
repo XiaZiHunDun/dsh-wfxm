@@ -95,6 +95,8 @@ export interface AcceptInboundResult {
 export interface InboxFilter {
   status?: InboxStatus
   channelId?: string
+  /** Slice BW: read one thread (turn tickets: "is this the latest inbound?"). */
+  threadId?: string
   /** Inclusive lower bound on `received_at` (ISO 8601), for windowed reads. */
   since?: string
   /** Inclusive upper bound on `received_at` (ISO 8601). */
@@ -934,7 +936,12 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       } else {
         rows = listInboxAll.all() as InboxRow[]
       }
-      const items = rows.map(toInbox)
+      // Slice BW: thread filtering happens at the single exit, so it composes
+      // with every branch above (windowed, status, channel, all).
+      const scoped = filter?.threadId === undefined
+        ? rows
+        : rows.filter((row) => row.thread_id === filter.threadId)
+      const items = scoped.map(toInbox)
       return limit === undefined ? items : items.slice(0, limit)
     },
 

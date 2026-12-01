@@ -54,6 +54,12 @@ export interface DecisionContextInput {
    * model must submit first and echo the returned id in the decision.
    */
   toolsEnabled?: boolean
+  /**
+   * Slice BW: the runtime also has `say`. `turnId` is this turn's inbox id; it
+   * is the only thread the model is allowed to write to.
+   */
+  sayEnabled?: boolean
+  turnId?: string
 }
 
 const MAX_CONTEXT_INTENT = 120
@@ -98,6 +104,7 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
   const todosEnabled = context.todosEnabled === true
   const calendarEnabled = context.calendarEnabled === true
   const toolsEnabled = context.toolsEnabled === true
+  const sayEnabled = context.sayEnabled === true && context.turnId !== undefined && context.turnId !== ''
   const reminderLines = (context.reminders ?? [])
     .map((item) => `${item.index}. ${item.when} ${clip(item.text, 80)}${item.repeatLabel}`)
 
@@ -107,6 +114,7 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     '',
     `项目：${project}`,
     `同线程进行中的任务：${live}`,
+    ...sayEnabled ? [`本轮回合票据：${context.turnId ?? ''}`] : [],
     ...remindersEnabled
       ? [`当前时间：${formatNow(context.now ?? new Date())}（${REMINDER_TIME_ZONE}）`]
       : [],
@@ -146,6 +154,12 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
       ? [
           '',
           '可用工具：task_submit / task_status（task_status 只读）。',
+          ...sayEnabled
+            ? [
+                `say 可直接回话：say(text, turnId="${context.turnId ?? ''}")；turnId 必须原样使用上面的「本轮回合票据」，不能换成别的值。`,
+                '用 say 说完后仍输出 reply（宿主按票据去重，不会重复发送）；需要分段回复可以多次 say。',
+              ]
+            : [],
           '建任务必须先调 task_submit（intent 一句话，riskLevel 只能是 R0 或 R1），再把返回的 id 原样填进 taskId；没有 taskId 的 task 会被拒绝。',
         ]
       : [],

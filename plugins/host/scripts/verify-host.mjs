@@ -2250,6 +2250,53 @@ await check('P7-3: 「做 #1」creates a linked task and suppresses repeats', as
     && quiet.length === 0
 })
 
+// ---- Slice BW: a spoken turn is not enqueued twice --------------------------
+
+await check('BW: a front-say decision on this turn suppresses the duplicate reply', async () => {
+  let host
+  let ticket = null
+  const built = makeHost({
+    options: {
+      foreground: (input) => {
+        ticket = input.result.inbox.id
+        // What the gateway `say` tool does: enqueue once + mark the turn.
+        host.stores.gateway.enqueueOutbox({ topic: 'say', payload: { text: '已经说过' } })
+        host.stores.gateway.appendRouteDecision({
+          triggerId: ticket,
+          action: 'answer',
+          reason: 'front-say:ob_host_1',
+        })
+        return { action: 'reply', text: '已经说过', threadId: input.result.thread?.id ?? '' }
+      },
+    },
+  })
+  host = built.host
+  await pair(host)
+  await say(host, '现在磁盘怎么样')
+  const spoken = host.stores.gateway.listOutbox()
+    .filter((row) => row.topic === 'say' && row.payload.text === '已经说过')
+  host.close()
+  return ticket !== null && spoken.length === 1
+})
+
+await check('BW: a reply without a front-say marker still goes out', async () => {
+  const { host } = makeHost({
+    options: {
+      foreground: (input) => ({
+        action: 'reply',
+        text: '普通回复',
+        threadId: input.result.thread?.id ?? '',
+      }),
+    },
+  })
+  await pair(host)
+  await say(host, '你好')
+  const spoken = host.stores.gateway.listOutbox()
+    .filter((row) => row.topic === 'say' && row.payload.text === '普通回复')
+  host.close()
+  return spoken.length === 1
+})
+
 rmSync(dir, { recursive: true, force: true })
 
 console.log(`\nhost: ${pass} passed, ${fail} failed`)

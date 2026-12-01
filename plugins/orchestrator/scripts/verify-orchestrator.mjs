@@ -110,7 +110,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, withReminders = true, duplicateWindowMs } = {}) {
+function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, sayEnabled = false, withReminders = true, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -133,6 +133,7 @@ function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTod
             tasks,
             decide: decide ?? (async () => '{"action":"reply","text":"ok"}'),
             toolsEnabled,
+            sayEnabled,
             // `fallback: null` means "no downgrade path" (loud failure case).
             ...fallback === null
               ? {}
@@ -250,6 +251,18 @@ await check('the tools prompt teaches task_submit and requires the echoed taskId
     && on.includes('taskId')
     && on.includes('R0 或 R1')
     && !off.includes('task_submit')
+})
+
+await check('BW: the say prompt carries the turn ticket and defers to the host dedupe', () => {
+  const on = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_1' })
+  const noTicket = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true })
+  const off = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true })
+  return on.includes('本轮回合票据：inbox_1')
+    && on.includes('say(text, turnId="inbox_1")')
+    && on.includes('宿主按票据去重')
+    && !noTicket.includes('本轮回合票据')
+    && !off.includes('回合票据')
+    && !off.includes('say(text')
 })
 
 await check('the prompt carries recent history in order and tells the model to resolve references', () => {
@@ -991,6 +1004,38 @@ await check('an unknown/unadoptable taskId degrades and is not executed', async 
     && tasks.length === 1
     && tasks[0].id !== 'task_missing'
     && calls.length === 0
+})
+
+await check('BW: a say already sent this turn suppresses the duplicate reply', async () => {
+  // The real `say` tool writes `route_decisions(answer, front-say:<outboxId>)`
+  // for the turn injected in the prompt; emulate that from `decide`.
+  let host
+  let ticket = null
+  const built = makeHost({
+    toolsEnabled: true,
+    sayEnabled: true,
+    decide: async (prompt) => {
+      ticket = /本轮回合票据：(\S+)/.exec(prompt)?.[1] ?? null
+      if (ticket !== null) {
+        host.stores.gateway.appendRouteDecision({
+          triggerId: ticket,
+          action: 'answer',
+          reason: 'front-say:ob_bw_1',
+        })
+        host.stores.gateway.enqueueOutbox({ topic: 'say', payload: { text: '已经通过 say 说过' } })
+      }
+      return '{"action":"reply","text":"已经通过 say 说过"}'
+    },
+  })
+  host = built.host
+  await pair(host)
+  const { result } = await say(host, '现在磁盘怎么样')
+  const spoken = host.stores.gateway.listOutbox()
+    .filter((row) => row.topic === 'say' && row.payload.text === '已经通过 say 说过')
+  host.close()
+  return ticket !== null
+    && result.foreground?.action === 'reply'
+    && spoken.length === 1
 })
 
 // ---- runner：dsh 调用形状 / 超时 / 崩溃 / 缺二进制 ------------------------------------

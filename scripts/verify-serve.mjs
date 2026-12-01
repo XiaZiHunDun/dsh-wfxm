@@ -21,6 +21,7 @@ import {
   StartupError,
   assertModules,
   assertZeroToolAsset,
+  frontdeskSurfaces,
   parseServeConfig,
   runStartup,
 } from './lib/startup.mjs'
@@ -188,6 +189,15 @@ await check('配置非法值拒绝启动（步 1），默认路径由 DATA_DIR �
   assert(config.frontdeskTools === false, 'front-desk tools should default to off')
   assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_FRONTDESK_TOOLS: '1' }).frontdeskTools === true,
     'DSH_WFXM_FRONTDESK_TOOLS=1 did not enable it')
+  assert(config.frontdeskWriteTools === false, 'front-desk write tools should default to off')
+  assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_FRONTDESK_WRITE_TOOLS: '1' }).frontdeskWriteTools === true,
+    'DSH_WFXM_FRONTDESK_WRITE_TOOLS=1 did not enable it')
+  const writeOnly = frontdeskSurfaces({ frontdeskTools: false, frontdeskWriteTools: true, decideRunner: 'sdk' })
+  assert(writeOnly.tools === false && writeOnly.write === false, 'write surface must require the task surface')
+  const full = frontdeskSurfaces({ frontdeskTools: true, frontdeskWriteTools: true, decideRunner: 'sdk' })
+  assert(full.tools === true && full.write === true, 'both flags should enable both surfaces')
+  const headless = frontdeskSurfaces({ frontdeskTools: true, frontdeskWriteTools: true, decideRunner: 'headless' })
+  assert(headless.tools === false && headless.write === false, 'headless must stay tool-less')
   assert(config.asr === null, 'ASR should default off')
   const keyFile = join(tempDir('asr'), 'asr.key')
   writeFileSync(keyFile, 'test-secret\n')

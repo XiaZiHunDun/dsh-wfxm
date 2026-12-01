@@ -110,6 +110,7 @@ import {
   acquireInstanceLock,
   assertModules,
   assertZeroToolAsset,
+  frontdeskSurfaces,
   parseServeConfig,
   removeReadiness,
   runStartup,
@@ -468,7 +469,11 @@ async function main() {
             if (config.foreground === 'rule') return createRuleForeground({ tasks })
             // Slice BV: the resident runtime may mount the task tools. Only the
             // sdk path supports it; headless stays the tool-less escape hatch.
-            const frontdeskTools = config.frontdeskTools === true && config.decideRunner !== 'headless'
+            // Slice BW: `say` shares the front-desk session; without the task
+            // tools flag the write surface stays off (no half-enabled tools).
+            const surfaces = frontdeskSurfaces(config)
+            const frontdeskTools = surfaces.tools
+            const frontdeskWriteTools = surfaces.write
             const runner = createDecisionRunner({
               kind: config.decideRunner,
               timeoutMs: config.decideTimeoutMs,
@@ -479,10 +484,13 @@ async function main() {
                 env: {
                   DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools ? 'task_submit,task_status' : 'none',
                   ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
+                  DSH_WFXM_GATEWAY_TOOL_ONLY: frontdeskWriteTools ? 'say' : 'none',
+                  ...frontdeskWriteTools ? { DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN: '1' } : {},
                 },
               },
             })
             if (frontdeskTools) log('front:tools', 'task_submit / task_status enabled')
+            if (frontdeskWriteTools) log('front:write-tools', 'say enabled (turn ticket)')
             decideRunner = runner
             void runner
               .warm()
@@ -545,6 +553,7 @@ async function main() {
               tasks,
               decide: runner,
               toolsEnabled: frontdeskTools,
+              sayEnabled: frontdeskWriteTools,
               ...(mailTodos === null ? {} : { mailTodos }),
               // Slice BP (J4): 「看看日程」直接读本机日程库，不跑模型、不建任务。
               calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),
