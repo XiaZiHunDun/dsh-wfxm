@@ -2168,12 +2168,15 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
 
     // A turn with a note is recorded, not hidden (AR13): either the front desk
     // fell back to the rule path, or it answered locally without the model.
-    if (turn.note !== undefined) {
+    // Slice CD (P1-3): an answer's evidence refs are audited even without a note.
+    const turnEvidence = turn.action === 'reply' ? turn.evidenceRefs : undefined
+    if (turn.note !== undefined || (turnEvidence !== undefined && turnEvidence.length > 0)) {
       gateway.appendRouteDecision({
         triggerId: result.inbox.id,
         action: TURN_ROUTE_ACTION[turn.action],
-        reason: turn.note,
+        reason: turn.note ?? 'decision:reply',
         threadId: result.thread?.id ?? null,
+        ...(turnEvidence === undefined ? {} : { evidenceRefs: turnEvidence }),
       })
     }
 
@@ -2195,7 +2198,12 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       // the single speech path, so it always enters the outbox (one per turn).
       gateway.enqueueOutbox({
         topic: 'say',
-        payload: { text: turn.text },
+        payload: {
+          text: turn.text,
+          ...(turn.evidenceRefs === undefined || turn.evidenceRefs.length === 0
+            ? {}
+            : { evidenceRefs: turn.evidenceRefs }),
+        },
         threadId: turn.threadId,
         replyToMsgId,
       })

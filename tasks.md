@@ -2691,3 +2691,32 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] 更新 `docs/15`、`docs/23`（§4.7/§4.16/§七）、`docs/06`、`docs/16`、spec/tasks
 - [x] release prepare/verify/switch `2026.12.01-16` → 重启 → 确认 N-1 可回滚 → 提交（不提交 `eval/latest.json`）
 - [ ] 真机抽测并入最后一批（预算 pause、取消回执、重启恢复说明）
+
+## CD1 设计
+
+- [x] `spec.md` 追加 Slice CD Spec（P1-3 evidenceRefs）
+- [x] `tasks.md` 追加 CD 清单
+
+## CD2 决策与发言
+
+- [x] `decision.ts`：`answer/ack/ask` 解析 `evidenceRefs`（≤5、去重、非法项丢弃）
+- [x] `foreground.ts`：`reply` 透传 evidenceRefs；`prompt.ts` 增加引用规则
+
+## CD3 审计与回执
+
+- [x] 迁移 `010_route_evidence.sql`：`route_decisions.evidence_refs`
+- [x] 迁移 `019_receipt_evidence.sql`：`receipts.evidence_refs`
+- [x] gateway `RouteDecision.evidenceRefs` 读写；host reply 写 route_decisions + outbox
+- [x] tasks `Receipt.evidenceRefs`；`writeReceipt`/`doTransition` 生成与落库
+- [x] `receipt-relay`：payload、`证据：` 文案、ready 缺证据标记
+
+## CD4 测试
+
+- [x] `verify-orchestrator` / `verify-host` / `verify-tasks` / `verify-gateway` 新用例
+- [x] 全量回归 `verify:all` / `check-style` / `verify-docs`
+
+## CD5 文档与发布
+
+- [x] 更新 `docs/15`、`docs/23`、`docs/06`、`docs/16`、spec/tasks
+- [x] release `2026.12.01-17` → 重启 → 确认 N-1 可回滚 → 提交（不提交 `eval/latest.json`）
+- [ ] 真机抽测并入最后一批（有证据/无证据 ready 回执）

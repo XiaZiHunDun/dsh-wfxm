@@ -33,6 +33,8 @@ export interface TaskReceipt {
   round: number | null
   summary: string
   evidenceLocator: string | null
+  /** Slice CD (P1-3): compact locators behind the conclusion. */
+  evidenceRefs?: string[] | null
   threadId: string | null
   createdAt: string
   /** L4: joined by ⑤ so the chat copy can name the task instead of a bare body. */
@@ -139,6 +141,26 @@ function statusLabel(status: string | null | undefined): string {
  * L4: a receipt must say *which* task and *how it ended*, and a failure must
  * offer a next step. The raw `summary` is kept untouched for other consumers.
  */
+function evidenceRefsOf(receipt: TaskReceipt): string[] {
+  const refs = Array.isArray(receipt.evidenceRefs)
+    ? receipt.evidenceRefs.filter((ref) => typeof ref === 'string' && ref.trim() !== '')
+    : []
+  if (refs.length > 0) return refs.slice(0, 5)
+  return typeof receipt.evidenceLocator === 'string' && receipt.evidenceLocator !== ''
+    ? [receipt.evidenceLocator]
+    : []
+}
+
+/**
+ * Slice CD (P1-3): a `ready` conclusion with no locator is marked instead of
+ * pretending it was verified. Failures keep the P6-2 four-line copy.
+ */
+function evidenceLine(receipt: TaskReceipt): string | null {
+  const refs = evidenceRefsOf(receipt)
+  if (refs.length > 0) return `证据：${refs.join('；')}`
+  return receipt.outcome === 'ready' ? '证据：未提供（结论待复核）' : null
+}
+
 function receiptHead(receipt: TaskReceipt): string {
   const ref = receipt.taskRef ?? receipt.taskId.slice(0, 8)
   return `任务 ${ref} ${outcomeLabel(receipt.outcome) ?? statusLabel(receipt.status)}。`
@@ -181,6 +203,12 @@ function failureText(receipt: TaskReceipt): string {
   }
   const trace = shortTrace(receipt.traceId)
   if (trace !== null) lines.push(`追踪：${trace}`)
+  const evidence = typeof receipt.evidenceRefs !== 'undefined'
+    && Array.isArray(receipt.evidenceRefs)
+    && receipt.evidenceRefs.length > 0
+    ? `证据：${receipt.evidenceRefs.slice(0, 5).join('；')}`
+    : null
+  if (evidence !== null) lines.push(evidence)
   if (lines.length === 1) {
     lines.push(receipt.summary.trim())
   }
@@ -193,9 +221,8 @@ function receiptText(receipt: TaskReceipt): string {
     return failureText(receipt)
   }
   const lines = [receiptHead(receipt), receipt.summary.trim()]
-  if (typeof receipt.evidenceLocator === 'string' && receipt.evidenceLocator !== '') {
-    lines.push(`证据：${receipt.evidenceLocator}`)
-  }
+  const evidence = evidenceLine(receipt)
+  if (evidence !== null) lines.push(evidence)
   return lines.join('\n')
 }
 
@@ -295,6 +322,7 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
             outcome: receipt.outcome ?? null,
             summary: receipt.summary,
             evidenceLocator: receipt.evidenceLocator,
+            evidenceRefs: evidenceRefsOf(receipt),
             ...(presentation === null
               ? { text: receiptText(receipt) }
               : presentationPayload(presentation)),

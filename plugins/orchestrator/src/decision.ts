@@ -19,9 +19,9 @@ export type DecisionRisk = 'R0' | 'R1'
 export type DecisionRepeat = 'none' | 'daily' | 'weekly'
 
 export type Decision =
-  | { action: 'answer'; text: string }
-  | { action: 'ack'; text: string }
-  | { action: 'ask'; text: string }
+  | { action: 'answer'; text: string; evidenceRefs?: string[] }
+  | { action: 'ack'; text: string; evidenceRefs?: string[] }
+  | { action: 'ask'; text: string; evidenceRefs?: string[] }
   | { action: 'accept'; intent: string; risk: DecisionRisk }
   | { action: 'attach'; text: string }
   | { action: 'ignore'; reason?: string }
@@ -47,6 +47,9 @@ export const DEFAULT_MAX_INTENT_CHARS = 500
 export const DEFAULT_MAX_REASON_CHARS = 200
 /** 提醒语最多 200 字：它只是通知，不是任务描述（S1 规则使用）。 */
 export const DEFAULT_MAX_REMINDER_CHARS = 200
+/** Slice CD (P1-3): speech-side evidence references. */
+export const MAX_EVIDENCE_REFS = 5
+export const MAX_EVIDENCE_REF_CHARS = 200
 /** 提醒最远一年：超出多半是算错时间（S1 规则使用）。 */
 export const MAX_REMINDER_AHEAD_MS = 366 * 86_400_000
 /** 列表最多展示 20 条，序号也以此为上限（S1 规则使用）。 */
@@ -84,8 +87,7 @@ function nonEmpty(value: unknown): string | null {
   return trimmed === '' ? null : trimmed
 }
 
-function parseRisk(raw: unknown): DecisionRisk | 'invalid-risk' | 'risk-not-allowed' {
-  if (raw === undefined || raw === null || raw === '') return 'R1'
+function parseRisk(raw: unknown): DecisionRisk | 'invalid-risk' | 'risk-not-allowed' {  if (raw === undefined || raw === null || raw === '') return 'R1'
   if (typeof raw !== 'string') return 'invalid-risk'
   const risk = raw.trim().toUpperCase()
   if (risk === 'R0' || risk === 'R1') return risk as DecisionRisk
@@ -93,6 +95,24 @@ function parseRisk(raw: unknown): DecisionRisk | 'invalid-risk' | 'risk-not-allo
   // none, so it is not allowed to raise the level. Reject rather than lower it.
   if (risk === 'R2' || risk === 'R3') return 'risk-not-allowed'
   return 'invalid-risk'
+}
+
+/**
+ * Slice CD (P1-3): model-supplied evidence is a hint, never a contract. Invalid
+ * entries are dropped instead of failing the whole turn; the list is capped so
+ * a noisy answer cannot flood the audit.
+ */
+function parseEvidenceRefs(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const refs: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const value = item.trim()
+    if (value === '' || value.length > MAX_EVIDENCE_REF_CHARS || refs.includes(value)) continue
+    refs.push(value)
+    if (refs.length === MAX_EVIDENCE_REFS) break
+  }
+  return refs.length === 0 ? undefined : refs
 }
 
 export function parseDecision(raw: string, options: ParseDecisionOptions = {}): DecisionParse {
@@ -118,7 +138,11 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
     const text = nonEmpty(record.text)
     if (text === null) return { ok: false, reason: `${action}-empty` }
     if (text.length > maxReply) return { ok: false, reason: `${action}-too-long` }
-    return { ok: true, decision: { action, text } }
+    const evidenceRefs = parseEvidenceRefs(record.evidenceRefs)
+    return {
+      ok: true,
+      decision: { action, text, ...(evidenceRefs === undefined ? {} : { evidenceRefs }) },
+    }
   }
 
   if (action === 'accept') {

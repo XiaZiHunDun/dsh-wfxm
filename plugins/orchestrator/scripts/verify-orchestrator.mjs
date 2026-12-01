@@ -200,6 +200,27 @@ await check('ack and ask carry the same bounded text contract', () => {
     && ask.ok && ask.decision.action === 'ask' && ask.decision.text.includes('哪台')
 })
 
+await check('CD: evidenceRefs are deduped, capped and invalid entries dropped', () => {
+  const parsed = parseDecision(JSON.stringify({
+    action: 'answer',
+    text: '已核验',
+    evidenceRefs: [
+      'file:/a', 'file:/a', 3, '  ', 'x'.repeat(201),
+      'http:127.0.0.1:80', 'file:/b', 'file:/c', 'file:/d',
+    ],
+  }))
+  const missing = parseDecision('{"action":"answer","text":"无证据"}')
+  const wrongType = parseDecision('{"action":"answer","text":"坏字段","evidenceRefs":{"a":1}}')
+  return parsed.ok
+    && parsed.decision.action === 'answer'
+    && parsed.decision.evidenceRefs.length === 5
+    && parsed.decision.evidenceRefs[0] === 'file:/a'
+    && parsed.decision.evidenceRefs.includes('http:127.0.0.1:80')
+    && parsed.decision.evidenceRefs.includes('file:/d')
+    && missing.ok && missing.decision.evidenceRefs === undefined
+    && wrongType.ok && wrongType.decision.evidenceRefs === undefined
+})
+
 await check('an accept decision keeps its intent and explicit R0', () => {
   const parsed = parseDecision('{"action":"accept","intent":"查看磁盘占用","risk":"R0"}')
   return parsed.ok && parsed.decision.action === 'accept' && parsed.decision.risk === 'R0'

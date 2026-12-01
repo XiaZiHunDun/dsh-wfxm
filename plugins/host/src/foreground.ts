@@ -34,7 +34,7 @@ export interface ForegroundTodo {
 export type ForegroundOutcome =
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
-  | { action: 'reply'; text: string; threadId: string; note?: string }
+  | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: string }
   // Slice AT (J5): 提醒相关的三种结果；宿主据此生成确认文案。
   | {
       action: 'reminder-created'

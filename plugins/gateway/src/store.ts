@@ -197,6 +197,8 @@ export interface AppendRouteDecisionInput {
   promptVersion?: string | null
   projectId?: string | null
   projectMatchedBy?: ProjectMatchedBy | null
+  /** Slice CD (P1-3): evidence refs cited by a spoken answer. */
+  evidenceRefs?: string[]
 }
 
 export interface RouteDecisionFilter {
@@ -399,6 +401,7 @@ interface DecisionRow {
   created_at: string
   project_id: string | null
   project_matched_by: string | null
+  evidence_refs: string | null
 }
 
 interface OutboxRow {
@@ -421,6 +424,17 @@ interface OutboxRow {
 
 function parseJson(raw: string): Json {
   return JSON.parse(raw) as Json
+}
+
+/** Slice CD (P1-3): evidence refs are a JSON string array; bad rows degrade. */
+function parseEvidenceRefs(raw: string | null | undefined): string[] {
+  if (typeof raw !== 'string' || raw === '') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 function toInbox(row: InboxRow): InboxItem {
@@ -499,6 +513,7 @@ function toDecision(row: DecisionRow): RouteDecision {
     createdAt: row.created_at,
     projectId: row.project_id ?? null,
     projectMatchedBy: (row.project_matched_by ?? null) as RouteDecision['projectMatchedBy'],
+    evidenceRefs: parseEvidenceRefs(row.evidence_refs),
   }
 }
 
@@ -700,8 +715,8 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   const insertDecision = db.prepare(`
     INSERT INTO route_decisions(
       id, trigger_id, action, target_task_id, thread_id, reason, confidence, prompt_version,
-      created_at, project_id, project_matched_by
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at, project_id, project_matched_by, evidence_refs
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const listDecisionsAll = db.prepare(
     'SELECT * FROM route_decisions ORDER BY created_at ASC, rowid ASC',
@@ -1244,6 +1259,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         projectId: optionalText(input.projectId, 'projectId'),
         projectMatchedBy: optionalText(input.projectMatchedBy, 'projectMatchedBy') as
           RouteDecision['projectMatchedBy'],
+        evidenceRefs: Array.isArray(input.evidenceRefs)
+          ? input.evidenceRefs.filter((ref) => typeof ref === 'string')
+          : [],
       }
       insertDecision.run(
         decision.id,
@@ -1257,6 +1275,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         decision.createdAt,
         decision.projectId,
         decision.projectMatchedBy,
+        decision.evidenceRefs.length === 0 ? null : JSON.stringify(decision.evidenceRefs),
       )
       return decision
     },

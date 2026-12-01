@@ -77,7 +77,7 @@ export interface TodoPort {
 export type ForegroundOutcome =
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
-  | { action: 'reply'; text: string; threadId: string; note?: string }
+  | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: string }
   | {
       action: 'reminder-created'
       reminderId: string
@@ -598,7 +598,13 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     }
 
     if (decision.action === 'answer' || decision.action === 'ack' || decision.action === 'ask') {
-      return { action: 'reply', text: decision.text, threadId: thread.id, note: `decision:${decision.action}` }
+      return {
+        action: 'reply',
+        text: decision.text,
+        threadId: thread.id,
+        ...(decision.evidenceRefs === undefined ? {} : { evidenceRefs: decision.evidenceRefs }),
+        note: `decision:${decision.action}`,
+      }
     }
 
     if (decision.action === 'attach') {

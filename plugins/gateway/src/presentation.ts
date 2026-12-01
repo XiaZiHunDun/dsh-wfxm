@@ -311,6 +311,8 @@ export interface TaskResultInput {
   status?: string | null
   /** Slice CC (T-D1): frozen receipt outcome; wins over `status` when known. */
   outcome?: string | null
+  /** Slice CD (P1-3): compact locators behind the conclusion. */
+  evidenceRefs?: string[] | null
   summary: string
   evidenceLocator?: string | null
   failurePhase?: string | null
@@ -387,9 +389,27 @@ function summaryParts(summary: string): { first: string; rest: string[] } {
  * the conclusion and up to three extracted facts; failure keeps the P6-2
  * four-line structure and gets the retry/details actions.
  */
+/** Slice CD (P1-3): compact evidence list, falling back to the legacy locator. */
+function evidenceRefsOf(input: TaskResultInput): string[] {
+  const refs = Array.isArray(input.evidenceRefs)
+    ? input.evidenceRefs.filter((ref) => typeof ref === 'string' && ref.trim() !== '')
+    : []
+  if (refs.length > 0) return refs.slice(0, 5)
+  return typeof input.evidenceLocator === 'string' && input.evidenceLocator !== ''
+    ? [input.evidenceLocator]
+    : []
+}
+
+function evidenceFactOf(input: TaskResultInput): string | null {
+  const refs = evidenceRefsOf(input)
+  if (refs.length > 0) return `证据：${refs.join('；')}`
+  return input.outcome === 'ready' ? '证据：未提供（结论待复核）' : null
+}
+
 export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   const ref = input.taskRef ?? input.taskId.slice(0, 8)
   const summary = typeof input.summary === 'string' ? input.summary.trim() : ''
+  const evidence = evidenceFactOf(input)
 
   if (input.outcome === 'failed' || (input.outcome == null && input.status === 'failed')) {
     const facts: string[] = []
@@ -404,6 +424,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
         : ''
       facts.push(`原因：${input.errorCode}${kind}`)
     }
+    if (evidence !== null) facts.push(evidence)
     const trace = shortTrace(input.traceId)
     if (trace !== null) facts.push(`追踪：${trace}`)
     if (facts.length === 0 && summary !== '') facts.push(firstSentence(summary))
@@ -412,7 +433,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
       kind: 'task_result',
       urgency: 'action',
       title: `任务 ${ref} 失败。`,
-      facts,
+      facts: facts.slice(0, 3),
       actions: [{ id: 'retry', label: '重试' }, { id: 'details', label: '看详情' }],
       raw: input,
     }
@@ -420,14 +441,17 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
 
   const { first, rest } = summaryParts(summary)
   const head = `任务 ${ref} ${taskOutcomeLabel(input.outcome) ?? taskStatusLabel(input.status)}。`
+  const facts = [
+    ...(evidence === null ? [] : [evidence]),
+    ...rest,
+  ].slice(0, 3)
+  const detailRef = evidenceRefsOf(input)[0] ?? null
   return {
     kind: 'task_result',
     urgency: 'info',
     title: first === '' ? head : `${head}${first}`,
-    ...(rest.length === 0 ? {} : { facts: rest.slice(0, 3) }),
-    ...(input.evidenceLocator === null || input.evidenceLocator === undefined || input.evidenceLocator === ''
-      ? {}
-      : { detailRef: input.evidenceLocator }),
+    ...(facts.length === 0 ? {} : { facts }),
+    ...(detailRef === null ? {} : { detailRef }),
     raw: input,
   }
 }

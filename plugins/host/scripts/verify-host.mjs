@@ -791,6 +791,35 @@ await check('a throwing foreground marks the inbox failed with a route decision'
     && tasks.length === 0
 })
 
+// ---- Slice CD (P1-3)：发言证据进入审计与出站 -----------------------------------------
+
+await check('CD: a reply carries evidenceRefs into route_decisions and the outbox payload', async () => {
+  const evidenceRefs = ['file:/tmp/a.log', 'http:127.0.0.1:8080']
+  const { host } = makeHost({
+    options: {
+      foreground: (input) => ({
+        action: 'reply',
+        text: '已核验磁盘占用',
+        threadId: input.result.thread.id,
+        evidenceRefs,
+      }),
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '磁盘怎么样')
+  const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+  const sayRow = host.stores.gateway
+    .listOutbox({ status: 'pending' })
+    .find((item) => item.topic === 'say' && item.payload.text === '已核验磁盘占用')
+  host.close()
+  return decisions.length === 1
+    && decisions[0].reason === 'decision:reply'
+    && decisions[0].evidenceRefs.join(',') === evidenceRefs.join(',')
+    && sayRow !== undefined
+    && Array.isArray(sayRow.payload.evidenceRefs)
+    && sayRow.payload.evidenceRefs.join(',') === evidenceRefs.join(',')
+})
+
 // ---- G2：Verifier 闸收紧后的两条终态 -------------------------------------------------
 
 await check('a failing assertion turns an executor success into a failed task', async () => {

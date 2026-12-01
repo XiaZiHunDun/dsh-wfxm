@@ -4397,3 +4397,75 @@ if (outcome.status === 'failed' && outcome.failure === 'budget_exceeded') {
 | T-D4 恢复说明 | `task.recovered` 事件 + 回执文案 |
 | FR-T81/T82/T84 | 一个终态一条回执；outcome/seq；按 seq 交付 |
 | T-A13 / T-A15 | 人任务优先；无事可做 → cancelled + dropped |
+
+# Slice CD Spec — evidenceRefs（P1-3，2026-12-01）
+
+> 目标：交付结论能指回证据；没有证据的结论被显式标记；发言与回执都留下可回放的证据引用。
+> 不新增任务状态、不改验证/审批/合并/重试；证据只做“引用”，不做内容校验。
+
+## 1. 证据引用形状
+
+- `evidenceRefs: string[]`，最多 **5** 条，每条 1–200 字；空串丢弃，重复去重。
+- 生成规则（⑤ 写回执时）：
+  1. 执行器给出的 `evidenceLocator` 原样作为第一条；
+  2. `task_assertions` 中 `status='pass'` 的行按证据生成 `file:<path>` / `http:<host>:<port>` /
+     `unit:<unit>` / `assertion:<kind>`；
+  3. 失败终态追加 `error:<reason 或 errorCode>`；取消终态追加 `reason:<reason 或 cancelled>`；
+  4. 截断到 5 条。
+- 发言侧 `evidenceRefs` 由模型在 `answer/ack/ask` 里可选给出（同上限），宿主只记录、不据此改文案。
+
+## 2. 契约与落点
+
+### 2.1 决策（`plugins/orchestrator`）
+
+- `Decision` 的 `answer/ack/ask` 增加可选 `evidenceRefs?: string[]`。
+- `parseDecision`：非数组 → 忽略；非字符串项丢弃；空串丢弃；超长/超量截断（不整轮失败）。
+- `ForegroundOutcome` 的 `reply` 增加可选 `evidenceRefs`；模型 `answer/ack/ask` 透传；规则/快捷回答不带。
+- `prompt.ts` 增加一行：引用任务/验证结果时附 `evidenceRefs`（最多 5 条短 locator）。
+
+### 2.2 发言审计（`plugins/gateway` + `plugins/host`）
+
+- 迁移 **010_route_evidence.sql**：`ALTER TABLE route_decisions ADD COLUMN evidence_refs TEXT;`
+- `RouteDecision.evidenceRefs: string[]`；`appendRouteDecision` 接收并可空，JSON 落库。
+- 宿主 `turn.action === 'reply'`：`evidenceRefs` 同时写入 `route_decisions` 与 `say` 出站 `payload.evidenceRefs`；
+  没有 note 但有证据时，route reason 用 `decision:reply`。
+- `/diag` 的 route_decisions 读取自动带出该列，无需改查询。
+
+### 2.3 回执（`plugins/tasks` + `plugins/gateway`）
+
+- 迁移 **019_receipt_evidence.sql**：`ALTER TABLE receipts ADD COLUMN evidence_refs TEXT;`
+- `Receipt.evidenceRefs: string[]`；`writeReceipt({ evidenceRefs? })` 落 JSON；`toReceipt` 解析失败按空数组。
+- `doTransition` 按 §1 生成 refs 并传给 `writeReceipt`；`tasks.evidenceLocator` 仍保留为单条兼容字段。
+- `TaskReceipt.evidenceRefs?: string[]`；`task.receipt` payload 增 `evidenceRefs`；
+  `receiptText` 优先渲染 `证据：a；b`；`ready` 且无证据时渲染 `证据：未提供（结论待复核）`。
+
+## 3. 文件与改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `plugins/gateway/migrations/010_route_evidence.sql` | route_decisions 加 evidence_refs |
+| `plugins/tasks/migrations/019_receipt_evidence.sql` | receipts 加 evidence_refs |
+| `plugins/orchestrator/src/decision.ts` | 解析 evidenceRefs（上限/去重） |
+| `plugins/orchestrator/src/foreground.ts` / `prompt.ts` | reply 透传与提示词 |
+| `plugins/gateway/src/model.ts` / `store.ts` | RouteDecision.evidenceRefs、append/读取 |
+| `plugins/host/src/host.ts` | reply 写 route_decisions + outbox payload |
+| `plugins/tasks/src/model.ts` / `store.ts` | Receipt.evidenceRefs、writeReceipt、doTransition 生成 |
+| `plugins/gateway/src/receipt-relay.ts` | TaskReceipt.evidenceRefs、payload、文案与缺证据标记 |
+| 验证脚本 | `verify-orchestrator` / `verify-host` / `verify-tasks` / `verify-gateway` 新用例与迁移版本 |
+| `docs/15` / `docs/23` / `docs/06` / `docs/16` / `spec.md` / `tasks.md` | 契约、进度、真机待验、发布记录 |
+
+## 4. 测试
+
+| 套件 | 用例 |
+|---|---|
+| `verify-orchestrator` | `evidenceRefs` 去重/截断/非法项丢弃；answer 决策透传到 reply；提示词含 evidenceRefs |
+| `verify-host` | reply 的 `route_decisions.evidence_refs` 与 outbox `payload.evidenceRefs` |
+| `verify-tasks` | 迁移 19；成功回执含断言 locator；失败回执含 `error:`；取消回执含 `reason:`；上限 5 |
+| `verify-gateway` | 迁移 10；回执 payload `evidenceRefs`；文案 `证据：`；ready 无证据 → “结论待复核” |
+| 全量 | `verify:all` / `check-style` / `verify-docs` |
+
+## 5. 边界与回滚
+
+- 证据只做引用（字符串），不读取/校验 locator 指向；不做可信度评分。
+- 只加列，旧行空数组；回滚 = 切回上一 release，旧代码不读新列无影响。
+- 真机抽测并入最后一批：一条带证据的 ready 回执、一条无证据 ready 回执。

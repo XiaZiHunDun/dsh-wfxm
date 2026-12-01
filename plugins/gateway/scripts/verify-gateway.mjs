@@ -93,12 +93,17 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
     .prepare('PRAGMA table_info(session_routes)')
     .all()
     .map((row) => row.name)
+  const decisionColumns = db
+    .prepare('PRAGMA table_info(route_decisions)')
+    .all()
+    .map((row) => row.name)
   db.close()
   return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes']
     .every((table) => names.includes(table))
-    && version.version === 9
+    && version.version === 10
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
+    && decisionColumns.includes('evidence_refs')
     && objects.includes('ux_inbox_dedup')
     && objects.includes('ux_binding_live')
     && objects.includes('route_decisions_no_update')
@@ -155,7 +160,7 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 9
+    && version.version === 10
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && migrated !== null
@@ -2765,6 +2770,7 @@ const outcomeRelay = createReceiptRelay({
         round: 1,
         outcome: 'ready',
         status: 'failed',
+        evidenceRefs: ['file:/tmp/a.log', 'http:127.0.0.1:8080'],
         summary: '交付完成',
         evidenceLocator: null,
         threadId: outcomeThread.id,
@@ -2795,6 +2801,18 @@ const outcomeRelay = createReceiptRelay({
         createdAt: '2026-11-22T00:02:00.000Z',
       },
       {
+        id: 'rc_noready',
+        taskId: 'task_noready',
+        taskRef: 'CC-NOREADY',
+        round: 1,
+        outcome: 'ready',
+        status: 'succeeded',
+        summary: '没有证据的结论',
+        evidenceLocator: null,
+        threadId: outcomeThread.id,
+        createdAt: '2026-11-22T00:02:30.000Z',
+      },
+      {
         id: 'rc_legacy',
         taskId: 'task_legacy',
         taskRef: 'CC-LEGACY',
@@ -2816,7 +2834,11 @@ await check('CC receipts: payload carries outcome and the copy follows it', () =
   const failed = outcomeStore.findOutboxByDedupe('task-receipt:rc_failed')
   const dropped = outcomeStore.findOutboxByDedupe('task-receipt:rc_dropped')
   const legacy = outcomeStore.findOutboxByDedupe('task-receipt:rc_legacy')
+  const noready = outcomeStore.findOutboxByDedupe('task-receipt:rc_noready')
   return ready?.payload.outcome === 'ready'
+    && ready.payload.evidenceRefs.join(',') === 'file:/tmp/a.log,http:127.0.0.1:8080'
+    && ready.payload.text.includes('证据：file:/tmp/a.log；http:127.0.0.1:8080')
+    && noready?.payload.text.includes('证据：未提供（结论待复核）')
     && ready.payload.text.includes('任务 CC-READY 已完成')
     && failed?.payload.outcome === 'failed'
     && failed.payload.text.includes('任务 CC-FAIL 失败')

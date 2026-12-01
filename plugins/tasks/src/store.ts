@@ -345,6 +345,7 @@ export interface TaskStore {
     outcome: ReceiptOutcome
     summary: string
     evidenceLocator?: string | null
+    evidenceRefs?: readonly string[]
     round?: number | null
     externalMsgId?: string | null
   }): Receipt
@@ -657,6 +658,7 @@ interface ReceiptRow {
   seq: number
   summary: string
   evidence_locator: string | null
+  evidence_refs: string | null
   external_msg_id: string | null
   delivered_at: string | null
   created_at: string
@@ -728,6 +730,17 @@ interface ResourceLockRow {
 
 function parseJson(raw: string | null): Json | null {
   return raw === null ? null : JSON.parse(raw) as Json
+}
+
+/** Slice CD (P1-3): evidence refs are a JSON string array; bad rows degrade. */
+function parseEvidenceRefs(raw: string | null): string[] {
+  if (raw === null || raw === '') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 function toTask(row: TaskRow): Task {
@@ -816,6 +829,7 @@ function toReceipt(row: ReceiptRow): Receipt {
     seq: row.seq,
     summary: row.summary,
     evidenceLocator: row.evidence_locator,
+    evidenceRefs: parseEvidenceRefs(row.evidence_refs),
     externalMsgId: row.external_msg_id,
     deliveredAt: row.delivered_at,
     createdAt: row.created_at,
@@ -938,6 +952,35 @@ export interface TaskStoreOptions {
  * the structured facts; this sentence goes into the receipt so the owner is
  * never told "failed" with no explanation of where it stopped.
  */
+/** Slice CD (P1-3): one conclusion may cite at most five compact locators. */
+const MAX_EVIDENCE_REFS = 5
+
+/** Turn a passing assertion's evidence into a short locator. */
+function assertionEvidenceRef(row: AssertionRow): string {
+  const evidence = parseJson(row.evidence_json)
+  const record = typeof evidence === 'object' && evidence !== null && !Array.isArray(evidence)
+    ? evidence as Record<string, unknown>
+    : {}
+  if (typeof record.path === 'string' && record.path !== '') return `file:${record.path}`
+  if (typeof record.host === 'string' && record.host !== ''
+    && typeof record.port === 'number' && Number.isFinite(record.port)) {
+    return `http:${record.host}:${record.port}`
+  }
+  if (typeof record.unit === 'string' && record.unit !== '') return `unit:${record.unit}`
+  return `assertion:${row.kind}`
+}
+
+function dedupeEvidenceRefs(refs: readonly string[]): string[] {
+  const out: string[] = []
+  for (const ref of refs) {
+    const value = ref.trim()
+    if (value === '' || value.length > 200 || out.includes(value)) continue
+    out.push(value)
+    if (out.length === MAX_EVIDENCE_REFS) break
+  }
+  return out
+}
+
 function recoveryNote(attempt: number, sideEffects: 'possible' | 'none'): string {
   const head = `恢复说明：上次执行在尝试 ${attempt} 中断（租约过期）`
   return head + (sideEffects === 'possible'
@@ -1221,8 +1264,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
 
   const insertReceipt = db.prepare(`
     INSERT INTO receipts(
-      id, task_id, round, outcome, seq, summary, evidence_locator, external_msg_id, delivered_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      id, task_id, round, outcome, seq, summary, evidence_locator, evidence_refs,
+      external_msg_id, delivered_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
   `)
   const nextReceiptSeq = db.prepare(
     'SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM receipts WHERE task_id = ?',
@@ -1459,6 +1503,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     outcome: ReceiptOutcome
     summary: string
     evidenceLocator?: string | null
+    evidenceRefs?: readonly string[]
     round?: number | null
     externalMsgId?: string | null
   }): Receipt {
@@ -1478,6 +1523,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         seq: seqRow.seq,
         summary: input.summary,
         evidenceLocator: input.evidenceLocator ?? null,
+        evidenceRefs: [...(input.evidenceRefs ?? [])],
         externalMsgId: input.externalMsgId ?? null,
         deliveredAt: null,
         createdAt: new Date().toISOString(),
@@ -1490,6 +1536,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         receipt.seq,
         receipt.summary,
         receipt.evidenceLocator,
+        receipt.evidenceRefs.length === 0 ? null : JSON.stringify(receipt.evidenceRefs),
         receipt.externalMsgId,
         receipt.createdAt,
       )
@@ -1781,14 +1828,30 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         ...input.reason === undefined ? {} : { reason: input.reason },
       })
       if (terminal) {
+        const outcome: ReceiptOutcome = input.to === 'succeeded'
+          ? 'ready'
+          : input.to === 'cancelled' ? 'dropped' : 'failed'
+        // Slice CD (P1-3): the receipt carries the locators the verdict rests on.
+        // Passing assertions and the executor's locator are evidence; failure and
+        // cancellation add the reason code so a replay can explain the outcome.
+        const refs: string[] = []
+        if (typeof input.evidenceLocator === 'string' && input.evidenceLocator.trim() !== '') {
+          refs.push(input.evidenceLocator)
+        }
+        for (const row of listAssertionsStmt.all(taskId) as AssertionRow[]) {
+          if (row.status === 'pass') refs.push(assertionEvidenceRef(row))
+        }
+        if (outcome === 'failed') refs.push(`error:${input.reason ?? 'failed'}`)
+        if (outcome === 'dropped') refs.push(`reason:${input.reason ?? 'cancelled'}`)
         const receipt = writeReceipt({
           taskId,
           round: task.round,
           // Slice CC (T-D1): terminal states map onto the frozen vocabulary;
           // `tasks.status` is unchanged.
-          outcome: input.to === 'succeeded' ? 'ready' : input.to === 'cancelled' ? 'dropped' : 'failed',
+          outcome,
           summary: input.summary ?? input.to,
           evidenceLocator: input.evidenceLocator ?? null,
+          evidenceRefs: dedupeEvidenceRefs(refs),
         })
         appendEvent(taskId, 'task.receipt', { receiptId: receipt.id, round: receipt.round })
         // Deterministic, not model-driven: every terminal transition (worker,

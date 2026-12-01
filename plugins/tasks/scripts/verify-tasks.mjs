@@ -69,7 +69,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 18)
+  assert.equal(row.version, 19)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -160,7 +160,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 18
+    && version.version === 19
     && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
@@ -262,6 +262,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     DROP INDEX ux_receipts_seq;
     ALTER TABLE receipts DROP COLUMN outcome;
     ALTER TABLE receipts DROP COLUMN seq;
+    ALTER TABLE receipts DROP COLUMN evidence_refs;
     CREATE UNIQUE INDEX ux_receipts_round
       ON receipts(task_id, round) WHERE round IS NOT NULL;
     ALTER TABLE tasks DROP COLUMN priority;
@@ -288,7 +289,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 18
+    && version.version === 19
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -2375,6 +2376,55 @@ await check('CC recovery: exhausted lease leaves a receipt with the recovery not
   }
 })
 
+
+await check('CD evidence: receipts cite executor locator + passing assertions, capped at 5', () => {
+  const evidenceStore = createTaskStore(join(dir, 'cd-evidence.sqlite'))
+  try {
+    const task = evidenceStore.createTask({ intent: 'evidence', riskLevel: 'R1' })
+    evidenceStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow(), taskId: task.id })
+    for (let index = 0; index < 6; index += 1) {
+      const assertion = evidenceStore.addAssertion(task.id, {
+        kind: 'file_exists',
+        spec: { path: `/tmp/cd-${index}.log` },
+      })
+      evidenceStore.setAssertionResult(assertion.id, {
+        status: 'pass',
+        evidence: { evaluator: 'file_exists', path: `/tmp/cd-${index}.log`, observed: 'present' },
+      })
+    }
+    evidenceStore.transition(task.id, {
+      to: 'succeeded',
+      summary: '完成',
+      evidenceLocator: 'dsh-session:s1',
+    })
+    const receipt = evidenceStore.listReceipts(task.id)[0]
+
+    const failed = evidenceStore.createTask({ intent: 'failed', riskLevel: 'R1' })
+    evidenceStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow(), taskId: failed.id })
+    evidenceStore.transition(failed.id, {
+      to: 'failed',
+      summary: '验证失败',
+      reason: 'verification-failed',
+    })
+    const failedRefs = evidenceStore.listReceipts(failed.id)[0].evidenceRefs
+
+    const dropped = evidenceStore.createTask({ intent: 'dropped', riskLevel: 'R1' })
+    evidenceStore.transition(dropped.id, {
+      to: 'cancelled',
+      summary: '无事可做',
+      reason: 'nothing-to-do',
+    })
+    const droppedRefs = evidenceStore.listReceipts(dropped.id)[0].evidenceRefs
+
+    return receipt.evidenceRefs.length === 5
+      && receipt.evidenceRefs[0] === 'dsh-session:s1'
+      && receipt.evidenceRefs.includes('file:/tmp/cd-0.log')
+      && failedRefs.some((ref) => ref === 'error:verification-failed')
+      && droppedRefs.some((ref) => ref === 'reason:nothing-to-do')
+  } finally {
+    evidenceStore.close()
+  }
+})
 
 await check('leaving running or retrying aborts the attempt\'s open checkpoint', () => {
   const cpStore = createTaskStore(join(dir, 'checkpoint-abort.sqlite'))

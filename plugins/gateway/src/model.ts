@@ -118,6 +118,8 @@ export interface RouteDecision {
   projectId: string | null
   /** How the project was resolved, or `asked` when the user must choose. */
   projectMatchedBy: ProjectMatchedBy | null
+  /** Slice CD (P1-3): evidence the answer cited; empty for legacy rows. */
+  evidenceRefs: string[]
 }
 
 export interface OutboxItem {

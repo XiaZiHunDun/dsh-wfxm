@@ -179,6 +179,8 @@ export interface Receipt {
   seq: number
   summary: string
   evidenceLocator: string | null
+  /** Slice CD (P1-3): compact locators behind this conclusion (max 5). */
+  evidenceRefs: string[]
   externalMsgId: string | null
   deliveredAt: string | null
   createdAt: string
