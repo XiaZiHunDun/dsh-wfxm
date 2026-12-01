@@ -52,7 +52,7 @@ dsh-wfxm/
 node scripts/build.mjs
 node scripts/build.mjs --noEmit
 
-# 全量验证（59 套件；preimages 为 advisory）
+# 全量验证（60 套件；preimages 为 advisory）
 node scripts/check-style.mjs
 node scripts/verify-all.mjs
 
@@ -105,8 +105,14 @@ node scripts/restore-drill.mjs
 
 迁移参考源码（只读）：`/home/ailearn/projects/WFXM`、`/home/ailearn/githubpro/deepseek-harness`、`/home/ailearn/githubpro/cordis`。
 
+Web 深度会话（可选）：`systemctl start dsh-wfxm-web`，只绑 `127.0.0.1:3080`，不 enable；远程经 SSH 隧道打开日志里的 URL。
+profile 接线、管理面令牌与回滚见 [16 §12.153](docs/16-部署与运行.md)。
+
 ## 下一步
 
 第一阶段（一期 + 二期 v1/v2）已收口，不设新排期。明确延后的项见 [20 §七](docs/20-二期范围.md#七度量与结项口径)：
 O1 领域路由（等第二个专家）、N6 生成物治理（等 codegen 产物）、
 微信 P1 兜底（无需求）。触发条件满足时再开片。
+
+最终设想剩余项按“用户可见价值 / 风险”排序评估：J8 网页监控与订阅、J11 到期提醒、J4 个人主日历与邀请、J1 多邮箱；
+Web 深度会话（BZ）已于 `2026.12.01-11` 落地。

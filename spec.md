@@ -3944,3 +3944,89 @@ CREATE INDEX IF NOT EXISTS ix_todos_thread ON todos(thread_id, status);
 - 回滚：本片新增 `reminder` v2，旧 release（`2026.12.01-9`）在含 v2 的库上启动期
   fail-closed（`migration reminder v2: applied … has no matching file`，已在临时库实测）；
   回滚必须连库还原升级前备份，不能只切软链。
+
+# Slice BZ Spec — Web 深度会话（`chat` preset）
+
+> 日期：2026-12-01。上游：`docs/11 §2.1`（Web 端 = 控制台）、`docs/17 §二`（`chat` 仅 Web 深度会话）、
+> `docs/15`（`session_routes.session_kind`）、`docs/16 §三`（零入站）与 `§12.41`（管理面路由）。
+> 目标：把「Web 深度会话」从设计稿落成可运行的第二交互面：loopback 上的 dsh Web GUI，
+> 挂本仓的工具插件与 ③ 管理面；**不接收渠道事件、不自动触发、不替代飞书前台**。
+
+## 1. 范围
+
+| 项 | 做 | 不做 |
+|---|---|---|
+| 运行形态 | 独立 systemd unit `dsh-wfxm-web.service`，`dsh --profile wfxm-web`，只绑 `127.0.0.1:3080` | 不改 `serve.mjs`、不让主服务监听端口、不做公网入口 |
+| preset | `wfxm-web` = `dsh-base` + `dsh-web-app` + 本仓 `knowledge/mail/calendar/svcops/governance` | 不把 `gateway` / `tasks` 整包挂进 Web：`say` 无渠道、任务工具需要宿主采纳与线程票据 |
+| 提示词 | `deploy/web/chat.patch.yml`：身份、四域、治理硬约束、不可信内容只当数据 | 不复制前台六块提示的全量预算装配（后续再收口） |
+| 管理面 | ③ 的 Grant / 审计路由随 `ctx.inject(['webServer'])` 自动挂上；Bearer `DSH_WFXM_ADMIN_TOKEN` | 不新增管理 UI，不注册任何管理类模型工具（AR26） |
+| 审批 | 复用 dsh Web 自带审批 UI；`mail_*` / `calendar_*` / `svc_*` 仍按工具内 R2/R3 请求审批 | 不把审批塞进前台 JSON 决策，不做第二套审批协议 |
+| 会话 | Web 会话归 dsh session log；`session_routes.chat` 行**不写**（Web 不经 ①，没有可路由的渠道会话） | 不伪造 `orchestrator` 行，不把 Web 会话混进 IM 线程 |
+
+**与飞书前台的隔离**：Web 深度会话只由浏览器显式发起；`serve` 的 ① 不向它投递任何入站事件，
+它也不自动创建任务。两个进程共享 `ops.sqlite`（工具、记忆、审计、授权），但各自只经模块 API 读写。
+
+## 2. 部署资产
+
+| 文件 | 作用 |
+|---|---|
+| `deploy/web/chat.patch.yml` | `--patch` 叠加层：`system-prompt.personaPrefix` 定义 Web 深度会话身份与硬约束；不禁用任何工具 |
+| `deploy/systemd/dsh-wfxm-web.service` | `User=dshwfxm`、`EnvironmentFile=/etc/dsh-wfxm/env`、`--host 127.0.0.1 --port 3080 --no-open`、复用主 unit 的硬化与 `ReadWritePaths` |
+| `deploy/install.sh` | 安装 unit（**不 enable、不 start**）；profile 与插件接线仍走 `scripts/install-profile-bundle.mjs` |
+| `deploy/systemd/dsh-wfxm.env.example` | 补 `DSH_WFXM_ADMIN_TOKEN`（管理面 Bearer；未配即 401）与 Web 端口说明 |
+| `scripts/verify-web.mjs` | 静态门禁：unit 只绑 loopback、patch 不注册禁用项、安装器幂等、`install.sh` 覆盖 unit |
+
+**profile 一次性接线**（生产机，root 执行；幂等）：
+
+```bash
+sudo -u dshwfxm -H env DSH_HOME=/var/lib/dsh-wfxm/home/.dsh \
+  dsh --profile wfxm-web --from-default-profile web --dump-config >/dev/null
+for b in knowledge mail calendar svcops governance; do
+  node scripts/install-profile-bundle.mjs --bundle @dsh-wfxm/$b \
+    --package-dir /opt/dsh-wfxm/current/plugins/$b \
+    --profile-dir /var/lib/dsh-wfxm/home/.dsh/profiles/wfxm-web
+done
+chown -R dshwfxm:dshwfxm /var/lib/dsh-wfxm/home/.dsh/profiles/wfxm-web
+```
+
+## 3. 运行与访问
+
+- `systemctl start dsh-wfxm-web`；日志第一行打印 `dsh web: http://127.0.0.1:3080/?token=…`。
+- 远程访问只经 SSH 隧道：`ssh -L 3080:127.0.0.1:3080 <host>`，然后在浏览器打开日志里的 URL。
+- 管理面：`/admin/grants`、`/admin/audit`；请求带 `Authorization: Bearer $DSH_WFXM_ADMIN_TOKEN`，
+  写操作另带 `x-dsh-wfxm-admin: 1`（沿用 ③ 现有约束）。
+- 模型：使用服务 HOME 的 `.credentials.yaml`；`DSH_PERMISSION_MODE=workspace-write`，
+  工作目录 `/var/lib/dsh-wfxm/workspace`，原生工具由 dsh 沙箱与审批约束。
+
+## 4. 边界与不变量
+
+1. **零入站不变**：主 unit 仍不监听；Web unit 只绑 `127.0.0.1`，`install.sh` 不 enable 它。
+2. **前台唯一不变**：IM 的 `chat|command|event` 仍只进 `orchestrator`；Web 不经 ①，不接收渠道事件。
+3. **审批不绕**：Web 里的 R2/R3 写入仍由工具向 dsh 审批服务请求；无审批即不执行。
+4. **工具面最小**：不挂 `gateway`（无渠道回执）与 `tasks`（`task_submit` 需要宿主采纳/线程票据），
+   避免出现「建了任务没人接」或「say 找不到收件人」。
+5. **回滚无需迁库**：本片不新增迁移；回滚 = `systemctl stop/disable dsh-wfxm-web` + 删除 `wfxm-web` profile。
+
+## 5. 验证
+
+| 套件 | 内容 |
+|---|---|
+| `verify-web` | unit/patch/install.sh 静态断言；安装器三包顺序安装与二次幂等；非法 bundle 拒绝 |
+| `verify-grants-admin` / `verify-audit-admin` | 既有挂载与鉴权回归（不变） |
+| 真机（本机 profile 与生产 profile） | `GET /` 无 token 401、带日志 token 200；`/admin/grants` 无 token 401、带 Bearer 200 |
+| 全局 | build / verify:all / check-style / verify-docs |
+
+## 6. 实施记录（2026-12-01，release `2026.12.01-11`）
+
+| 项 | 结果 |
+|---|---|
+| 资产 | 新增 `deploy/web/chat.patch.yml`、`deploy/systemd/dsh-wfxm-web.service`、`scripts/verify-web.mjs`；`install.sh` 安装但**不 enable**；env 模板只提示 Web unit，不预置令牌 |
+| profile | 生产 `wfxm-web` 由 dsh 自带 `web` 模板创建，挂 `knowledge/mail/calendar/svcops/governance`；链接指向 `/opt/dsh-wfxm/current`，切软链跟随 |
+| 本机 | `verify-web` 6/6；临时 profile 启动后 `/` 无 token 401、日志 token 200（30KB HTML）、`/admin/grants` 401/200、`/admin/audit` 200 |
+| 生产 | unit `active`，仅 `127.0.0.1:3080`；主服务 `dsh-wfxm` 仍 `active` 且不监听；同一组 401/200 通过；浏览器真机发 `READY`，1 秒内回复并自述可用文件/shell/搜索/邮件/日历/服务工具 |
+| 回滚 | `systemctl stop dsh-wfxm-web` → `inactive`、3080 关闭、主服务不受影响；unit 保持 `disabled`；本片无迁移，无需还原库 |
+| 门禁 | build ok（20 包）；check-style ok；verify-docs ok（23 文件）；verify-all **60 套件：58 passed / 0 failed / 1 advisory（live 跳过 + preimages 告警）** |
+| 真机注意 | Web UI 的 workspace 是浏览器状态，首次打开需在左上角选 `/var/lib/dsh-wfxm/workspace`；`/tmp` 在 `PrivateTmp` 内，重启即失，不要用于正式工作 |
+
+**已知差异**：`chat` preset 的工具面没有挂 `gateway` 与 `tasks`——前者需要渠道收件人，后者需要宿主采纳与线程票据。
+因此 Web 会话暂不能新建任务，任务仍由 IM 前台创建；这是有意的风险收敛，待 Web→任务回执通道落地后再开。

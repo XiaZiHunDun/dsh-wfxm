@@ -69,6 +69,11 @@
   前台 `task_submit` 改为**草稿泊车**（`waiting_approval` + `plan.frontDeskDraft`），等宿主 `adoptTask`
   才转 `queued`，消除 worker 抢跑造成的 `task-not-adoptable` 与重复任务。
   开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 不受影响。
+- **切片 BZ（2026-12-01）落地 `chat` 深度会话**：独立 `wfxm-web` profile
+  （`dsh-base` + `dsh-web-app` + 本仓 `knowledge` / `mail` / `calendar` / `svcops` / `governance`），
+  只绑 `127.0.0.1:3080`；`deploy/web/chat.patch.yml` 只装身份与边界（六块中第 1/2 块的压缩版），**不禁用工具**。
+  R2/R3 仍由工具向 dsh 审批服务请求，Web GUI 负责渲染与回填；`gateway` / `tasks` 不挂
+  （前者没有渠道收件人，后者需要宿主采纳与线程票据）。Web 会话不经 ①、不自动触发；IM 仍只进 `orchestrator`。
 - **切片 BY（2026-12-01）补个人待办（J5）**：决策 JSON 增 `todo_add` / `todo_list` / `todo_done`，
   由前台 `TodoPort` 写入 `todos` 表；列表按 `owner_id` 跨线程可见，序号来自本轮快照。
   待办不是任务（不调 `task_submit`、不进 ⑤），也不是提醒（没有时间、不参与 pump）；

@@ -2558,3 +2558,35 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] release prepare/verify/switch（`2026.12.01-10`）→ 重启（`todos:"on"`）
 - [x] 飞书网页版真机：记待办 / 看待办 / 完成第 1 条（`todos.status=done`、`tasks` 无新增）
 - [x] 回滚边界实测（旧 release 对 v2 库 fail-closed，回滚需连库还原）→ 提交推送（不提交 `eval/latest.json`）
+
+## BZ1 设计
+
+- [x] `spec.md` 追加 Slice BZ Spec（范围、部署资产、边界、验证）
+- [x] `tasks.md` 追加 BZ 清单
+
+## BZ2 部署资产
+
+- [x] `deploy/web/chat.patch.yml`：Web 深度会话身份与硬约束，不禁用工具
+- [x] `deploy/systemd/dsh-wfxm-web.service`：loopback + no-open + 同一套硬化
+- [x] `deploy/install.sh`：安装 web unit（不 enable/start）并加入存在性预检
+- [x] `deploy/systemd/dsh-wfxm.env.example`：只提示 Web unit，不预置管理令牌
+
+## BZ3 验证套件
+
+- [x] `scripts/verify-web.mjs`：unit/patch/install.sh 静态断言 + 安装器幂等/拒绝
+- [x] 注册进 `scripts/verify-all.mjs`
+
+## BZ4 文档
+
+- [x] `docs/11 §2.1`、`docs/15`（chat 行说明）、`docs/16 §12.153`、`docs/17 §二`
+- [x] `docs/06 §六`、`AGENTS §4`、`README` 套件数
+
+## BZ5 本机与生产验证
+
+- [x] 临时 profile：挂五个 bundle，启动 web，`/` 401/200、`/admin/grants` 401/200
+- [x] 生产：安装 unit、创建 `wfxm-web` profile、启动、浏览器发消息、回滚（unit 保持 disabled）
+
+## BZ6 门禁与发布
+
+- [x] build / verify:all / check-style / verify-docs
+- [ ] release prepare/verify/switch → 重启 `dsh-wfxm` → 提交推送（不提交 `eval/latest.json`）

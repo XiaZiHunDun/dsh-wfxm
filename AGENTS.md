@@ -52,10 +52,14 @@
   项目注册已自动推导 VCS/`prepareCmd`/`rulesDoc`（Slice BR）；`/use` 项目粘性写 `threads.project_id`
   且锚点只在回复任务消息时继承（Slice BS）；真机 worktree 灰度通过。一期结项口径见 [09 §九](docs/09-能力对照与实现路径.md)。
 - **能力状态真源为 `docs/status.json`** —— 由 `scripts/verify-docs.mjs`（verify-all 第 1 套件）校验；
-  当前 `verify-all` 59 套件（P2-1 新增 `eval-loop`，N8 新增 `migrations`）。
+  当前 `verify-all` 60 套件（P2-1 新增 `eval-loop`，N8 新增 `migrations`，BZ 新增 `web`）。
 - **第二阶段（测评体系）已收口（2026-11-25）** —— P0/P1/P2-1..P2-5 完成：引擎在公共仓 `agent-eval`，
   本仓只加薄驱动与 `/eval` 闭环；发布/nightly 硬门禁按 2026-12-08 观察期自动切换。
   运行口径见 [16 §12.65–12.67](docs/16-部署与运行.md)，状态见 `docs/status.json` 的 `EVAL-DSH`。
+- **Web 深度会话（Slice BZ，2026-12-01）** —— 独立 unit `dsh-wfxm-web`（`dsh --profile wfxm-web`），
+  只绑 `127.0.0.1:3080`，挂 `knowledge` / `mail` / `calendar` / `svcops` / `governance` 与原生工具；
+  ③ 管理面随 webServer 挂载。`install.sh` 只安装不 enable；profile 接线与访问方式见
+  [16 §12.153](docs/16-部署与运行.md)、[17 §二](docs/17-Agent侧设计.md)。
 - **J5 个人待办（Slice BY，2026-12-01）** —— `todos` 表（`@dsh-wfxm/reminder`，module v2）+ 前台
   `todo_add` / `todo_list` / `todo_done`；按 owner 跨线程可见，不建任务、不设时间；日报追加待办段。
   口径见 [16 §12.152](docs/16-部署与运行.md)、[15 §十八](docs/15-数据与契约.md)。

@@ -92,6 +92,7 @@ const SUITES = [
   { name: 'release', file: 'scripts/verify-release.mjs', ci: true },
   { name: 'eval-loop', file: 'scripts/verify-eval-loop.mjs', ci: true },
   { name: 'serve', file: 'scripts/verify-serve.mjs', ci: true },
+  { name: 'web', file: 'scripts/verify-web.mjs', ci: true },
 ]
 
 function discover() {

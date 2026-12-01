@@ -18,6 +18,8 @@ BACKUP_DIR=/var/backups/dsh-wfxm
 CONF_DIR=/etc/dsh-wfxm
 CRED_DIR=$CONF_DIR/credentials
 UNIT_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm.service
+# Web 深度会话：独立 unit，只绑 loopback；安装但**不 enable**（docs/16 §12.153）。
+WEB_UNIT_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm-web.service
 BACKUP_UNIT_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm-backup.service
 BACKUP_TIMER_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm-backup.timer
 HEALTH_UNIT_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm-health.service
@@ -50,7 +52,7 @@ if [ "$(id -u)" -ne 0 ] && [ "${DRY_RUN:-0}" != "1" ]; then
   echo "需要 root：sudo bash $0" >&2
   exit 1
 fi
-for file in "$UNIT_SRC" "$BACKUP_UNIT_SRC" "$BACKUP_TIMER_SRC" "$HEALTH_UNIT_SRC" "$HEALTH_TIMER_SRC" "$EVAL_UNIT_SRC" "$EVAL_TIMER_SRC" "$JOURNALD_SRC" "$ENV_SRC" "$POLKIT_SRC" "$WRAPPER_SRC" "$SUDOERS_SRC"; do
+for file in "$UNIT_SRC" "$WEB_UNIT_SRC" "$BACKUP_UNIT_SRC" "$BACKUP_TIMER_SRC" "$HEALTH_UNIT_SRC" "$HEALTH_TIMER_SRC" "$EVAL_UNIT_SRC" "$EVAL_TIMER_SRC" "$JOURNALD_SRC" "$ENV_SRC" "$POLKIT_SRC" "$WRAPPER_SRC" "$SUDOERS_SRC"; do
   [ -f "$file" ] || { echo "缺少 $file" >&2; exit 1; }
 done
 
@@ -132,6 +134,9 @@ fi
 #    polkit 0.105（本机 Ubuntu 22.04）不读 JS 规则，真正生效的是 wrapper + sudoers。
 run install -d -m 0755 -o root -g root /etc/polkit-1/rules.d
 run install -m 0644 -o root -g root "$UNIT_SRC" /etc/systemd/system/dsh-wfxm.service
+# Web 控制台只安装，不 enable：需要时 `systemctl start dsh-wfxm-web`
+# （profile 接线见 docs/16 §12.153）。
+run install -m 0644 -o root -g root "$WEB_UNIT_SRC" /etc/systemd/system/dsh-wfxm-web.service
 run install -m 0644 -o root -g root "$BACKUP_UNIT_SRC" /etc/systemd/system/dsh-wfxm-backup.service
 run install -m 0644 -o root -g root "$BACKUP_TIMER_SRC" /etc/systemd/system/dsh-wfxm-backup.timer
 run install -m 0644 -o root -g root "$HEALTH_UNIT_SRC" /etc/systemd/system/dsh-wfxm-health.service
