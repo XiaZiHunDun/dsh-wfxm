@@ -4030,3 +4030,93 @@ chown -R dshwfxm:dshwfxm /var/lib/dsh-wfxm/home/.dsh/profiles/wfxm-web
 
 **已知差异**：`chat` preset 的工具面没有挂 `gateway` 与 `tasks`——前者需要渠道收件人，后者需要宿主采纳与线程票据。
 因此 Web 会话暂不能新建任务，任务仍由 IM 前台创建；这是有意的风险收敛，待 Web→任务回执通道落地后再开。
+
+# Slice CA Spec — 管家决策收口（P0-1）
+
+> 日期：2026-12-01。上游：[docs/23 §三](docs/23-分层需求与功能设计.md) 与 §七 P0-1。
+> 目标：把管家层模型决策收口为 **七动作**，把提醒/待办/邮件待办/日历只读降为 **S1 原子动作**；
+> **不改任务层、不改表、不改迁移**。任务创建单入口（P0-2）与发言单路径（P0-3）留到下一片。
+
+## 1. 范围
+
+| 做 | 不做 |
+|---|---|
+| `decision.ts`：七动作联合类型与解析；旧动作拒绝 | 不引入 `TaskPort`/移除 `task_submit`（P0-2） |
+| `foreground.ts`：S1 规则先行；七动作映射到现有 outcome | 不改 `SpeechPort`/`say`（P0-3） |
+| `prompt.ts`：只教七动作，不再教生活域动作 | 不改任务状态机/回执语义（P1-2） |
+| 测试：解析、匹配、前台行为、降级 | 不新增数据库迁移 |
+
+## 2. 七动作契约
+
+| 动作 | 必填 | 约束 | 语义 |
+|---|---|---|---|
+| `answer` | `text` | ≤ 4000 字 | 直接回答问题 |
+| `ack` | `text` | ≤ 4000 字 | 接单确认（说明要做什么/预期结果） |
+| `ask` | `text` | ≤ 4000 字 | 追问一个具体问题 |
+| `accept` | `intent`、`risk` | intent ≤ 500；risk 仅 R0/R1；`taskId` 过渡期可选 | 派单；仍走现有 `task_submit`/adopt 或 `createTask` |
+| `attach` | `text` | ≤ 500；必须存在活任务 | 把消息作为输入投给活任务 |
+| `ignore` | — | `reason` 可选 ≤ 200 | 无动作、无回复；留 `route_decisions` |
+| `stop` | — | 仅当线程恰好一个活任务 | 取消该任务；无活任务则回复说明 |
+
+**旧动作一律拒绝**：`reply` / `task` / `queue` / `remind` / `reminders` / `cancel_remind` /
+`todo_add` / `todo_list` / `todo_done` / `mail_todos` / `calendar_view` 均解析为 `unknown-action`。
+模型提示不再出现这些名字；若模型仍输出，降级到规则前台并留痕。
+
+## 3. S1 原子动作（模型之前）
+
+顺序：`quickAnswer` → 日历只读 → 邮件待办 → 提醒 → 待办 → 模型。
+
+| 规则 | 命中示例 | 行为 |
+|---|---|---|
+| 提醒列表 | “我的提醒”“提醒列表” | `reminder-list` |
+| 取消提醒 | “取消第 2 条提醒”“删除提醒 1” | `reminder-cancelled`；序号越界回说明 |
+| 设提醒 | “明天 9 点提醒我开会”“30 分钟后提醒我喝水”“每天 8 点提醒我吃药”“每周一 9:30 提醒我开会” | `reminder-created`；时间解析失败但含“提醒” → 回“什么时候提醒？” |
+| 待办新增 | “记一下买猫粮”“加个待办：交电费” | `todo-added` |
+| 待办列表 | “我的待办”“待办清单” | `todo-list` |
+| 待办完成 | “完成待办 2”“待办 2 完成” | `todo-done`；序号越界回说明 |
+| 日历只读 | 现有 `matchCalendarViewRequest` | `reply`（沿用） |
+| 邮件待办 | 现有 `matchMailTodoRequest` | `reply`（沿用） |
+
+- 时间解析支持：`今天/明天/后天 HH:MM`、`N 分钟/小时后`、`每天 HH:MM`、`每周X HH:MM`、
+  `YYYY-MM-DD HH:MM`；时区按 `Asia/Shanghai`，存储用 UTC ISO。
+- 规则命中时 **不调用模型**；`route_decisions.reason` 写 `desk:<kind>`。
+- 端口缺失时仍回“暂不可用”，不落库、不建任务。
+- 规则保守：解析失败不猜；含“提醒”但无时间 → 追问；其余落模型（模型只能 `ask/accept/ignore`）。
+
+## 4. 提示词
+
+- 只列七动作及各自字段；删除提醒/待办/邮件/日历动作说明。
+- 不再注入待触发提醒与未完成待办列表（由 S1 直接回答，减少模型“顺手做”的诱因）。
+- 保留：项目名、线程活任务摘要、近期对话、当前时间、工具开关、`turnId`。
+
+## 5. 测试
+
+| 套件 | 新增/修改 |
+|---|---|
+| `verify-orchestrator` | 七动作解析；旧动作全拒绝；S1 匹配（提醒/待办/日历/邮件）；命中时 `decide` 调用次数为 0；attach/ignore/stop 行为；降级 |
+| `verify-semantic` | 提示中不再出现旧动作名；七动作齐全 |
+| 全局 | build / verify:all / check-style / verify-docs |
+
+## 6. 回滚
+
+本片无迁移、无表变更；回滚 = 切回上一 release。若出现行为异常，可先关 `DSH_WFXM_FRONTDESK_TOOLS`
+回到纯 JSON 决策（但七动作契约仍生效）。
+
+## 7. 实施记录
+
+- **代码**：`decision.ts` 仅解析七动作，旧动作（`reply/task/queue/remind/reminders/cancel_remind/todo_*/mail_todos/calendar_view`）返回
+  `unknown-action`；新增 `desk.ts` 纯函数匹配器（提醒列表/取消/创建、待办新增/列表/完成），时间按 `Asia/Shanghai`
+  墙钟解析、存 UTC ISO，一次性提醒的过去时间不命中 → `reminder-need-time`；`foreground.ts` 规则顺序为
+  `quickAnswer → 日历只读 → 邮件待办 → 提醒 → 待办 → 模型`，命中时 `decide` 调用次数为 0，`route_decisions.reason`
+  写 `desk:<kind>`；七动作映射：`answer/ack/ask` → reply + `decision:<action>`，`accept` → 现有建任务路径，
+  `attach` → `queue`，`ignore` → `none` + `decision:ignore`，`stop` → 单活任务 `cancelled`（无活任务回说明）；
+  `prompt.ts` 只教七动作，不再注入提醒/待办列表。旧模型驱动的提醒/待办/邮件/日历分支已删除（底层端口保留）。
+- **测试**：`verify-orchestrator` 107 passed / 0 failed（七动作解析、旧动作拒绝、S1 匹配、命中零模型、
+  attach/ignore/stop、过去时间提醒、降级）；`verify-semantic` 17 passed（只教七动作、旧动作名不出现）。
+- **门禁**：build ok；check-style ok（254 files）；verify-docs ok（24 files / 60 suites）；
+  verify-all **58 passed · 0 failed · 1 advisory（live 跳过 + preimages 告警）**。
+- **发布**：release `2026.12.01-14` prepare/verify 8/8、switch 完成；`systemctl restart dsh-wfxm` 后 `active`，
+  启动 8/8（channel ready）；release 目录内复跑 `verify-orchestrator` 107 passed / 0 failed。
+- **真机抽测**：当前环境访问 `feishu.cn` 超时，无法从飞书网页发消息；待 owner 在私聊发「我的提醒」/「提醒我处理邮件」
+  核对 `route_decisions.reason` 出现 `desk:reminder-list` / `desk:reminder-need-time`。
+- **回滚**：切回 `2026.12.01-13`；本片无迁移、无表变更。

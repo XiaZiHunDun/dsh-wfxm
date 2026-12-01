@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 
 const {
+  buildDecisionPrompt,
   buildSemanticDigestPrompt,
   parseSemanticDigest,
   summarizeConversationSemantics,
@@ -175,6 +176,23 @@ check('an invalid model answer degrades to null with a warning', async () => {
   )
   assert.equal(text, null)
   assert.match(warnings.join('\n'), /rejected the model output/)
+})
+
+check('decision prompt teaches only the seven route actions', () => {
+  const prompt = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_1' })
+  const taught = ['answer', 'ack', 'ask', 'accept', 'attach', 'ignore', 'stop']
+  assert.ok(taught.every((name) => prompt.includes(`{"action":"${name}"`)))
+})
+
+check('decision prompt no longer names retired life-domain actions', () => {
+  const prompt = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_1' })
+  const retired = ['reply', 'task', 'queue', 'remind', 'reminders', 'cancel_remind', 'todo_add', 'todo_list', 'todo_done', 'mail_todos', 'calendar_view']
+  for (const name of retired) {
+    assert.ok(!prompt.includes(`{"action":"${name}"`), `prompt still teaches ${name}`)
+  }
+  assert.ok(!prompt.includes('todo_add'))
+  assert.ok(!prompt.includes('mail_todos'))
+  assert.ok(!prompt.includes('calendar_view'))
 })
 
 console.log(`\nsemantic-digest: ${pass} passed, ${fail} failed`)

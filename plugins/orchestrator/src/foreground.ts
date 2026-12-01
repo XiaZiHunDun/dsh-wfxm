@@ -4,8 +4,9 @@
  * The handler is still a `ForegroundHandler`: the host injects it exactly where
  * the rule foreground used to go, so nothing else in the composition changes.
  * What is new is *who decides* — one model turn turns the message into one of
- * three validated decisions (`reply` / `task` / `queue`) instead of every
- * message becoming a task.
+ * seven validated decisions (`answer` / `ack` / `ask` / `accept` / `attach` /
+ * `ignore` / `stop`) instead of every message becoming a task. Reminders and
+ * todos never reach the model: S1 rules (`desk.ts`) answer them first.
  *
  * Guarantees kept by construction:
  *
@@ -23,6 +24,7 @@ import type { IngestResult } from '@dsh-wfxm/gateway'
 import { EXPERT_USAGE, parseExpertDirective, planTaskRisk } from '@dsh-wfxm/tasks'
 import type { RiskLevel, TaskStore } from '@dsh-wfxm/tasks'
 import { DEFAULT_MAX_INTENT_CHARS, parseDecision, type Decision, type DecisionRepeat } from './decision.js'
+import { matchDeskAction, type DeskMatch } from './desk.js'
 import { buildDecisionPrompt, type ConversationTurn } from './prompt.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
 
@@ -451,6 +453,128 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     }
   }
 
+  /**
+   * Slice CA (FR-B13): S1 原子动作。规则命中时不跑模型，只用端口登记/读取；
+   * `note` 统一写 `desk:<kind>`，审计能看出这是规则而不是模型决策。
+   */
+  function runDesk(
+    match: DeskMatch,
+    result: IngestResult,
+    threadId: string,
+    todoOwner: string | null,
+  ): ForegroundOutcome {
+    const note = `desk:${match.kind}`
+
+    if (match.kind === 'reminder-list') {
+      if (reminders === null) return { action: 'reply', text: '提醒功能暂不可用。', threadId, note }
+      return { action: 'reminder-list', items: reminders.listPending(threadId, 20), threadId, note }
+    }
+
+    if (match.kind === 'reminder-cancel') {
+      if (reminders === null) return { action: 'reply', text: '提醒功能暂不可用。', threadId, note }
+      const pending = reminders.listPending(threadId, 20)
+      const target = pending[match.index - 1]
+      if (target === undefined) {
+        return { action: 'reply', text: `没有第 ${match.index} 条待触发的提醒。`, threadId, note }
+      }
+      const cancelled = reminders.cancel(target.id)
+      if (cancelled === null) {
+        return { action: 'reply', text: '这条提醒已不存在或已被取消。', threadId, note }
+      }
+      return {
+        action: 'reminder-cancelled',
+        reminderId: cancelled.id,
+        text: cancelled.text,
+        when: cancelled.when,
+        threadId,
+        note,
+      }
+    }
+
+    if (match.kind === 'reminder-create') {
+      if (reminders === null) return { action: 'reply', text: '提醒功能暂不可用。', threadId, note }
+      try {
+        const created = reminders.create({
+          threadId,
+          text: match.text,
+          dueAt: match.at,
+          repeat: match.repeat,
+          sourceMsgId: result.inbox.msgId,
+        })
+        return {
+          action: 'reminder-created',
+          reminderId: created.id,
+          text: created.text,
+          dueAt: created.dueAt,
+          repeat: created.repeat,
+          when: created.when,
+          repeatLabel: created.repeatLabel,
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`reminder create failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '设提醒失败，请稍后再试。', threadId, note }
+      }
+    }
+
+    if (match.kind === 'reminder-need-time') {
+      return {
+        action: 'reply',
+        text: '什么时候提醒？请补充具体时间，例如「明天 9 点」。',
+        threadId,
+        note,
+      }
+    }
+
+    if (match.kind === 'todo-add') {
+      if (todos === null) return { action: 'reply', text: '待办功能暂不可用。', threadId, note }
+      try {
+        const created = todos.create({
+          ownerId: todoOwner,
+          threadId,
+          text: match.text,
+          sourceMsgId: result.inbox.msgId,
+        })
+        return {
+          action: 'todo-added',
+          todoId: created.id,
+          text: created.text,
+          openCount: todos.countOpen(todoOwner),
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`todo add failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '记待办失败，请稍后再试。', threadId, note }
+      }
+    }
+
+    if (match.kind === 'todo-list') {
+      if (todos === null) return { action: 'reply', text: '待办功能暂不可用。', threadId, note }
+      return { action: 'todo-list', items: todos.listOpen(todoOwner, 20), threadId, note }
+    }
+
+    if (todos === null) return { action: 'reply', text: '待办功能暂不可用。', threadId, note }
+    const openTodos = todos.listOpen(todoOwner, 20)
+    const target = openTodos[match.index - 1]
+    if (target === undefined) {
+      return { action: 'reply', text: `没有第 ${match.index} 条未完成的待办。`, threadId, note }
+    }
+    const done = todos.done(target.id)
+    if (done === null) {
+      return { action: 'reply', text: '这条待办已完成或不存在。', threadId, note }
+    }
+    return {
+      action: 'todo-done',
+      todoId: done.id,
+      text: done.text,
+      openCount: todos.countOpen(todoOwner),
+      threadId,
+      note,
+    }
+  }
+
   return async ({ result, text, history }) => {
     if (result.target.kind !== 'orchestrator') {
       return { action: 'none', reason: `target:${result.target.kind}` }
@@ -476,15 +600,21 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       }
     }
 
-    // Slice BP (J4): 「看看日程」是只读视图，交给端口直答，不跑模型。
-    const calendarRequest = calendarView === null ? null : matchCalendarViewRequest(trimmed)
+    // Slice BP (J4): 「看看日程」是只读视图。规则命中就走端口（缺失时回"暂不可用"），不跑模型。
+    const calendarRequest = matchCalendarViewRequest(trimmed)
     if (calendarRequest !== null) return runCalendarView(thread.id, calendarRequest.days)
 
     // Slice BN: a repeated "提取邮件待办" must hit the port again. Letting the
     // decision model see the previous answer made it reply "刚查过…" instead of
     // re-reading the mailbox (真机复现), so this narrow shape bypasses the model.
-    const mailRequest: MailTodoRequest | null = mailTodos === null ? null : matchMailTodoRequest(trimmed)
+    const mailRequest: MailTodoRequest | null = matchMailTodoRequest(trimmed)
     if (mailRequest !== null) return runMailTodos(thread.id, mailRequest.hours)
+
+    // Slice CA (FR-B13): 提醒/待办是 S1 原子动作 —— 规则命中就不跑模型，
+    // 端口缺失也到此为止（回"暂不可用"），不落库、不建任务。
+    const todoOwner = result.actor?.id ?? null
+    const desk = matchDeskAction(trimmed, clock())
+    if (desk !== null) return runDesk(desk, result, thread.id, todoOwner)
 
     const live = liveTaskOn(tasks, thread.id, liveStatuses)
     // Slice CH (O1): `/expert` is a deterministic command for the new-task
@@ -507,31 +637,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       }
     }
     const nowAt = clock()
-    // 本轮只读一次：prompt 里的序号与取消时用的是同一份列表。
-    const pendingReminders = reminders === null ? [] : reminders.listPending(thread.id, 8)
-    // 待办按 owner 全局可见；同样本轮只读一次，列表/完成共用序号。
-    const todoOwner = result.actor?.id ?? null
-    const openTodos = todos === null ? [] : todos.listOpen(todoOwner, 20)
+    // Slice CA: 不再注入提醒/待办列表；这两类请求在 S1 已经答完。
     const prompt = buildDecisionPrompt({
       text: promptText,
       projectName: result.project?.name ?? null,
       liveTask: live,
       ...history === undefined ? {} : { history },
       now: nowAt,
-      remindersEnabled: reminders !== null,
-      todosEnabled: mailTodos !== null,
-      todoListEnabled: todos !== null,
-      calendarEnabled: calendarView !== null,
       toolsEnabled,
       sayEnabled,
       turnId: result.inbox.id,
-      reminders: pendingReminders.map((item, index) => ({
-        index: index + 1,
-        when: item.when,
-        text: item.text,
-        repeatLabel: item.repeatLabel,
-      })),
-      todoItems: openTodos.map((item, index) => ({ index: index + 1, text: item.text })),
     })
 
     let decision: Decision
@@ -539,11 +654,6 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       const raw = await decide(prompt, thread.id)
       const parsed = parseDecision(raw, {
         liveTask: live !== null,
-        now: nowAt,
-        remindersEnabled: reminders !== null,
-        todosEnabled: mailTodos !== null,
-        todoListEnabled: todos !== null,
-        calendarEnabled: calendarView !== null,
         ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
         ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
       })
@@ -554,131 +664,42 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, `decision-failed: ${message}`)
     }
 
-    if (decision.action === 'reply') {
-      return { action: 'reply', text: decision.text, threadId: thread.id }
+    if (decision.action === 'answer' || decision.action === 'ack' || decision.action === 'ask') {
+      return { action: 'reply', text: decision.text, threadId: thread.id, note: `decision:${decision.action}` }
     }
 
-    if (decision.action === 'queue') {
+    if (decision.action === 'attach') {
       // Validation already required a live task; re-check because the caller
       // may have closed it between the decision and now.
-      if (live === null) return await degrade({ result, text }, thread.id, 'queue-without-task')
+      if (live === null) {
+        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'attach-without-task')
+      }
       return queue(result, live.id)
     }
 
-    // Slice AT (J5): 提醒只是"登记一个未来的通知"，不建任务、不执行外部动作。
-    if (decision.action === 'remind') {
-      if (reminders === null) {
-        return { action: 'reply', text: '提醒功能暂不可用。', threadId: thread.id, note: 'reminder-unavailable' }
+    if (decision.action === 'ignore') {
+      return {
+        action: 'none',
+        reason: decision.reason === undefined ? 'ignored' : `ignored:${decision.reason}`,
+        note: 'decision:ignore',
+      }
+    }
+
+    if (decision.action === 'stop') {
+      if (live === null) {
+        return { action: 'reply', text: '当前没有进行中的任务，无需停止。', threadId: thread.id, note: 'decision:stop' }
       }
       try {
-        const created = reminders.create({
-          threadId: thread.id,
-          text: decision.text,
-          dueAt: decision.at,
-          repeat: decision.repeat,
-          sourceMsgId: result.inbox.msgId,
-        })
-        return {
-          action: 'reminder-created',
-          reminderId: created.id,
-          text: created.text,
-          dueAt: created.dueAt,
-          repeat: created.repeat,
-          when: created.when,
-          repeatLabel: created.repeatLabel,
-          threadId: thread.id,
-        }
+        tasks.transition(live.id, { to: 'cancelled', summary: 'cancelled by owner' })
       } catch (error) {
-        logger?.warn?.(`reminder create failed: ${error instanceof Error ? error.message : String(error)}`)
-        return { action: 'reply', text: '设提醒失败，请稍后再试。', threadId: thread.id, note: 'reminder-failed' }
+        logger?.warn?.(`stop failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '停止任务失败，请稍后再试。', threadId: thread.id, note: 'decision:stop' }
       }
+      const intent = live.intent.length > 60 ? `${live.intent.slice(0, 60)}…` : live.intent
+      return { action: 'reply', text: `已停止任务：「${intent}」。`, threadId: thread.id, note: 'decision:stop' }
     }
 
-    if (decision.action === 'reminders') {
-      return { action: 'reminder-list', items: [...pendingReminders], threadId: thread.id }
-    }
-
-    if (decision.action === 'cancel_remind') {
-      const target = pendingReminders[decision.index - 1]
-      if (reminders === null || target === undefined) {
-        return {
-          action: 'reply',
-          text: `没有第 ${decision.index} 条待触发的提醒。`,
-          threadId: thread.id,
-          note: 'reminder-missing',
-        }
-      }
-      const cancelled = reminders.cancel(target.id)
-      if (cancelled === null) {
-        return { action: 'reply', text: '这条提醒已不存在或已被取消。', threadId: thread.id, note: 'reminder-gone' }
-      }
-      return {
-        action: 'reminder-cancelled',
-        reminderId: cancelled.id,
-        text: cancelled.text,
-        when: cancelled.when,
-        threadId: thread.id,
-      }
-    }
-
-    // Slice BY (J5): 待办只是个人清单，不建任务、不设提醒。
-    if (decision.action === 'todo_add') {
-      if (todos === null) {
-        return { action: 'reply', text: '待办功能暂不可用。', threadId: thread.id, note: 'todo-unavailable' }
-      }
-      try {
-        const created = todos.create({
-          ownerId: todoOwner,
-          threadId: thread.id,
-          text: decision.text,
-          sourceMsgId: result.inbox.msgId,
-        })
-        return {
-          action: 'todo-added',
-          todoId: created.id,
-          text: created.text,
-          openCount: todos.countOpen(todoOwner),
-          threadId: thread.id,
-        }
-      } catch (error) {
-        logger?.warn?.(`todo add failed: ${error instanceof Error ? error.message : String(error)}`)
-        return { action: 'reply', text: '记待办失败，请稍后再试。', threadId: thread.id, note: 'todo-failed' }
-      }
-    }
-
-    if (decision.action === 'todo_list') {
-      return { action: 'todo-list', items: [...openTodos], threadId: thread.id }
-    }
-
-    if (decision.action === 'todo_done') {
-      const target = openTodos[decision.index - 1]
-      if (todos === null || target === undefined) {
-        return {
-          action: 'reply',
-          text: `没有第 ${decision.index} 条未完成的待办。`,
-          threadId: thread.id,
-          note: 'todo-missing',
-        }
-      }
-      const done = todos.done(target.id)
-      if (done === null) {
-        return { action: 'reply', text: '这条待办已完成或不存在。', threadId: thread.id, note: 'todo-gone' }
-      }
-      return {
-        action: 'todo-done',
-        todoId: done.id,
-        text: done.text,
-        openCount: todos.countOpen(todoOwner),
-        threadId: thread.id,
-      }
-    }
-
-    // Slice BN (J2): 只读提取，直接回话，不建任务、不写邮箱。
-    if (decision.action === 'mail_todos') return runMailTodos(thread.id, decision.hours)
-
-    // Slice BP (J4): 只读日程，直接回话，不建任务、不写日历。
-    if (decision.action === 'calendar_view') return runCalendarView(thread.id, decision.days)
-
+    // accept 是唯一的派单动作：行为与旧的 task 一致。
     // A second task on the same thread would fight the live owner slot (#9), so
     // a work request while something is live is delivered as an input instead.
     if (live !== null) return queue(result, live.id)

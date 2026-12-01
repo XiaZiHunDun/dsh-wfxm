@@ -1,6 +1,7 @@
 export type { Decision, DecisionParse, DecisionRepeat, DecisionRisk, ParseDecisionOptions } from './decision.js'
 export {
   DEFAULT_MAX_INTENT_CHARS,
+  DEFAULT_MAX_REASON_CHARS,
   DEFAULT_MAX_REMINDER_CHARS,
   DEFAULT_MAX_REPLY_CHARS,
   DEFAULT_CALENDAR_DAYS,
@@ -10,6 +11,8 @@ export {
   extractJsonObject,
   parseDecision,
 } from './decision.js'
+export type { DeskMatch, DeskRepeat } from './desk.js'
+export { MAX_DESK_INDEX, MAX_DESK_TEXT, matchDeskAction } from './desk.js'
 export type {
   CalendarViewRequest,
   ForegroundHandler,

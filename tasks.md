@@ -2590,3 +2590,37 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 
 - [x] build / verify:all / check-style / verify-docs
 - [x] release prepare/verify/switch（`-11` 功能、`-12` 文档刷新）→ 重启 `dsh-wfxm` → 提交推送（不提交 `eval/latest.json`）
+
+## CA1 设计
+
+- [x] `spec.md` 追加 Slice CA Spec（P0-1 管家决策收口）
+- [x] `tasks.md` 追加 CA 清单
+
+## CA2 决策契约
+
+- [x] `decision.ts`：七动作联合类型与解析；旧动作拒绝
+- [x] `prompt.ts`：只教七动作，移除生活域动作与列表注入
+
+## CA3 S1 原子动作
+
+- [x] 提醒：列表/取消/创建（含时间解析与失败追问）
+- [x] 待办：新增/列表/完成（含序号越界）
+- [x] 规则命中不调模型；`route_decisions.reason=desk:<kind>`
+
+## CA4 前台接线
+
+- [x] `foreground.ts`：answer/ack/ask/accept/attach/ignore/stop 映射
+- [x] 移除模型驱动的提醒/待办/邮件/日历分支（保留底层端口）
+
+## CA5 测试
+
+- [x] `verify-orchestrator`：解析、匹配、命中零模型、行为、降级（107 passed）
+- [x] `verify-semantic`：提示只含七动作（17 passed）
+- [x] 全量回归（58 passed · 0 failed · 1 advisory）
+
+## CA6 文档与发布
+
+- [x] 更新 17/23、spec、tasks（06/AGENTS/README 无需改）
+- [x] build / verify:all / check-style / verify-docs
+- [x] release prepare/verify/switch `2026.12.01-14` → 重启 → 回滚边界确认 → 提交（不提交 `eval/latest.json`）
+- [ ] 真机抽测：待网络可达时在飞书私聊发「我的提醒」/「提醒我处理邮件」，核对 `desk:*` 留痕
