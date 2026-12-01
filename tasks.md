@@ -2517,3 +2517,44 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
   说明 `task_control(verify)` 被 guard 接受（任务归属本线程、票据为最新 inbound）。
 - 修复前同场景：`orchestrator-fallback: task-not-adoptable`，且多建一条无线程绑定的任务（已由草稿泊车消除）。
 - 开关 `DSH_WFXM_FRONTDESK_WRITE_TOOLS=0` 重启 → 只剩两工具、无 `front:write-tools`；恢复 `=1` → 四工具日志重现。
+
+## BY1 状态对账
+
+- [x] `docs/09` C6：补 Docker 适配已落地（k8s 未做）
+- [x] `docs/09` G3：补任务日报 / 会话日报 / 每日每周投递
+- [x] `docs/09` L10 与 §9.1 的 C6/G3 行同步
+
+## BY2 设计
+
+- [x] `spec.md` 追加 Slice BY Spec（表、端口、动作、边界、验证）
+- [x] `tasks.md` 追加 BY 清单
+
+## BY3 reminder 模块
+
+- [x] `migrations/002_todos.sql`：`todos` 表 + 两个索引
+- [x] `src/todos.ts`：`createTodoStore`（owner 作用域、状态机、参数校验）
+- [x] `view.ts`：`createTodoPort` / `TodoView`
+- [x] `src/index.ts` 导出；`verify-reminder` 增用例（19）
+
+## BY4 前台与宿主
+
+- [x] `decision.ts`：`todo_add` / `todo_list` / `todo_done` + `todoListEnabled`
+- [x] `prompt.ts`：待办列表、三种动作、规则与语义区分
+- [x] `foreground.ts`：读一次列表、三种动作执行、三种 outcome
+- [x] `plugins/host/src/foreground.ts`：outcome 类型
+- [x] `plugins/host/src/host.ts`：路线归类 + 回执渲染
+- [x] `scripts/serve.mjs`：建 store、注入端口、日志、日报待办段
+- [x] `verify-orchestrator`（95）/ `verify-host`（78）/ `verify-serve`（14）用例
+
+## BY5 文档
+
+- [x] `docs/08` J5、`docs/09` J5 + §9.1
+- [x] `docs/15`（`todos` 表）、`docs/16 §12.152`、`docs/17 §二`
+- [x] `docs/06 §六`、`AGENTS §4`、`spec.md/tasks.md` 实施记录
+
+## BY6 发布与实测
+
+- [x] build / verify:all（57 passed）/ check-style（252）/ verify-docs（23 files, 668 links）
+- [x] release prepare/verify/switch（`2026.12.01-10`）→ 重启（`todos:"on"`）
+- [x] 飞书网页版真机：记待办 / 看待办 / 完成第 1 条（`todos.status=done`、`tasks` 无新增）
+- [x] 回滚边界实测（旧 release 对 v2 库 fail-closed，回滚需连库还原）→ 提交推送（不提交 `eval/latest.json`）

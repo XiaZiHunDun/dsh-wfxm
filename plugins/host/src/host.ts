@@ -150,6 +150,10 @@ const TURN_ROUTE_ACTION: Record<ForegroundOutcome['action'], RouteAction> = {
   'reminder-created': 'accept',
   'reminder-list': 'answer',
   'reminder-cancelled': 'accept',
+  // Slice BY (J5): 记/完成待办算接受了请求，列出待办是回答。
+  'todo-added': 'accept',
+  'todo-list': 'answer',
+  'todo-done': 'accept',
   none: 'ignore',
 }
 
@@ -2325,6 +2329,39 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `reminder-cancel:${turn.reminderId}`,
+      })
+    }
+
+    // Slice BY (J5): 待办回执同样由宿主生成，前台只登记、不执行。
+    if (turn.action === 'todo-added') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `已记下待办：「${turn.text}」（当前 ${turn.openCount} 条未完成）。` },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `todo-ack:${turn.todoId}`,
+      })
+    }
+
+    if (turn.action === 'todo-list') {
+      const lines = turn.items.map((item, index) => `${index + 1}. ${item.text}`)
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: lines.length === 0 ? '当前没有未完成的待办。' : `当前待办：\n${lines.join('\n')}`,
+        },
+        threadId: turn.threadId,
+        replyToMsgId,
+      })
+    }
+
+    if (turn.action === 'todo-done') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `已完成待办：「${turn.text}」（还剩 ${turn.openCount} 条）。` },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `todo-done-ack:${turn.todoId}`,
       })
     }
 

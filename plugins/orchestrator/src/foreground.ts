@@ -52,6 +52,26 @@ export interface ReminderPort {
   cancel(id: string): ReminderView | null
 }
 
+/** 前台用的待办视图（J5 个人待办清单）；不依赖 reminder 包。 */
+export interface TodoView {
+  id: string
+  text: string
+  createdAt: string
+}
+
+/** 前台能做的待办写入，仅此三项；端口缺失即能力不存在。 */
+export interface TodoPort {
+  create(input: {
+    ownerId: string | null
+    threadId: string
+    text: string
+    sourceMsgId: string | null
+  }): TodoView
+  listOpen(ownerId: string | null, limit?: number): TodoView[]
+  countOpen(ownerId: string | null): number
+  done(id: string): TodoView | null
+}
+
 export type ForegroundOutcome =
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
@@ -76,6 +96,10 @@ export type ForegroundOutcome =
       threadId: string
       note?: string
     }
+  // Slice BY (J5): 个人待办；宿主据此生成回执，前台不执行任何外部动作。
+  | { action: 'todo-added'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
+  | { action: 'todo-list'; items: TodoView[]; threadId: string; note?: string }
+  | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
   | { action: 'none'; reason: string; note?: string }
 
 export interface ForegroundInput {
@@ -130,6 +154,8 @@ export interface OrchestratorForegroundOptions {
   checks?: QuickChecks | null
   /** Slice AT (J5): 提醒端口；缺失时前台不提供提醒动作。 */
   reminders?: ReminderPort | null
+  /** Slice BY (J5): 个人待办端口；缺失时前台不提供待办动作。 */
+  todos?: TodoPort | null
   /**
    * Slice BN (J2): 邮件待办提取端口（只读取数 + 一次模型提取）。
    * 返回已渲染的回复文本；null 表示没有可读取的邮件。
@@ -284,6 +310,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const logger = options.logger ?? null
   const quickAnswer = createQuickAnswer({ tasks, probe: options.probe ?? null, checks: options.checks ?? null })
   const reminders = options.reminders ?? null
+  const todos = options.todos ?? null
   const mailTodos = options.mailTodos ?? null
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
@@ -482,6 +509,9 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const nowAt = clock()
     // 本轮只读一次：prompt 里的序号与取消时用的是同一份列表。
     const pendingReminders = reminders === null ? [] : reminders.listPending(thread.id, 8)
+    // 待办按 owner 全局可见；同样本轮只读一次，列表/完成共用序号。
+    const todoOwner = result.actor?.id ?? null
+    const openTodos = todos === null ? [] : todos.listOpen(todoOwner, 20)
     const prompt = buildDecisionPrompt({
       text: promptText,
       projectName: result.project?.name ?? null,
@@ -490,6 +520,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       now: nowAt,
       remindersEnabled: reminders !== null,
       todosEnabled: mailTodos !== null,
+      todoListEnabled: todos !== null,
       calendarEnabled: calendarView !== null,
       toolsEnabled,
       sayEnabled,
@@ -500,6 +531,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         text: item.text,
         repeatLabel: item.repeatLabel,
       })),
+      todoItems: openTodos.map((item, index) => ({ index: index + 1, text: item.text })),
     })
 
     let decision: Decision
@@ -510,6 +542,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         now: nowAt,
         remindersEnabled: reminders !== null,
         todosEnabled: mailTodos !== null,
+        todoListEnabled: todos !== null,
         calendarEnabled: calendarView !== null,
         ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
         ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
@@ -584,6 +617,58 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         reminderId: cancelled.id,
         text: cancelled.text,
         when: cancelled.when,
+        threadId: thread.id,
+      }
+    }
+
+    // Slice BY (J5): 待办只是个人清单，不建任务、不设提醒。
+    if (decision.action === 'todo_add') {
+      if (todos === null) {
+        return { action: 'reply', text: '待办功能暂不可用。', threadId: thread.id, note: 'todo-unavailable' }
+      }
+      try {
+        const created = todos.create({
+          ownerId: todoOwner,
+          threadId: thread.id,
+          text: decision.text,
+          sourceMsgId: result.inbox.msgId,
+        })
+        return {
+          action: 'todo-added',
+          todoId: created.id,
+          text: created.text,
+          openCount: todos.countOpen(todoOwner),
+          threadId: thread.id,
+        }
+      } catch (error) {
+        logger?.warn?.(`todo add failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '记待办失败，请稍后再试。', threadId: thread.id, note: 'todo-failed' }
+      }
+    }
+
+    if (decision.action === 'todo_list') {
+      return { action: 'todo-list', items: [...openTodos], threadId: thread.id }
+    }
+
+    if (decision.action === 'todo_done') {
+      const target = openTodos[decision.index - 1]
+      if (todos === null || target === undefined) {
+        return {
+          action: 'reply',
+          text: `没有第 ${decision.index} 条未完成的待办。`,
+          threadId: thread.id,
+          note: 'todo-missing',
+        }
+      }
+      const done = todos.done(target.id)
+      if (done === null) {
+        return { action: 'reply', text: '这条待办已完成或不存在。', threadId: thread.id, note: 'todo-gone' }
+      }
+      return {
+        action: 'todo-done',
+        todoId: done.id,
+        text: done.text,
+        openCount: todos.countOpen(todoOwner),
         threadId: thread.id,
       }
     }

@@ -72,7 +72,7 @@ import {
   searchMail,
 } from '@dsh-wfxm/mail'
 import { checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals } from '@dsh-wfxm/knowledge'
-import { createReminderPort, createReminderStore } from '@dsh-wfxm/reminder'
+import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 import {
   createDecisionRunner,
   createOrchestratorForeground,
@@ -222,6 +222,8 @@ async function main() {
             snapshot: createSnapshotStore(config.dbPath),
             // Slice AT (J5): 提醒与任务同库不同表；本模块是 reminders 的唯一写者。
             reminders: createReminderStore(config.dbPath),
+            // Slice BY (J5): 个人待办清单；与提醒同模块、同库、不同表。
+            todos: createTodoStore(config.dbPath),
             // Slice AV: 变更台账；⑦ 是 changes 的唯一写者。
             changes: createChangeStore(config.dbPath),
             // P2-2: 测评台账；eval 模块是 eval_* 三表的唯一写者。
@@ -247,6 +249,7 @@ async function main() {
           createMemoryStore,
           createEvalStore,
           createReminderStore,
+          createTodoStore,
           createChangeStore,
           createSnapshotStore,
           createApprovalStore,
@@ -589,6 +592,8 @@ async function main() {
               fallback: createRuleForeground({ tasks }),
               // Slice AT (J5): 前台只能写提醒表，不执行任何外部动作。
               reminders: createReminderPort(stores.reminders),
+              // Slice BY (J5): 待办同样只写本模块的表，不建任务。
+              todos: createTodoPort(stores.todos),
               logger: { warn: (message) => log('front:warn', message) },
             })
           },
@@ -617,6 +622,7 @@ async function main() {
           foreground: config.foreground,
           runner: config.foreground === 'rule' ? null : config.decideRunner,
           reminders: 'on',
+          todos: 'on',
           changes: 'on',
           eval: process.env.AGENT_EVAL_ROOT === undefined ? 'read-only' : 'l2-enabled',
           spill: config.spillChars === 0 ? 'off' : config.spillChars,
@@ -988,6 +994,24 @@ async function main() {
       return `预算：今日 tokens ${tokens}${cap}${cost}`
     }
 
+    // Slice BY (J5): 未完成待办并入任务日报（同一个每日闸），空清单不加段。
+    // 待办按 owner 全局可见：取所有已配对 actor，没绑定时退回未配对作用域。
+    const todoDigestLine = () => {
+      try {
+        const owners = new Set(gatewayStore.listBindings().map((binding) => binding.actorId))
+        if (owners.size === 0) owners.add(null)
+        const rows = []
+        for (const ownerId of owners) rows.push(...stores.todos.listOpen(ownerId, 20))
+        if (rows.length === 0) return null
+        const lines = rows.slice(0, 3).map((item, index) => `${index + 1}. ${item.text}`)
+        const more = rows.length > 3 ? `（共 ${rows.length} 条）` : ''
+        return `待办：${rows.length} 条未完成${more}\n${lines.join('\n')}`
+      } catch (error) {
+        log('patrol:warn', `todo digest failed: ${error instanceof Error ? error.message : String(error)}`)
+        return null
+      }
+    }
+
     try {
       patrol = createInspectionPatrol({
         dbPath: config.dbPath,
@@ -998,9 +1022,9 @@ async function main() {
         // but goes out as its own message; ⑤ owns the data, this root only reads.
         taskDigest: ({ from, to }) => {
           const digest = summarizeTaskDigest(taskStore.listTasks(), { from, to })
-          const budget = budgetLine(to)
-          if (digest === null) return budget
-          return budget === null ? digest.text : `${digest.text}\n${budget}`
+          const parts = [digest?.text ?? null, todoDigestLine(), budgetLine(to)]
+            .filter((part) => part !== null && part !== '')
+          return parts.length === 0 ? null : parts.join('\n')
         },
         // Slice N/O: conversation digest reads ① threads/inbox and ⑤ task links.
         // The structured body never carries message text; Slice O adds one

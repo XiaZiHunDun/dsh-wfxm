@@ -8,8 +8,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  MAX_TODO_TEXT,
   ReminderError,
   createReminderStore,
+  createTodoStore,
   formatReminderDue,
   nextDueAt,
   repeatSuffix,
@@ -152,6 +154,75 @@ await check('repeat suffix is explicit', () => {
   return repeatSuffix('none') === '' && repeatSuffix('daily') === '（每天）' && repeatSuffix('weekly') === '（每周）'
 })
 
+// ---- J5 个人待办清单（Slice BY） ---------------------------------------------------
+
+const todoPath = join(dir, 'todos.sqlite')
+const todos = createTodoStore(todoPath)
+
+await check('todo create returns an open item with its owner', () => {
+  const item = todos.create({
+    ownerId: 'actor-1',
+    threadId: 'thread-1',
+    text: '  买猫粮  ',
+    sourceMsgId: 'om_t1',
+    now: base,
+  })
+  return item.status === 'open'
+    && item.ownerId === 'actor-1'
+    && item.text === '买猫粮'
+    && item.createdAt === base.toISOString()
+    && item.doneAt === null
+    && todos.get(item.id)?.text === '买猫粮'
+})
+
+await check('todo list is owner-scoped, oldest first, and keeps NULL separate', () => {
+  todos.create({ ownerId: 'actor-1', threadId: 'thread-2', text: '交物业费', now: at('2026-11-18T04:00:00.000Z') })
+  todos.create({ ownerId: 'actor-2', threadId: 'thread-1', text: '别人的', now: base })
+  todos.create({ ownerId: null, threadId: 'thread-1', text: '未配对', now: base })
+  const mine = todos.listOpen('actor-1').map((item) => item.text)
+  const other = todos.listOpen('actor-2').map((item) => item.text)
+  const unpaired = todos.listOpen(null).map((item) => item.text)
+  return mine.length === 2
+    && mine[0] === '买猫粮'
+    && mine[1] === '交物业费'
+    && other.length === 1
+    && other[0] === '别人的'
+    && unpaired.length === 1
+    && unpaired[0] === '未配对'
+    && todos.countOpen('actor-1') === 2
+    && todos.countOpen('actor-2') === 1
+    && todos.countOpen(null) === 1
+})
+
+await check('todo markDone only affects open rows and leaves the list', () => {
+  const first = todos.listOpen('actor-1')[0]
+  const done = todos.markDone(first.id, at('2026-11-18T05:00:00.000Z'))
+  return done?.status === 'done'
+    && done.doneAt === '2026-11-18T05:00:00.000Z'
+    && todos.markDone(first.id, base) === null
+    && todos.listOpen('actor-1').every((item) => item.id !== first.id)
+    && todos.countOpen('actor-1') === 1
+})
+
+await check('todo invalid inputs are rejected', () => {
+  return throwsReminder(() => todos.create({ ownerId: 'a', threadId: 't', text: '  ' }))
+    && throwsReminder(() => todos.create({ ownerId: 'a', threadId: '', text: 'x' }))
+    && throwsReminder(() => todos.create({ ownerId: 'a', threadId: 't', text: 'x'.repeat(MAX_TODO_TEXT + 1) }))
+    && throwsReminder(() => todos.create({ ownerId: 42, threadId: 't', text: 'x' }))
+})
+
+await check('todo database reopens without losing state', () => {
+  const again = createTodoStore(todoPath)
+  try {
+    return again.listOpen('actor-1').length === 1
+      && again.listOpen('actor-2').length === 1
+      && again.countOpen('actor-1') === 1
+  } finally {
+    again.close()
+  }
+})
+
+todos.close()
 store.close()
 rmSync(dir, { recursive: true, force: true })
 

@@ -69,6 +69,10 @@
   前台 `task_submit` 改为**草稿泊车**（`waiting_approval` + `plan.frontDeskDraft`），等宿主 `adoptTask`
   才转 `queued`，消除 worker 抢跑造成的 `task-not-adoptable` 与重复任务。
   开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 不受影响。
+- **切片 BY（2026-12-01）补个人待办（J5）**：决策 JSON 增 `todo_add` / `todo_list` / `todo_done`，
+  由前台 `TodoPort` 写入 `todos` 表；列表按 `owner_id` 跨线程可见，序号来自本轮快照。
+  待办不是任务（不调 `task_submit`、不进 ⑤），也不是提醒（没有时间、不参与 pump）；
+  提示词显式区分三者。端口未注入时三个动作解析为 `todo-unavailable`。
 - **确定性第一手（切片 E，2026-11-11）**：只读状态问题（磁盘/内存/负载/任务进度）先由规则 + 探针直接作答，**不跑模型、不建任务**；
   判定保守（短、单句、有资源名词与询问词、无动作词），探针读不到或多句就落回模型。这是 §一 原则 2「规则先于模型」的落地位置。
 

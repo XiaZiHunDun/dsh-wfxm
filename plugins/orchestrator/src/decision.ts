@@ -20,6 +20,9 @@ export type Decision =
   | { action: 'remind'; at: string; text: string; repeat: DecisionRepeat }
   | { action: 'reminders' }
   | { action: 'cancel_remind'; index: number }
+  | { action: 'todo_add'; text: string }
+  | { action: 'todo_list' }
+  | { action: 'todo_done'; index: number }
   | { action: 'mail_todos'; hours: number }
   | { action: 'calendar_view'; days: number }
 
@@ -38,6 +41,8 @@ export interface ParseDecisionOptions {
   now?: Date
   /** 前台是否挂了提醒端口；未挂时三种提醒动作一律视为未知。 */
   remindersEnabled?: boolean
+  /** 前台是否挂了个人待办端口；未挂时三种待办动作一律视为未知。 */
+  todoListEnabled?: boolean
   /** 前台是否挂了邮件待办端口；未挂时 `mail_todos` 视为未知。 */
   todosEnabled?: boolean
   /** 前台是否挂了日历读取端口；未挂时 `calendar_view` 视为未知。 */
@@ -53,6 +58,9 @@ export const DEFAULT_MAX_REMINDER_CHARS = 200
 export const MAX_REMINDER_AHEAD_MS = 366 * 86_400_000
 /** 列表最多展示 20 条，序号也以此为上限。 */
 export const MAX_REMINDER_INDEX = 20
+/** 待办条目最多 200 字；列表与序号上限同样取 20。 */
+export const MAX_TODO_TEXT = 200
+export const MAX_TODO_INDEX = 20
 /** 邮件待办默认回看 48 小时；最多一周。 */
 export const DEFAULT_TODO_HOURS = 48
 export const MAX_TODO_HOURS = 168
@@ -193,6 +201,30 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
       return { ok: false, reason: 'invalid-reminder-index' }
     }
     return { ok: true, decision: { action: 'cancel_remind', index: raw } }
+  }
+
+  // 个人待办同理：端口缺失时不允许模型"决定"一个做不到的动作。
+  if (action === 'todo_add' || action === 'todo_list' || action === 'todo_done') {
+    if (options.todoListEnabled !== true) return { ok: false, reason: 'todo-unavailable' }
+  }
+
+  if (action === 'todo_add') {
+    const text = nonEmpty(record.text)
+    if (text === null) return { ok: false, reason: 'todo-text-empty' }
+    if (text.length > MAX_TODO_TEXT) return { ok: false, reason: 'todo-text-too-long' }
+    return { ok: true, decision: { action: 'todo_add', text } }
+  }
+
+  if (action === 'todo_list') {
+    return { ok: true, decision: { action: 'todo_list' } }
+  }
+
+  if (action === 'todo_done') {
+    const raw = record.index
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > MAX_TODO_INDEX) {
+      return { ok: false, reason: 'invalid-todo-index' }
+    }
+    return { ok: true, decision: { action: 'todo_done', index: raw } }
   }
 
   // 邮件待办同理：没有取数/提取能力就不允许模型"决定"这个动作。

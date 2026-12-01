@@ -3809,3 +3809,138 @@ BV/BW 之后，前台只有 `task_submit` / `task_status` / `say`。owner 在聊
   「帮我验收任务 <id>」触发 `task_control(verify)` → 新增 `task.verified` 事件、`outbox` 1 条 `say`
   正常回话。开关 `WRITE_TOOLS=0` 重启后回到两工具且无 write-tools 日志；恢复 `=1` 后四工具日志重现。
 - 真机暴露并修复（X6）：首轮 `task-not-adoptable` + 重复任务（一条无线程绑定）；草稿泊车后同场景只产生 1 条任务。
+
+# Slice BY Spec — 状态对账 + J5 个人待办清单
+
+> 日期：2026-12-01。上游：`docs/08` J5（提醒与个人待办）、`docs/09` §9.1/§9.3、`docs/15`（表归属）。
+> 目标：把 J5 从“只有提醒”补到“提醒 + 个人待办清单”，并修正 `docs/09` 里已经过时的
+> C6（Docker）/ G3（任务与会话日报）判定。不改端口层契约，不引入新进程或新依赖。
+
+## 1. 范围
+
+| 项 | 做 | 不做 |
+|---|---|---|
+| 状态对账 | `docs/09` 的 C6 / G3 / L10 / §9.1 与代码一致 | 不改 `docs/status.json`（其中无 J5/G3/C6 条目） |
+| 待办清单 | 新增 `todos` 表 + `todo_add` / `todo_list` / `todo_done` 前台动作 + 回执 + 日报段 | 不做待办截止时间（那是提醒 J5）、不做删除/撤销 UI、不做 Web 页面 |
+| 数据 | 与提醒同库同模块（`@dsh-wfxm/reminder`），`schema_migrations(module='reminder', v2)` | 不复用 `reminders` 表（语义、索引、状态机都不同） |
+
+**产品语义区分**（写进提示词，避免模型混用）：
+
+- **提醒**：到点推送通知（一次性 / 每天 / 每周），绑定创建线程。
+- **待办**：个人清单，没有时间；owner 自己决定什么时候做，`todo_done` 勾掉。
+- **任务**：交给执行者做、有执行记录与回执；待办永远不进 ⑤。
+
+## 2. 数据模型（`docs/15` 增量）
+
+```sql
+CREATE TABLE IF NOT EXISTS todos (
+  id            TEXT PRIMARY KEY,          -- UUID
+  owner_id      TEXT,                      -- ① actors.id；未配对时 NULL
+  thread_id     TEXT NOT NULL,             -- 创建线程（来源，不用于过滤）
+  text          TEXT NOT NULL,
+  status        TEXT NOT NULL CHECK (status IN ('open','done')),
+  source_msg_id TEXT,
+  created_at    TEXT NOT NULL,
+  done_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_todos_owner ON todos(owner_id, status, created_at);
+CREATE INDEX IF NOT EXISTS ix_todos_thread ON todos(thread_id, status);
+```
+
+- **唯一写者**：`@dsh-wfxm/reminder`（与 `reminders` 同模块）。
+- **作用域**：待办是**个人清单**，按 `owner_id` 全局可见；不按线程过滤（与提醒相反）。
+  `owner_id IS ?` 兼容未配对（NULL）与单 owner 两种情形。
+- **删除**：只把 `status` 改 `done`，不物理删除；同文本允许重复（列表本身就是清单）。
+- **迁移**：新增 `plugins/reminder/migrations/002_todos.sql`；`verify-migrations` 自动核对连续性。
+
+## 3. 端口与工具面
+
+`@dsh-wfxm/reminder` 新增：
+
+- `createTodoStore(dbPath)` → `TodoStore`
+  - `create({ ownerId, threadId, text, sourceMsgId?, now? })`（`text` 去空白、1..200 字）
+  - `listOpen(ownerId: string | null, limit = 20)`：`open` 按 `created_at` 升序
+  - `countOpen(ownerId)`
+  - `markDone(id, now?)`：只对 `open` 生效，返回新行或 `null`
+  - `get(id)` / `close()`
+- `createTodoPort(store, clock?)` → `TodoPort`（前台用，视图为 `{ id, text, createdAt }`）
+
+前台动作（`plugins/orchestrator`，仍走 JSON 决策，不给决策模型工具）：
+
+| 动作 | 结构 | 语义 |
+|---|---|---|
+| `todo_add` | `{action:"todo_add","text":"买猫粮"}` | 记一条；不建任务、不设提醒 |
+| `todo_list` | `{action:"todo_list"}` | 列出 owner 全部未完成待办（编号从 1 起） |
+| `todo_done` | `{action:"todo_done","index":2}` | 勾掉本轮列表第 2 条 |
+
+- 由 `todoListEnabled` 开关门控；端口缺失时三种动作解析为 `todo-unavailable`。
+- `text` 上限 200 字；`index` 1..20（与列表上限一致）；越界或已完成后消失都回可读话术。
+- 本轮只读一次 `listOpen`，prompt 里的序号、`todo_list`、`todo_done` 共用同一份快照。
+
+## 4. 宿主与接线
+
+- `scripts/serve.mjs` 的 storage 步创建 `stores.todos = createTodoStore(config.dbPath)`，
+  `assertModules` 加入 `createTodoStore`，启动日志 `modules` 增 `todos: 'on'`。
+- `foregroundFactory` 注入 `todos: createTodoPort(stores.todos)`。
+- `plugins/host`：
+  - `ForegroundOutcome` 增 `todo-added` / `todo-list` / `todo-done`；
+  - `TURN_ROUTE_ACTION`：`todo-added`/`todo-done` = `accept`，`todo-list` = `answer`；
+  - 回执由宿主生成（模型只决定）：
+    - `已记下待办：「…」（当前 N 条未完成）。`
+    - `当前待办：\n1. …` / `当前没有未完成的待办。`
+    - `已完成：「…」（还剩 N 条）。`
+- 日报：`taskDigest` 产出末尾追加 `待办：N 条未完成\n· …`（最多 3 条），
+  与任务/预算同一消息；没有待办时不加段。待办不是任务，不写 `tasks`。
+
+## 5. 边界与不变量
+
+1. 前台仍只写自己的表（`todos`），不执行外部动作（AR25 / #11）。
+2. 待办永不被 ⑤ 领取：不创建 task、不绑定 thread、不产生执行回执。
+3. 待办不是提醒：没有 `due_at`，不参与 host pump；J11「到期提醒」仍由提醒 + 记忆承担。
+4. 提示词必须显式区分「待办（todo_add）」「提醒（remind）」「要做的事（task）」。
+5. 未配对消息（`actor` 为 null）写入 `owner_id=NULL`，只在同样未配对时可见；不猜测 owner。
+
+## 6. 验证
+
+| 套件 | 内容 |
+|---|---|
+| `verify-reminder` | 迁移 v2 落表；create/listOpen/count/markDone/get；owner 隔离与 NULL 隔离；长度/空文本拒绝；完成后不再出现在列表；重复打开幂等 |
+| `verify-orchestrator` | `parseDecision` 三动作门控与参数校验；prompt 含待办列表与三种动作；端到端「记待办 → 看待办 → 完成第 1 条」；端口缺失降级 |
+| `verify-host` | 三种 outcome 的路线归类与回执文案；列表为空文案 |
+| `verify-serve` | storage 迁移包含 `reminder` 模块（todos 表随 v2）；`createTodoStore` 进入 `assertModules` |
+| 全局 | `node scripts/build.mjs`、`verify-all.mjs`、`check-style.mjs`、`verify-docs` |
+
+## 7. 文档与发布
+
+- 文档：`docs/08` J5、`docs/09` J5 + §9.1、`docs/15`（`todos` 表）、`docs/16` §12.152、
+  `docs/17` §二（前台动作与规则）、`docs/06` §六（风险台账）、`AGENTS.md` §4。
+- 无新增环境变量；开关回滚 = 发布回退（前置台端口由代码注入，不靠 env）。
+- 发布：`release prepare/verify/switch` → `systemctl restart dsh-wfxm` → 飞书网页版真机：
+  「记个待办：买猫粮」→「看我的待办」→「完成第 1 条」→ 次日任务日报含待办段。
+
+## 8. 实施记录
+
+（实施完成后回写）
+
+### 8.1 实施记录（2026-12-01）
+
+- `reminder`：`migrations/002_todos.sql` + `src/todos.ts`（`createTodoStore`，owner 作用域、`open→done`、
+  200 字上限、同库 WAL）；`view.ts` 增 `createTodoPort` / `TodoView`；`index.ts` 导出；`verify-reminder` **19/19**。
+- `orchestrator`：`decision.ts` 增 `todo_add` / `todo_list` / `todo_done` 与 `todoListEnabled` 门控；
+  `prompt.ts` 注入未完成待办列表、三种动作与「待办≠提醒≠任务」规则；`foreground.ts` 每轮只读一次列表并执行三种动作。
+- `host`：`ForegroundOutcome` 增三种待办结果，`TURN_ROUTE_ACTION` 记 `accept/answer/accept`，宿主生成三段回执；
+  `verify-host` **78/78**。
+- `serve`：storage 步建 `stores.todos` 并进 `assertModules`；`foregroundFactory` 注入 `createTodoPort`；
+  `modules` 日志增 `todos: 'on'`；任务日报末尾追加「待办：N 条未完成」+ 最多 3 条。
+- 状态对账：`docs/09` C6（Docker 已做、k8s 未做）、G3（任务/会话日报已接线）、L10、§9.1、J5 全部同步；
+  `docs/08` J5、`docs/15 §十八`、`docs/16 §12.152`、`docs/17 §二`、`docs/06 §六`、`AGENTS §4` 回写。
+- 验证：reminder **19**、orchestrator **95**、host **78**、serve **14**、migrations **11**；
+  `verify:all` **57 passed / 0 failed / 1 advisory**；`check-style` 252 files；`verify-docs` 23 files / 668 links。
+- 生产：release **2026.12.01-9 → -10**，服务 `dsh-wfxm` active；重启日志
+  `modules {"foreground":"orchestrator",…,"todos":"on"…}`。
+- 飞书网页版 owner 真机：「记个待办：买猫粮」→「已记下待办：「买猫粮」（当前 1 条未完成）。」；
+  「看我的待办」→「当前待办：1. 买猫粮」；「完成第 1 条」→「已完成待办：「买猫粮」（还剩 0 条）。」。
+  库内 `todos` 1 行 `status=done`、`owner_id` 落值；`tasks` 无新增（待办未进 ⑤）。
+- 回滚：本片新增 `reminder` v2，旧 release（`2026.12.01-9`）在含 v2 的库上启动期
+  fail-closed（`migration reminder v2: applied … has no matching file`，已在临时库实测）；
+  回滚必须连库还原升级前备份，不能只切软链。

@@ -2297,6 +2297,55 @@ await check('BW: a reply without a front-say marker still goes out', async () =>
   return spoken.length === 1
 })
 
+// ---- Slice BY: todo outcomes render and route ---------------------------------
+
+await check('BY: todo ack / list / done render once and record the route action', async () => {
+  let outcome = null
+  const { host } = makeHost({
+    options: {
+      foreground: (input) => ({ ...outcome, threadId: input.result.thread?.id ?? '' }),
+    },
+  })
+  await pair(host)
+  const turns = [
+    {
+      outcome: { action: 'todo-added', todoId: 'td_1', text: '买猫粮', openCount: 2, note: 'probe' },
+      text: '已记下待办：「买猫粮」（当前 2 条未完成）。',
+      route: 'accept',
+      say: '记个待办：买猫粮',
+    },
+    {
+      outcome: {
+        action: 'todo-list',
+        items: [{ id: 'td_1', text: '买猫粮', createdAt: '2026-11-11T10:00:00.000Z' }],
+        note: 'probe',
+      },
+      text: '当前待办：\n1. 买猫粮',
+      route: 'answer',
+      say: '看我的待办',
+    },
+    {
+      outcome: { action: 'todo-done', todoId: 'td_1', text: '买猫粮', openCount: 1, note: 'probe' },
+      text: '已完成待办：「买猫粮」（还剩 1 条）。',
+      route: 'accept',
+      say: '完成第 1 条',
+    },
+  ]
+  let ok = true
+  for (const turn of turns) {
+    outcome = turn.outcome
+    const { result } = await say(host, turn.say)
+    const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+    const rendered = host.stores.gateway.listOutbox()
+      .filter((row) => row.topic === 'say' && row.payload.text === turn.text)
+    ok = ok
+      && decisions.some((decision) => decision.action === turn.route)
+      && rendered.length === 1
+  }
+  host.close()
+  return ok
+})
+
 rmSync(dir, { recursive: true, force: true })
 
 console.log(`\nhost: ${pass} passed, ${fail} failed`)

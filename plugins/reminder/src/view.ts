@@ -6,6 +6,7 @@
  */
 
 import type { Reminder, ReminderStore } from './store.js'
+import type { Todo, TodoStore } from './todos.js'
 import {
   formatReminderDue,
   repeatSuffix,
@@ -63,6 +64,52 @@ export function createReminderPort(
     cancel(id) {
       const item = store.cancel(id)
       return item === null ? null : toReminderView(item, clock())
+    },
+  }
+}
+
+/** 前台/宿主共用的待办视图（J5 个人待办清单）。 */
+export interface TodoView {
+  id: string
+  text: string
+  createdAt: string
+}
+
+/** 前台能做的待办写入，仅此三项；端口缺失即能力不存在。 */
+export interface TodoPort {
+  create(input: {
+    ownerId: string | null
+    threadId: string
+    text: string
+    sourceMsgId: string | null
+  }): TodoView
+  listOpen(ownerId: string | null, limit?: number): TodoView[]
+  countOpen(ownerId: string | null): number
+  done(id: string): TodoView | null
+}
+
+export function toTodoView(item: Todo): TodoView {
+  return { id: item.id, text: item.text, createdAt: item.createdAt }
+}
+
+/** 把待办 store 适配成前台端口；`clock` 注入创建/完成时间。 */
+export function createTodoPort(
+  store: TodoStore,
+  clock: () => Date = () => new Date(),
+): TodoPort {
+  return {
+    create(input) {
+      return toTodoView(store.create({ ...input, now: clock() }))
+    },
+    listOpen(ownerId, limit) {
+      return store.listOpen(ownerId, limit).map(toTodoView)
+    },
+    countOpen(ownerId) {
+      return store.countOpen(ownerId)
+    },
+    done(id) {
+      const item = store.markDone(id, clock())
+      return item === null ? null : toTodoView(item)
     },
   }
 }

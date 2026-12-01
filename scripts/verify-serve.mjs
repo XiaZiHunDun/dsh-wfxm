@@ -150,10 +150,13 @@ await check('storage 步把各模块迁移写进 ops.sqlite（integrity ok）', 
     const integrity = db.prepare('PRAGMA integrity_check').get()
     assert(integrity.integrity_check === 'ok', `integrity=${JSON.stringify(integrity)}`)
     const modules = db.prepare('SELECT module FROM schema_migrations ORDER BY module').all().map((row) => row.module)
-    for (const required of ['gateway', 'tasks', 'memory', 'snapshot']) {
+    for (const required of ['gateway', 'tasks', 'memory', 'snapshot', 'reminder']) {
       assert(modules.includes(required), `module ${required} not migrated (have ${modules.join(',')})`)
     }
-    return `modules=${modules.join(',')}`
+    // Slice BY (J5): 待办表随 reminder 模块 v2 落库。
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name)
+    assert(tables.includes('todos'), `todos table missing (have ${tables.join(',')})`)
+    return `modules=${modules.join(',')} todos=ok`
   } finally {
     db.close()
   }

@@ -24,6 +24,13 @@ export interface ForegroundReminder {
   repeatLabel: string
 }
 
+/** 体现前台的待办视图（Slice BY，结构同 orchestrator）。 */
+export interface ForegroundTodo {
+  id: string
+  text: string
+  createdAt: string
+}
+
 export type ForegroundOutcome =
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
@@ -49,6 +56,10 @@ export type ForegroundOutcome =
       threadId: string
       note?: string
     }
+  // Slice BY (J5): 个人待办；宿主据此生成回执。
+  | { action: 'todo-added'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
+  | { action: 'todo-list'; items: ForegroundTodo[]; threadId: string; note?: string }
+  | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
   | { action: 'none'; reason: string; note?: string }
 
 export interface ForegroundInput {

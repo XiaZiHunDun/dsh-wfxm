@@ -64,7 +64,7 @@ const {
   runOnThreadSession,
 } = await import('../lib/index.js')
 const { createRuleForeground, createWfxmHost } = await import('@dsh-wfxm/host')
-const { createReminderPort, createReminderStore } = await import('@dsh-wfxm/reminder')
+const { createReminderPort, createReminderStore, createTodoPort, createTodoStore } = await import('@dsh-wfxm/reminder')
 
 let pass = 0
 let fail = 0
@@ -110,13 +110,15 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, sayEnabled = false, withReminders = true, duplicateWindowMs } = {}) {
+function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, sayEnabled = false, withReminders = true, withTodos = true, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
   const calls = []
   // Slice AT: 提醒与 host 共用同一个库；关闭时验证"能力不存在"的降级。
   const reminders = withReminders ? createReminderStore(dbPath) : null
+  // Slice BY: 待办同库不同表；同样可关闭以验证降级。
+  const todos = withTodos ? createTodoStore(dbPath) : null
   const host = createWfxmHost({
     dbPath,
     executor: (task) => {
@@ -144,11 +146,12 @@ function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTod
             ...mailTodos === undefined ? {} : { mailTodos },
             ...calendarView === undefined ? {} : { calendarView },
             ...reminders === null ? {} : { reminders: createReminderPort(reminders, now), now },
+            ...todos === null ? {} : { todos: createTodoPort(todos, now) },
           }),
         }
       : { foreground },
   })
-  return { host, transport, calls, dbPath, reminders }
+  return { host, transport, calls, dbPath, reminders, todos }
 }
 
 async function pair(host, { externalUserId = 'ou_owner', chatId = CHAT } = {}) {
@@ -1485,6 +1488,88 @@ await check('prompt carries time and pending reminders only when enabled', () =>
     && enabled.includes('"action":"remind"')
     && !disabled.includes('当前时间')
     && !disabled.includes('"action":"remind"')
+})
+
+// ---- 个人待办（Slice BY / J5）-----------------------------------------------------
+
+await check('todo actions parse only when the todo port is mounted', () => {
+  const add = parseDecision('{"action":"todo_add","text":"买猫粮"}', { todoListEnabled: true })
+  const list = parseDecision('{"action":"todo_list"}', { todoListEnabled: true })
+  const done = parseDecision('{"action":"todo_done","index":2}', { todoListEnabled: true })
+  const off = parseDecision('{"action":"todo_list"}', {})
+  const empty = parseDecision('{"action":"todo_add","text":"  "}', { todoListEnabled: true })
+  const long = parseDecision(
+    JSON.stringify({ action: 'todo_add', text: 'x'.repeat(201) }),
+    { todoListEnabled: true },
+  )
+  const badIndex = parseDecision('{"action":"todo_done","index":0}', { todoListEnabled: true })
+  return add.ok && add.decision.action === 'todo_add' && add.decision.text === '买猫粮'
+    && list.ok && list.decision.action === 'todo_list'
+    && done.ok && done.decision.action === 'todo_done' && done.decision.index === 2
+    && !off.ok && off.reason === 'todo-unavailable'
+    && !empty.ok && empty.reason === 'todo-text-empty'
+    && !long.ok && long.reason === 'todo-text-too-long'
+    && !badIndex.ok && badIndex.reason === 'invalid-todo-index'
+})
+
+await check('prompt lists open todos and the three todo actions only when mounted', () => {
+  const enabled = buildDecisionPrompt({
+    text: '我的待办',
+    todoListEnabled: true,
+    todoItems: [{ index: 1, text: '买猫粮' }, { index: 2, text: '交物业费' }],
+  })
+  const disabled = buildDecisionPrompt({ text: '我的待办' })
+  return enabled.includes('未完成待办（旧→新，跨线程共用）：')
+    && enabled.includes('1. 买猫粮')
+    && enabled.includes('2. 交物业费')
+    && enabled.includes('"action":"todo_add"')
+    && enabled.includes('"action":"todo_list"')
+    && enabled.includes('"action":"todo_done"')
+    && enabled.includes('待办没有时间、不会到点提醒')
+    && !disabled.includes('未完成待办')
+    && !disabled.includes('"action":"todo_add"')
+})
+
+await check('todo add / list / done round-trip without touching the task kernel', async () => {
+  let decision = '{"action":"todo_add","text":"买猫粮"}'
+  const { host, transport, calls, todos } = makeHost({ decide: async () => decision })
+  const { actor } = await pair(host)
+
+  await say(host, '记个待办：买猫粮')
+  await host.pump()
+  decision = '{"action":"todo_list"}'
+  await say(host, '看我的待办')
+  await host.pump()
+  decision = '{"action":"todo_done","index":1}'
+  await say(host, '完成第 1 条')
+  await host.pump()
+
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const ok = calls.length === 0
+    && texts.some((text) => text === '已记下待办：「买猫粮」（当前 1 条未完成）。')
+    && texts.some((text) => text === '当前待办：\n1. 买猫粮')
+    && texts.some((text) => text === '已完成待办：「买猫粮」（还剩 0 条）。')
+    && todos.listOpen(actor.id).length === 0
+    && host.stores.tasks.listTasks().length === 0
+  host.close()
+  return ok
+})
+
+await check('todo list is empty-safe and unknown indexes reply without creating tasks', async () => {
+  let decision = '{"action":"todo_list"}'
+  const { host, transport, calls } = makeHost({ decide: async () => decision })
+  await pair(host)
+  await say(host, '我的待办')
+  await host.pump()
+  decision = '{"action":"todo_done","index":3}'
+  await say(host, '完成第 3 条')
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const ok = calls.length === 0
+    && texts.some((text) => text === '当前没有未完成的待办。')
+    && texts.some((text) => text === '没有第 3 条未完成的待办。')
+  host.close()
+  return ok
 })
 
 await check('prompt asks for recipient/subject/body before sending mail', () => {
