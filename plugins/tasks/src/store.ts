@@ -58,6 +58,13 @@ export interface TaskUsage {
 
 export interface CreateTaskInput {  intent: string
   riskLevel: RiskLevel
+  /**
+   * Slice BX: create the task parked (`waiting_approval`) until the front desk's
+   * host adopts it. Without this the worker can claim a tool-created task
+   * before `adoptTask` stamps provenance, which makes adoption fail and creates
+   * a duplicate task.
+   */
+  holdReason?: string
   /** Slice CH (O1): explicit expert from `/expert <name>`; omitted = route later. */
   expert?: string | null
   projectId?: string | null
@@ -915,14 +922,20 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       id, project_id, conversation_id, session_id, start_cursor, intent, expert, risk_level,
       status, plan_json, attempt, max_attempts, lease_owner, lease_expires_at,
       correlation_id, round, origin_msg_id, task_ref, suggestion_id, created_at, started_at, finished_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
   `)
   const selectTask = db.prepare('SELECT * FROM tasks WHERE id = ?')
+  // Slice BX: a front-desk draft is created `waiting_approval` with
+  // `plan.frontDeskDraft`; adopting it is the only way it becomes queueable.
   const adoptTaskStmt = db.prepare(`
     UPDATE tasks
     SET origin_msg_id = ?, correlation_id = ?, project_id = ?, conversation_id = ?,
-        risk_level = ?, round = ?
-    WHERE id = ? AND status = 'queued' AND origin_msg_id IS NULL
+        risk_level = ?, round = ?, status = 'queued',
+        plan_json = CASE WHEN plan_json IS NULL THEN NULL
+                         ELSE json_remove(plan_json, '$.frontDeskDraft') END
+    WHERE id = ? AND origin_msg_id IS NULL
+      AND (status = 'queued'
+           OR (status = 'waiting_approval' AND json_extract(plan_json, '$.frontDeskDraft') = 1))
   `)
   const listTasksAll = db.prepare('SELECT * FROM tasks ORDER BY created_at ASC, rowid ASC')
   const listTasksByStatus = db.prepare(
@@ -1865,6 +1878,13 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         }
       }
 
+      const hold = typeof input.holdReason === 'string' && input.holdReason.trim() !== ''
+      const basePlan = typeof input.plan === 'object' && input.plan !== null && !Array.isArray(input.plan)
+        ? input.plan as Record<string, Json>
+        : {}
+      const plan: Json = hold
+        ? { ...basePlan, frontDeskDraft: true }
+        : input.plan ?? null
       const task: Task = {
         id: uuidv7(),
         projectId: optionalText(input.projectId, 'projectId'),
@@ -1874,8 +1894,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         intent: input.intent.trim(),
         expert: optionalText(input.expert, 'expert'),
         riskLevel: input.riskLevel,
-        status: 'queued',
-        plan: input.plan ?? null,
+        status: hold ? 'waiting_approval' : 'queued',
+        plan,
         attempt: 0,
         maxAttempts,
         leaseOwner: null,
@@ -1912,6 +1932,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
               task.intent,
               task.expert ?? null,
               task.riskLevel,
+              task.status,
               task.plan === null ? null : JSON.stringify(task.plan),
               task.maxAttempts,
               task.correlationId,
@@ -1926,6 +1947,15 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
               round: task.round,
               intent: task.intent,
             })
+            if (hold) {
+              // Same shape `holdTask` uses, plus the reason so an operator can
+              // tell a front-desk draft from an approval hold.
+              appendEvent(task.id, 'task.waiting_approval', {
+                from: 'queued',
+                to: 'waiting_approval',
+                reason: input.holdReason ?? 'front-desk-draft',
+              })
+            }
           }).immediate()
           inserted = true
         } catch (error) {
@@ -1938,7 +1968,15 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     adoptTask(taskId, input) {
       const current = getTask(taskId)
       if (current === null) throw new TaskError('not-found', `task ${taskId} not found`)
-      if (current.status !== 'queued') {
+      // Slice BX: a front-desk draft parks in `waiting_approval` so the worker
+      // cannot claim it before provenance is stamped. Only that marker is
+      // adoptable from a non-queued state; real approval holds stay untouched.
+      const draft = current.status === 'waiting_approval'
+        && typeof current.plan === 'object'
+        && current.plan !== null
+        && !Array.isArray(current.plan)
+        && (current.plan as Record<string, Json>).frontDeskDraft === true
+      if (current.status !== 'queued' && !draft) {
         throw new TaskError(
           'invalid-transition',
           `adopt requires queued; ${taskId} is ${current.status}`,

@@ -29,7 +29,7 @@
 
 | preset | 谁在用 | 工具面 | 默认预算 | 能否发审批 | 备注 |
 |---|---|---|---|---|---|
-| `orchestrator` | **唯一前台**：owner 对话 + 自动触发（AR25 v2） | 白名单：`task_submit` / `task_status` / `task_control`、`thread_lookup`、`disposition_record`、`say`、`memory_search`、受限 `fs_read` | 8 步 / 10 分钟 | **不能** | 只回答/确认/追问/交付/建任务/显式挂接/显式停止；**不执行、不审批、不改配置、不管插件** |
+| `orchestrator` | **唯一前台**：owner 对话 + 自动触发（AR25 v2） | 白名单：`task_submit` / `task_status` / `task_control` / `task_rollback`、`thread_lookup`、`disposition_record`、`say`、`memory_search`、受限 `fs_read` | 8 步 / 10 分钟 | **不能** | 只回答/确认/追问/交付/建任务/显式挂接/显式停止；**不执行、不审批、不改配置、不管插件** |
 | `chat` | **仅 Web 深度会话** | 全部 A 域 + 检索 + 任务 + 记忆 + 生活 | 30 步 / 30 分钟 | 能（R2/R3 经内核） | 绑定 `project_id`；**不接收渠道事件、不自动触发**；IM 对话一律走 `orchestrator` |
 | `task` | 任务 worker 驱动 | 同 `chat`，去掉"对话专属"工具 | 按任务对象 | 能 | 由 `task_submit` 创建，无对话面 |
 | `subagent-ro` | 只读子代理（检索、调研、审阅） | A 域只读 + 检索 | 15 步 | **不能** | 结果只回结论 + locator |
@@ -62,6 +62,13 @@
   宿主 `reply` 分支看到本轮 `front-say:` 决策就不再重复入 outbox（多段 `say` 各自成行）。
   开关 `DSH_WFXM_FRONTDESK_WRITE_TOOLS` 默认关且依赖 `DSH_WFXM_FRONTDESK_TOOLS`；
   `task_control` / `task_rollback` 因需要「任务归属当前线程」的跨 store 校验，仍留在下一片。
+- **切片 BX（2026-12-01）接上 `task_control` / `task_rollback` 与线程归属**：write-tools 打开时任务工具面扩为四个；
+  两个控制工具都要求本轮 `turnId`，`tasks` bundle 用同一 `ops.sqlite` 打开 ① 的 store，校验
+  「inbox 存在 / 有线程 / 是该线程最新 inbound / ⑤ `task_threads` 里该任务仍归属本线程且未释放」。
+  提示词只教“owner 明确要求暂停/恢复/取消/验收/回滚时才调用”，查状态仍用只读工具；审批仍只走审批卡。
+  前台 `task_submit` 改为**草稿泊车**（`waiting_approval` + `plan.frontDeskDraft`），等宿主 `adoptTask`
+  才转 `queued`，消除 worker 抢跑造成的 `task-not-adoptable` 与重复任务。
+  开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 不受影响。
 - **确定性第一手（切片 E，2026-11-11）**：只读状态问题（磁盘/内存/负载/任务进度）先由规则 + 探针直接作答，**不跑模型、不建任务**；
   判定保守（短、单句、有资源名词与询问词、无动作词），探针读不到或多句就落回模型。这是 §一 原则 2「规则先于模型」的落地位置。
 

@@ -339,7 +339,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     risk: RiskLevel,
   ): ForegroundOutcome | null {
     const existing = tasks.getTask(taskId)
-    if (existing === null || existing.status !== 'queued' || existing.originMsgId !== null) return null
+    // Slice BX: front-desk submits are parked as drafts so the worker cannot
+    // claim them before this adoption; accept that one non-queued state.
+    const draft = existing !== null
+      && existing.status === 'waiting_approval'
+      && typeof existing.plan === 'object'
+      && existing.plan !== null
+      && !Array.isArray(existing.plan)
+      && (existing.plan as Record<string, unknown>).frontDeskDraft === true
+    if (existing === null || existing.originMsgId !== null) return null
+    if (existing.status !== 'queued' && !draft) return null
     const plan = planTaskRisk(existing.intent, risk)
     const task = tasks.adoptTask(taskId, {
       originMsgId: result.inbox.msgId,

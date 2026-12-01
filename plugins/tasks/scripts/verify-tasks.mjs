@@ -1358,6 +1358,153 @@ await check('front-desk tool surface keeps only task_submit/task_status and caps
     && rejected === 'risk-not-allowed'
 })
 
+// ---- Slice BX: front-desk control/rollback turn guard -----------------------
+
+await check('registerTaskTools requires a turn ticket and forwards it to the guard', async () => {
+  const surface = []
+  const seen = []
+  const turnTask = rollbackStore.createTask({ intent: 'guard hook', riskLevel: 'R1' })
+  registerTaskTools(
+    { tools: { register: (tool) => surface.push(tool) } },
+    {
+      store: rollbackStore,
+      only: ['task_control', 'task_rollback'],
+      requireTurn: true,
+      turnGuard: (taskId, turnId) => {
+        seen.push([taskId, turnId])
+        if (turnId === 'bad-ticket') throw new TaskError('invalid-input', 'guard refused')
+      },
+    },
+  )
+  const controlTool = surface.find((tool) => tool.name === 'task_control')
+  const rollbackTool = surface.find((tool) => tool.name === 'task_rollback')
+  const codeOf = async (run) => {
+    try {
+      await run()
+      return null
+    } catch (error) {
+      return error.code ?? 'thrown'
+    }
+  }
+  const missing = await codeOf(() => controlTool.execute({ taskId: turnTask.id, action: 'cancel' }))
+  const refused = await codeOf(() =>
+    controlTool.execute({ taskId: turnTask.id, action: 'cancel', turnId: 'bad-ticket' }))
+  const rollbackMissing = await codeOf(() => rollbackTool.execute({ taskId: turnTask.id }))
+  const cancelled = await controlTool.execute({ taskId: turnTask.id, action: 'cancel', turnId: 'ticket-1' })
+  return surface.map((tool) => tool.name).sort().join(',') === 'task_control,task_rollback'
+    && missing === 'invalid-input'
+    && refused === 'invalid-input'
+    && rollbackMissing === 'invalid-input'
+    && cancelled.task.status === 'cancelled'
+    && seen.some(([taskId, turnId]) => taskId === turnTask.id && turnId === 'ticket-1')
+})
+
+await check('front-desk guard binds control/rollback to the latest inbound of the task thread', async () => {
+  const bxDir = mkdtempSync(join(tmpdir(), 'tasks-bx-'))
+  const bxDb = join(bxDir, 'ops.sqlite')
+  const bxGateway = createGatewayStore(bxDb)
+  const bxTasks = createTaskStore(bxDb)
+  const ticket = (msgId, threadId) => bxGateway.acceptInbound({
+    channelId: 'feishu',
+    msgId,
+    content: { text: msgId, externalMsgId: `om_${msgId}` },
+    chatId: 'chat-1',
+    threadId,
+  }).inbox.id
+  const staleTicket = ticket('bx-1', 'thread-a')
+  const liveTicket = ticket('bx-2', 'thread-a')
+  const otherTicket = ticket('bx-3', 'thread-b')
+  const task = bxTasks.createTask({ intent: 'owner asks to pause', riskLevel: 'R1' })
+  bxTasks.bindThread({ taskId: task.id, threadId: 'thread-a', relation: 'default_owner' })
+  const otherTask = bxTasks.createTask({ intent: 'another thread', riskLevel: 'R1' })
+  bxTasks.bindThread({ taskId: otherTask.id, threadId: 'thread-b', relation: 'default_owner' })
+
+  const saved = {
+    db: process.env.DSH_WFXM_AUDIT_DB,
+    only: process.env.DSH_WFXM_TASK_TOOL_ONLY,
+    guard: process.env.DSH_WFXM_TASK_TOOL_TURN_GUARD,
+  }
+  process.env.DSH_WFXM_AUDIT_DB = bxDb
+  process.env.DSH_WFXM_TASK_TOOL_ONLY = 'task_submit,task_status,task_control,task_rollback'
+  process.env.DSH_WFXM_TASK_TOOL_TURN_GUARD = '1'
+  const surface = []
+  const disposers = []
+  try {
+    apply({
+      tools: { register: (tool) => surface.push(tool) },
+      logger: {},
+      effect: (run) => disposers.push(run()),
+    })
+  } finally {
+    for (const [key, value] of [
+      ['DSH_WFXM_AUDIT_DB', saved.db],
+      ['DSH_WFXM_TASK_TOOL_ONLY', saved.only],
+      ['DSH_WFXM_TASK_TOOL_TURN_GUARD', saved.guard],
+    ]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const controlTool = surface.find((tool) => tool.name === 'task_control')
+  const rollbackTool = surface.find((tool) => tool.name === 'task_rollback')
+  const codeOf = async (run) => {
+    try {
+      await run()
+      return null
+    } catch (error) {
+      return error.code ?? 'thrown'
+    }
+  }
+  const names = surface.map((tool) => tool.name).sort().join(',')
+  const missing = await codeOf(() => controlTool.execute({ taskId: task.id, action: 'cancel' }))
+  const unknown = await codeOf(() =>
+    controlTool.execute({ taskId: task.id, action: 'cancel', turnId: 'not-an-inbound' }))
+  const stale = await codeOf(() =>
+    controlTool.execute({ taskId: task.id, action: 'cancel', turnId: staleTicket }))
+  const foreign = await codeOf(() =>
+    controlTool.execute({ taskId: otherTask.id, action: 'cancel', turnId: liveTicket }))
+  const cancelled = await controlTool.execute({
+    taskId: task.id,
+    action: 'cancel',
+    turnId: liveTicket,
+    reason: 'owner asked',
+  })
+  // A released thread no longer owns the task, even with a fresh ticket.
+  bxTasks.releaseThread({ taskId: task.id, threadId: 'thread-a', reason: 'handback' })
+  const afterReleaseTicket = ticket('bx-4', 'thread-a')
+  const released = await codeOf(() =>
+    controlTool.execute({ taskId: task.id, action: 'resume', turnId: afterReleaseTicket }))
+  const rollbackMissing = await codeOf(() => rollbackTool.execute({ taskId: task.id }))
+
+  // Slice BX race fix: a front-desk submit parks as a draft so the worker
+  // cannot claim it before adoption; adoption makes it queueable again.
+  const submitTool = surface.find((tool) => tool.name === 'task_submit')
+  const submitted = await submitTool.execute({ intent: 'front desk draft', riskLevel: 'R1' })
+  const draftId = submitted.task.id
+  const unclaimable = bxTasks.claimTask({ owner: 'verify', leaseMs: 60_000, taskId: draftId })
+  const adopted = bxTasks.adoptTask(draftId, { originMsgId: 'msg-draft', correlationId: 'corr-draft' })
+  const markerGone = adopted.plan === null
+    || typeof adopted.plan !== 'object'
+    || Array.isArray(adopted.plan)
+    || adopted.plan.frontDeskDraft !== true
+
+  for (const dispose of disposers) dispose()
+  bxGateway.close()
+  bxTasks.close()
+  return names === 'task_control,task_rollback,task_status,task_submit'
+    && missing === 'invalid-input'
+    && unknown === 'invalid-input'
+    && stale === 'invalid-input'
+    && foreign === 'invalid-input'
+    && cancelled.task.status === 'cancelled'
+    && released === 'invalid-input'
+    && rollbackMissing === 'invalid-input'
+    && submitted.task.status === 'waiting_approval'
+    && unclaimable === null
+    && adopted.status === 'queued'
+    && markerGone
+})
+
 await check('① rollback reaches ⑤ even when the task is already finished', async () => {
   const fixture = await controlFixture('ctl-rollback')
   store.transition(fixture.task.id, { to: 'cancelled', summary: 'foreground stop' })

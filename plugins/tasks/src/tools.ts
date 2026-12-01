@@ -1,5 +1,6 @@
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { createGatewayStore, type GatewayStore } from '@dsh-wfxm/gateway'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { MAX_ASSERTIONS, prepareAssertions, type AssertionValidationOptions } from './assertions.js'
@@ -66,6 +67,21 @@ export interface TaskToolsDeps {
   only?: readonly string[]
   /** Slice BV: reject a declaration above this level (the front desk caps at R1). */
   maxRisk?: RiskLevel
+  /**
+   * Slice BX: `task_control` / `task_rollback` must carry the turn ticket.
+   * The front desk sets this together with `turnGuard`.
+   */
+  requireTurn?: boolean
+  /**
+   * Slice BX: resolve a turn ticket to its thread and refuse a task that does
+   * not belong there. Throws `TaskError('invalid-input')` on violation.
+   */
+  turnGuard?: (taskId: string, turnId: string) => void
+  /**
+   * Slice BX: create submitted tasks parked (`waiting_approval`) so the worker
+   * cannot claim them before the host adopts them. Front desk only.
+   */
+  holdUntilAdopted?: boolean
 }
 
 /** Same ops database as governance/svcops/knowledge (single `ops.sqlite`, 15 §二). */
@@ -365,6 +381,21 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
     now,
     ...execExitCode === undefined ? {} : { execExitCode },
   })
+  // Slice BX: a front-desk control/rollback must be bound to the turn that
+  // asked for it. Missing ticket fails closed; a present one is resolved by
+  // the host-injected guard (thread ownership + latest inbound).
+  const assertTurn = (taskId: string, turnId: string | undefined): void => {
+    if (turnId === undefined || turnId === '') {
+      if (deps.requireTurn === true) {
+        throw new TaskError(
+          'invalid-input',
+          'task control needs turnId: the inbox id of the message being answered',
+        )
+      }
+      return
+    }
+    deps.turnGuard?.(taskId, turnId)
+  }
 
   register(defineTool({
     name: 'task_submit',
@@ -416,6 +447,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
       const task = deps.store.createTask({
         intent: args.intent,
         riskLevel: args.riskLevel as RiskLevel,
+        ...deps.holdUntilAdopted === true ? { holdReason: 'front-desk-draft' } : {},
         ...args.projectId === undefined ? {} : { projectId: args.projectId },
         ...args.conversationId === undefined ? {} : { conversationId: args.conversationId },
         ...args.sessionId === undefined ? {} : { sessionId: args.sessionId },
@@ -476,9 +508,10 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
 
   register(defineTool({
     name: 'task_control',
-    description: 'Drive one task (module ⑤): pause / resume / cancel / fail / verify / complete. Execution is started only by the worker claiming the task; `resume` merely re-queues a paused task, and approval is decided by the owner, never by this tool. `complete` runs the Verifier and only then allows succeeded; a failed or undecidable assertion refuses success. Terminal transitions write a receipt.',
+    description: 'Drive one task (module ⑤): pause / resume / cancel / fail / verify / complete. Execution is started only by the worker claiming the task; `resume` merely re-queues a paused task, and approval is decided by the owner, never by this tool. `complete` runs the Verifier and only then allows succeeded; a failed or undecidable assertion refuses success. Terminal transitions write a receipt. At the front desk pass `turnId` (the current turn ticket); the task must belong to that turn\'s thread.',
     parameters: {
       taskId: { type: 'string', required: true, description: 'Target task id.' },
+      turnId: { type: 'string', description: 'Turn ticket: inbox id of the inbound message being answered (required at the front desk).' },
       action: {
         type: 'string',
         required: true,
@@ -500,6 +533,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
       }],
     },
     async execute(args) {
+      assertTurn(args.taskId, args.turnId)
       const current = deps.store.getTask(args.taskId)
       if (current === null) throw new TaskError('invalid-task', `task ${args.taskId} not found`)
 
@@ -571,9 +605,10 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
 
   register(defineTool({
     name: 'task_rollback',
-    description: 'Undo a task\'s writes (module ⑤). With checkpointId: restore that one step; without: restore every pre-image the task captured. Explicit trigger only, never automatic. Touches only files the task wrote (R1, 11 §九·补 A); files the task created are reported but not deleted.',
+    description: 'Undo a task\'s writes (module ⑤). With checkpointId: restore that one step; without: restore every pre-image the task captured. Explicit trigger only, never automatic. Touches only files the task wrote (R1, 11 §九·补 A); files the task created are reported but not deleted. At the front desk pass `turnId` (the current turn ticket); the task must belong to that turn\'s thread.',
     parameters: {
       taskId: { type: 'string', required: true, description: 'Target task id.' },
+      turnId: { type: 'string', description: 'Turn ticket: inbox id of the inbound message being answered (required at the front desk).' },
       checkpointId: { type: 'string', description: 'Step to undo (⑤ task_checkpoints id). Omit for the whole task.' },
       reason: { type: 'string', description: 'Why (written to the event trail).' },
     },
@@ -586,6 +621,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
       }],
     },
     async execute(args) {
+      assertTurn(args.taskId, args.turnId)
       const port = deps.rollbackPort
       if (port === undefined) {
         throw new TaskError(
@@ -630,9 +666,39 @@ export function apply(ctx: ContextLike): void {
   if (ceiling !== '' && maxRisk === undefined) {
     ctx.logger?.warn?.(`[tasks] ignoring invalid DSH_WFXM_TASK_TOOL_MAX_RISK=${ceiling}`)
   }
+  // Slice BX: the front desk may control only tasks owned by the thread of the
+  // current inbound. The guard reads ①'s inbox/thread state from the same
+  // `ops.sqlite`; the worker never sets this flag and keeps the raw tools.
+  const guardFlag = (process.env.DSH_WFXM_TASK_TOOL_TURN_GUARD ?? '').trim().toLowerCase()
+  const guardEnabled = ['1', 'true', 'on'].includes(guardFlag)
+  let turnGuard: ((taskId: string, turnId: string) => void) | undefined
+  if (guardEnabled) {
+    const gatewayStore: GatewayStore = createGatewayStore(taskDbPath())
+    ctx.effect?.(() => () => gatewayStore.close())
+    turnGuard = (taskId, turnId) => {
+      const inbox = gatewayStore.getInbox(turnId)
+      if (inbox === null) throw new TaskError('invalid-input', `unknown turnId: ${turnId}`)
+      const threadId = inbox.threadId
+      if (threadId === null) throw new TaskError('invalid-input', `turn ${turnId} has no thread`)
+      const threadInbox = gatewayStore.listInbox({ threadId })
+      const latest = threadInbox[threadInbox.length - 1]
+      if (latest === undefined || latest.id !== turnId) {
+        throw new TaskError('invalid-input', `turnId ${turnId} is not the latest inbound in its thread`)
+      }
+      const owned = store
+        .listTaskThreads({ threadId })
+        .some((row) => row.taskId === taskId && row.releasedAt === null)
+      if (!owned) {
+        throw new TaskError('invalid-input', `task ${taskId} does not belong to thread ${threadId}`)
+      }
+    }
+    ctx.logger?.info?.('[tasks] turn guard enabled (control/rollback bound to thread)')
+  }
   registerTaskTools(ctx, {
     store,
     ...(only.length === 0 ? {} : { only }),
     ...(maxRisk === undefined ? {} : { maxRisk }),
+    ...(guardEnabled ? { requireTurn: true, holdUntilAdopted: true } : {}),
+    ...(turnGuard === undefined ? {} : { turnGuard }),
   })
 }

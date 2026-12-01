@@ -265,6 +265,19 @@ await check('BW: the say prompt carries the turn ticket and defers to the host d
     && !off.includes('say(text')
 })
 
+await check('BX: write tools teach task_control/task_rollback with the turn ticket', () => {
+  const on = buildDecisionPrompt({ text: '把刚才那个任务暂停', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_2' })
+  const off = buildDecisionPrompt({ text: '把刚才那个任务暂停', toolsEnabled: true })
+  return on.includes('task_control')
+    && on.includes('task_rollback')
+    && on.includes('task_control(taskId, action, turnId="inbox_2")')
+    && on.includes('task_rollback(taskId, turnId="inbox_2")')
+    && on.includes('明确要求')
+    && on.includes('任务必须属于本线程')
+    && !off.includes('task_control')
+    && !off.includes('task_rollback')
+})
+
 await check('the prompt carries recent history in order and tells the model to resolve references', () => {
   const prompt = buildDecisionPrompt({
     text: '那它现在呢？',

@@ -482,15 +482,32 @@ async function main() {
               // tool surface empty even then, so the flag alone reverts behavior.
               sdk: {
                 env: {
-                  DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools ? 'task_submit,task_status' : 'none',
+                  // Slice BX: write tools widen the task surface so the owner can
+                  // pause/resume/cancel/rollback from the chat; the turn guard keeps
+                  // every control bound to this thread's latest inbound.
+                  DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools
+                    ? frontdeskWriteTools
+                      ? 'task_submit,task_status,task_control,task_rollback'
+                      : 'task_submit,task_status'
+                    : 'none',
                   ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
+                  ...frontdeskWriteTools ? { DSH_WFXM_TASK_TOOL_TURN_GUARD: '1' } : {},
                   DSH_WFXM_GATEWAY_TOOL_ONLY: frontdeskWriteTools ? 'say' : 'none',
                   ...frontdeskWriteTools ? { DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN: '1' } : {},
                 },
               },
             })
-            if (frontdeskTools) log('front:tools', 'task_submit / task_status enabled')
-            if (frontdeskWriteTools) log('front:write-tools', 'say enabled (turn ticket)')
+            if (frontdeskTools) {
+              log(
+                'front:tools',
+                frontdeskWriteTools
+                  ? 'task_submit / task_status / task_control / task_rollback enabled'
+                  : 'task_submit / task_status enabled',
+              )
+            }
+            if (frontdeskWriteTools) {
+              log('front:write-tools', 'say + task_control / task_rollback enabled (turn ticket)')
+            }
             decideRunner = runner
             void runner
               .warm()

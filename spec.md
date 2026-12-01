@@ -3662,3 +3662,150 @@ BV 之后前台仍不能直接发消息：所有文字都靠 `{"action":"reply"}
 - **飞书网页版 owner 真机**：发「请调用 say 工具直接回我一句：收到」→ 路由 `reply`、outbox 仅 1 条 `say`
   （`sent`，`reply_to=om_x100b7fd27fe204a8c36228b636fc92a`）、`route_decisions` 1 行 `front-say:<outboxId>`，
   会话里只出现一条「收到」。验收行见 `docs/06 §六`（`2026.12.01-7`）。
+
+---
+
+# Slice BX Spec — 前台 `task_control` / `task_rollback`（回合票据 + 线程归属）（2026-12-01）
+
+> 状态：**实施中**。承接 BW：BW 让前台能自己回话，并用回合票据钉死“对谁说”；BX 让前台能在 owner
+> 明确要求时改变任务状态，但只能动“本线程自己的任务”。
+
+## 1. 问题
+
+BV/BW 之后，前台只有 `task_submit` / `task_status` / `say`。owner 在聊天里说「把刚才那个任务暂停一下」
+「取消它」「回滚这次改动」时，模型无处调用，只能 reply 让用户去别处操作；而如果直接开放
+`task_control` / `task_rollback`，任何一条消息都可能操作任意 task id——包括别的会话/线程的任务。
+
+## 2. 目标
+
+1. 前台在 `tools + write-tools` 都开启时，工具面扩为四个：`task_submit` / `task_status` /
+   `task_control` / `task_rollback`。
+2. `task_control` / `task_rollback` 带可选 `turnId`；前台强制必填，校验失败即拒绝（fail-closed）。
+3. 校验内容（同一 `ops.sqlite`）：
+   - `inbox` 存在该 `turnId`；
+   - 该 inbound 有 `thread_id`；
+   - 它是该线程**最新**的 inbound（旧票据不能重放）；
+   - ⑤ `task_threads` 里存在 `(threadId, taskId)` 且 `released_at IS NULL`（任务归属本线程且线程仍活跃）。
+4. 提示词只教“owner 明确要求才动任务”，并提供 `task_status` 查 id 的路径；不改决策 JSON 协议。
+5. 默认关闭：`DSH_WFXM_TASK_TOOL_TURN_GUARD` 未设时行为与 BX 前一致（全量 worker 不受影响）。
+
+## 3. 设计决策
+
+### X1 票据校验复用 gateway store，不新写 SQL
+
+`plugins/tasks/src/tools.ts` 的 `apply()` 在开关打开时用同一个 `taskDbPath()` 打开
+`createGatewayStore(...)`，只在 `turnGuard` 里读 `getInbox` / `listInbox`；因此
+`@dsh-wfxm/gateway` 从 `devDependencies` 提为 `dependencies`。不复制 inbox 语义，也不新增表。
+
+### X2 双闸：`requireTurn` 与 `turnGuard` 分离
+
+- `requireTurn: true`：参数层，缺 `turnId` 直接拒绝（与 `say` 一致）。
+- `turnGuard(taskId, turnId)`：语义层，越权/过期抛 `TaskError('invalid-input')`。
+  分开的原因：测试与 worker 可以只装其一，且参数校验/归属校验的错误信息不同。
+
+### X3 线程归属来自 ⑤，不信任模型自报
+
+`taskId` 由模型从 `task_status` 读取，但归属只认 `task_threads`：同线程历史任务可以控制，
+别的线程即使 id 正确也拒绝。`released_at` 非空表示线程已释放，同样拒绝。
+
+### X4 工具面仍由 env 白名单决定
+
+`DSH_WFXM_TASK_TOOL_ONLY` 仍是唯一注册闸：serve 在 write-tools 打开时扩为四工具，否则维持两工具；
+`DSH_WFXM_TASK_TOOL_TURN_GUARD=1` 只负责给这两个工具装校验。worker（无 `ONLY`）保持全量工具，
+不读 guard 开关。
+
+### X5 风险等级不变
+
+`task_control` / `task_rollback` 仍是 R1，前台 `DSH_WFXM_TASK_TOOL_MAX_RISK=R1` 无需调整；
+是否执行仍由 ⑤ 状态机裁决（例如 `complete` 要过 Verifier）。
+
+### X6 前台 submit 先“草稿泊车”，避免 worker 抢跑（真机暴露）
+
+生产实测发现：前台 `task_submit` 建出的任务在模型产出决策（~1s）之前就被常驻 worker claim 成
+`running`，宿主 `adoptTask` 只接受 `queued`，于是 `task-not-adoptable` → 降级规则前台再建一个任务
+（真实产生两条任务，其中一条没有线程绑定、回执无法投递）。
+
+修复：前台进程（`TURN_GUARD=1`）的 `task_submit` 用 `holdReason='front-desk-draft'` 创建：
+- `tasks.status = waiting_approval`，`plan.frontDeskDraft = true`，写 `task.waiting_approval` 事件；
+- worker 的 `claimTask` 只认 `queued`，因此不会抢到草稿；
+- 宿主 `adoptTask` 接受「`waiting_approval` + `frontDeskDraft`」这一种非 queued 状态，
+  一次性改为 `queued` 并 `json_remove` 掉标记；真正的审批 hold 仍不可被 adopt。
+- 若模型最终没回填 id / id 不可采纳，草稿停在 `waiting_approval`（不执行、不产生重复任务）。
+
+## 4. 改动清单
+
+1. `plugins/tasks/src/tools.ts`
+   - `TaskToolsDeps` 增加 `requireTurn?: boolean`、`turnGuard?: (taskId: string, turnId: string) => void`、
+     `holdUntilAdopted?: boolean`。
+   - `task_control` / `task_rollback` 参数加 `turnId`（可选），execute 开头调用
+     `assertTurn(taskId, turnId)`：`requireTurn` 且缺失 → 拒绝；有 `turnGuard` 且给了 `turnId` → 调用。
+   - `task_submit` 在 `holdUntilAdopted` 时以 `holdReason='front-desk-draft'` 创建（X6）。
+   - `description` 说明 `turnId` 来源与“只动本线程任务”。
+2. `plugins/tasks/src/store.ts`（X6）
+   - `CreateTaskInput.holdReason`：直接以 `waiting_approval` 插入并写 `task.waiting_approval` 事件；
+   - `adoptTask`：只额外接受「`waiting_approval` + `plan.frontDeskDraft`」，改 `queued` 并去掉标记。
+3. `plugins/tasks/src/tools.ts` `apply()`
+   - 读 `DSH_WFXM_TASK_TOOL_TURN_GUARD`（`1/true/on`）；打开时 `createGatewayStore(taskDbPath())`
+     + `ctx.effect` 关闭，构造 `turnGuard`（X1/X3 的四段校验），并开启 `requireTurn` / `holdUntilAdopted`。
+4. `plugins/tasks/package.json`
+   - `@dsh-wfxm/gateway` 移入 `dependencies`。
+5. `scripts/serve.mjs`
+   - `frontdeskWriteTools` 时 `DSH_WFXM_TASK_TOOL_ONLY=task_submit,task_status,task_control,task_rollback`
+     且 `DSH_WFXM_TASK_TOOL_TURN_GUARD=1`；日志改为四工具说明。
+6. `plugins/orchestrator/src/foreground.ts`
+   - `adopt()` 接受「`waiting_approval` + `frontDeskDraft`」并交给 `adoptTask` 转 `queued`。
+7. `plugins/orchestrator/src/prompt.ts`
+   - `toolsEnabled` 块的可用工具行按 `sayEnabled` 追加 control/rollback 用法（不新增编号规则）。
+8. 文档与测试见 §6。
+
+## 5. 边界
+
+- 不新增决策 JSON 动作；控制类操作由模型直接调工具，随后用 `say` 回话。
+- 不开放审批（`approve`）：审批仍只走审批卡。
+- 不改 `tasks` / `task_threads` / `inbox` schema。
+- 不把 `turnGuard` 装到 `task_submit` / `task_status`（前者由宿主收养，后者只读）。
+- worker / headless 路径行为不变。
+
+## 6. 验证
+
+| 套件 | 内容 |
+|---|---|
+| `verify-tasks` | 缺票拒绝、旧票拒绝、别线程拒绝、释放线程拒绝、同线程通过；`only` 四工具注册；草稿 `waiting_approval` 不可 claim、adopt 后转 `queued` 且标记移除 |
+| `verify-serve` | write-tools 打开时四工具 + guard env；关闭时两工具、无 guard |
+| `verify-orchestrator` | 提示含 control/rollback 用法与“明确要求才动任务” |
+| `verify-gateway` / `verify-host` | 回归（票据语义未改） |
+| 全局 | `node scripts/build.mjs`、`verify-all.mjs`、`check-style.mjs` |
+
+## 7. 发布与回滚
+
+- `release.mjs prepare/verify/switch` → `systemctl restart dsh-wfxm`。
+- 服务 `sdk` profile 已有 `@dsh-wfxm/tasks` / `@dsh-wfxm/gateway` bundle，无需新增安装步骤。
+- 实测：对同线程任务发「看一下任务 <id 或序号> 的状态」「暂停/恢复它」，模型 `task_status` 查 id →
+  `task_control(..., turnId=…)` → `say` 回话；再发「回滚」验证 `task_rollback`。
+- 回滚：`DSH_WFXM_FRONTDESK_WRITE_TOOLS=0` 重启 → 工具面回到两工具、`TURN_GUARD` 不再注入。
+
+## 8. 实施记录
+
+（实施完成后回写）
+
+### 8.1 实施记录（2026-12-01）
+
+- `tasks`：`TaskToolsDeps` 增 `requireTurn` / `turnGuard`；`task_control` / `task_rollback` 增 `turnId` 并前置
+  `assertTurn`；`apply()` 在 `DSH_WFXM_TASK_TOOL_TURN_GUARD=1` 时用同一 `ops.sqlite` 打开 ① store，校验
+  「票据存在 / `thread_id` 非空 / 最新 inbound / ⑤ `task_threads` 归属且未释放」；`@dsh-wfxm/gateway` 提为 dependency。
+- `serve`：write-tools 打开时 `TASK_TOOL_ONLY` 扩为四工具并注入 `TURN_GUARD=1`；日志改为四工具与
+  `say + task_control / task_rollback`。
+- `orchestrator`：提示词在 write-tools 下追加 control/rollback 用法与“明确要求才动任务”；
+  `foreground.adopt()` 接受前台草稿（`waiting_approval` + `frontDeskDraft`）并转 `queued`。
+- 真机暴露并修复：前台 `task_submit` 与 worker 抢跑导致 `task-not-adoptable` 与重复任务；草稿泊车后消除（X6）。
+- 验证：tasks **148**（新增 2 例：deps 契约、apply 端到端越权矩阵）、orchestrator **91**、gateway **161**、
+  host **77**、serve **14**；`verify:all` **57 passed / 0 failed / 1 advisory**；`check-style` 251 files；
+  `verify-docs` 23 files / 662 links。
+- 生产：release **2026.12.01-8 → -9**（-9 含抢跑修复），`/etc/dsh-wfxm/env` 保持
+  `FRONTDESK_TOOLS=1` / `FRONTDESK_WRITE_TOOLS=1`，重启日志为
+  `front:tools task_submit / task_status / task_control / task_rollback enabled` +
+  `front:write-tools say + task_control / task_rollback enabled (turn ticket)`。
+- 飞书网页版 owner 真机：建任务只产生 1 条（事件链 `created → waiting_approval → adopted → started`）；
+  「帮我验收任务 <id>」触发 `task_control(verify)` → 新增 `task.verified` 事件、`outbox` 1 条 `say`
+  正常回话。开关 `WRITE_TOOLS=0` 重启后回到两工具且无 write-tools 日志；恢复 `=1` 后四工具日志重现。
+- 真机暴露并修复（X6）：首轮 `task-not-adoptable` + 重复任务（一条无线程绑定）；草稿泊车后同场景只产生 1 条任务。

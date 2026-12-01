@@ -352,6 +352,9 @@ importers:
 
   plugins/tasks:
     dependencies:
+      '@dsh-wfxm/gateway':
+        specifier: workspace:*
+        version: link:../gateway
       '@dsh-wfxm/redact':
         specifier: workspace:*
         version: link:../redact
@@ -365,9 +368,6 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: 0.2.1-rc.2
         version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
-      '@dsh-wfxm/gateway':
-        specifier: workspace:*
-        version: link:../gateway
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0

@@ -2452,3 +2452,68 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - 飞书网页版 owner 真机：发「请调用 say 工具直接回我一句：收到」→ 路由 `reply`、outbox 仅 1 条 `say`（`sent`，
   `reply_to=om_x100b7fd27fe204a8c36228b636fc92a`）、`route_decisions` 1 行 `front-say:`，会话只出现一条「收到」。
   验收勾选见 `docs/06 §六`（`2026.12.01-7`）。
+
+---
+
+# Slice BX — 前台 task_control / task_rollback（回合票据 + 线程归属）
+
+## BX1 设计
+
+- [x] `spec.md` 追加 Slice BX Spec（X1–X5：复用 gateway store、双闸、⑤ 归属、env 白名单、R1 不变）
+
+## BX2 tasks 工具
+
+- [x] `TaskToolsDeps` 增加 `requireTurn` / `turnGuard` / `holdUntilAdopted`
+- [x] `task_control` / `task_rollback` 增加 `turnId`，execute 前置校验
+- [x] `apply()` 读 `DSH_WFXM_TASK_TOOL_TURN_GUARD`，打开 gateway store 构造四段 guard
+- [x] `package.json`：`@dsh-wfxm/gateway` 提为 dependencies
+- [x] 抢跑修复：`CreateTaskInput.holdReason` 草稿泊车 + `adoptTask` 接受 `waiting_approval` 草稿
+
+## BX3 接线与提示
+
+- [x] `serve.mjs`：write-tools 打开时四工具白名单 + `TURN_GUARD=1`；日志
+- [x] `prompt.ts`：可用工具行追加 control/rollback 用法与“明确要求才动任务”
+- [x] `foreground.adopt()`：接受草稿并转 `queued`
+
+## BX4 测试
+
+- [x] `verify-tasks`：缺票/旧票/别线程/已释放/同线程通过、四工具注册、草稿不可 claim/adopt 转 queued（148）
+- [x] `verify-serve`：开关依赖回归（14）
+- [x] `verify-orchestrator`：提示含 control/rollback 用法（91）
+- [x] `verify-gateway`（161）/ `verify-host`（77）回归
+
+## BX5 文档
+
+- [x] `docs/15`（任务工具与回合票据）、`docs/16 §12.150`、`docs/17 §二`、`AGENTS §4`、`docs/06 §六`
+- [x] `spec.md` / `tasks.md` 状态与验证记录、`deploy/systemd/dsh-wfxm.env.example`
+
+## BX6 发布与实测
+
+- [x] build / verify:all（57 passed）/ check-style（251）/ verify-docs（23 files, 662 links）
+- [x] release prepare/verify/switch（`2026.12.01-8` → `-9`）→ 重启 → 飞书网页版实测（查状态、验收）
+- [x] 开关回滚 → 恢复 → 提交推送（不提交 `eval/latest.json`）
+
+### BX 验证记录（2026-12-01）
+
+| 套件 | 结果 |
+|---|---|
+| tasks | 148 ✅（+2：deps 契约、apply 越权矩阵 + 草稿泊车） |
+| orchestrator | 91 ✅ |
+| gateway | 161 ✅ |
+| host | 77 ✅ |
+| serve | 14 ✅ |
+| verify:all | 57 passed · 0 failed · 1 advisory |
+| check-style | 251 files ok |
+| verify-docs | 23 files / 662 links / 100 env / 59 suites |
+
+发布：`2026.12.01-8`（首个含 BX）→ `2026.12.01-9`（补抢跑修复）→ 重启 active，
+日志 `front:tools task_submit / task_status / task_control / task_rollback enabled` +
+`front:write-tools say + task_control / task_rollback enabled (turn ticket)`。
+
+真机（飞书网页版 owner）：
+- 发「帮我建个任务：检查 /tmp/bx-probe.txt 是否存在」→ 只产生 **1 个**任务，事件链
+  `task.created → task.waiting_approval → task.adopted → task.started`（草稿泊车生效，无重复任务）。
+- 发「帮我验收任务 01a2305f-d543…」→ 新增 `task.verified`，`outbox` 1 条 `say` 回话；
+  说明 `task_control(verify)` 被 guard 接受（任务归属本线程、票据为最新 inbound）。
+- 修复前同场景：`orchestrator-fallback: task-not-adoptable`，且多建一条无线程绑定的任务（已由草稿泊车消除）。
+- 开关 `DSH_WFXM_FRONTDESK_WRITE_TOOLS=0` 重启 → 只剩两工具、无 `front:write-tools`；恢复 `=1` → 四工具日志重现。

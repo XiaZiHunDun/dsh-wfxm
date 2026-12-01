@@ -944,6 +944,15 @@
   `DSH_WFXM_GATEWAY_TOOL_ONLY=none`，profile 可保留）。
   `task_control` / `task_rollback` 仍需「任务归属当前线程」的跨 store 校验，留待下一片。
   验证：gateway 161、orchestrator 90、host 77、serve 14；飞书 owner 真机（release `2026.12.01-7`）只回一条。
+- **切片 BX 已落地（2026-12-01）：前台 `task_control` / `task_rollback` 与线程归属** ——
+  write-tools 打开时任务工具面扩为 `task_submit` / `task_status` / `task_control` / `task_rollback`，
+  两个控制工具强制带本轮 `turnId`（缺票即拒绝）。`tasks` 的 `apply()` 在 `DSH_WFXM_TASK_TOOL_TURN_GUARD=1`
+  时用同一 `ops.sqlite` 打开 ① store，校验「票据存在 / 有线程 / 是该线程最新 inbound / ⑤ `task_threads`
+  里该任务仍归属本线程且未释放」，任一不满足 `invalid-input`。提示词只教 owner 明确要求时才动任务；
+  审批仍只走审批卡。前台 `task_submit` 改草稿泊车（`waiting_approval` + `plan.frontDeskDraft`），宿主 adopt
+  才转 `queued`，修掉 worker 抢跑导致的 `task-not-adoptable` 与重复任务。
+  开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 全量工具面不变。
+  验证：tasks 148、orchestrator 91、gateway 161、host 77、serve 14。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 

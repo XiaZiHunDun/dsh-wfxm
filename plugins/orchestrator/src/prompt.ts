@@ -153,11 +153,16 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     ...toolsEnabled
       ? [
           '',
-          '可用工具：task_submit / task_status（task_status 只读）。',
+          sayEnabled
+            ? '可用工具：task_submit / task_status（只读）/ task_control / task_rollback。'
+            : '可用工具：task_submit / task_status（task_status 只读）。',
           ...sayEnabled
             ? [
                 `say 可直接回话：say(text, turnId="${context.turnId ?? ''}")；turnId 必须原样使用上面的「本轮回合票据」，不能换成别的值。`,
                 '用 say 说完后仍输出 reply（宿主按票据去重，不会重复发送）；需要分段回复可以多次 say。',
+                `改任务：先用 task_status 查到 id，再调 task_control(taskId, action, turnId="${context.turnId ?? ''}")，action 只取 pause / resume / cancel / verify / complete。`,
+                `回滚：task_rollback(taskId, turnId="${context.turnId ?? ''}")。`,
+                '只有 owner 明确要求「暂停 / 恢复 / 取消 / 现在验收 / 回滚」时才调用；只是询问状态就用 say 回答。任务必须属于本线程，否则工具会拒绝。',
               ]
             : [],
           '建任务必须先调 task_submit（intent 一句话，riskLevel 只能是 R0 或 R1），再把返回的 id 原样填进 taskId；没有 taskId 的 task 会被拒绝。',

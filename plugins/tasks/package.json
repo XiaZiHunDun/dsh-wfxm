@@ -26,13 +26,13 @@
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2"
   },
   "dependencies": {
+    "@dsh-wfxm/gateway": "workspace:*",
     "@dsh-wfxm/redact": "workspace:*",
     "@dsh-wfxm/sql-migrate": "workspace:*",
     "better-sqlite3": "^13.0.3"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
-    "@dsh-wfxm/gateway": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.10.0",
     "typescript": "^5.9.3"
