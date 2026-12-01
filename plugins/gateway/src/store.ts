@@ -721,6 +721,10 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   const listDecisionsAll = db.prepare(
     'SELECT * FROM route_decisions ORDER BY created_at ASC, rowid ASC',
   )
+  /** Slice CE (P2-1): one trigger gets exactly one disposition. */
+  const findDecisionByTrigger = db.prepare(
+    'SELECT * FROM route_decisions WHERE trigger_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1',
+  )
   const listDecisionsByTrigger = db.prepare(
     'SELECT * FROM route_decisions WHERE trigger_id = ? ORDER BY created_at ASC, rowid ASC',
   )
@@ -1246,6 +1250,10 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         && typeof input.confidence !== 'number') {
         throw new GatewayError('invalid-input', 'confidence must be a number')
       }
+      // Slice CE (P2-1): dispositions are append-only and idempotent per trigger.
+      // A second call (retry, duplicate delivery) must not double-audit the turn.
+      const existing = findDecisionByTrigger.get(triggerId) as DecisionRow | undefined
+      if (existing !== undefined) return toDecision(existing)
       const decision: RouteDecision = {
         id: uuidv7(),
         triggerId,

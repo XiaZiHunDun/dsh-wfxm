@@ -5,6 +5,7 @@
  * 日程只存在服务器本地库中；飞书仅是对话渠道，模型看不到任何日历 API。
  */
 
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createCalendarStore, defaultCalendarDbPath, type CalendarStore } from './store.js'
 import {
@@ -132,6 +133,19 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
   if (registry === undefined) {
     throw new Error('calendar: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
+
+  // Slice CF (P2-2): schema + risk + port are mandatory on every tool.
+  const register = (tool: ToolDefinition): void => {
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`calendar: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((CALENDAR_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`calendar: tool ${tool.name} has no risk baseline`)
+    }
+    if ((CALENDAR_TOOL_PORT as string) === '') throw new Error(`calendar: tool ${tool.name} has no port`)
+    registry.register(tool)
+  }
   const approverOf = deps.approval ?? (() => ctx.get?.('approval') as ApprovalServiceLike | undefined)
   const now = deps.now ?? (() => new Date())
 
@@ -169,7 +183,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
     }
   }
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'calendar_events',
     description: 'List events stored on this server in a read-only window. Returns event_id/summary/start/end/location; never creates, updates or invites anyone.',
     parameters: {
@@ -210,7 +224,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'calendar_create',
     description: 'Create one event in the server-side calendar. Requires explicit user approval (R2); nothing is written without it. Title/start/end must come verbatim from the task instruction; no attendees are invited.',
     parameters: {
@@ -240,7 +254,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'calendar_update',
     description: 'Update one event in the server-side calendar. Requires explicit user approval (R2). Only the fields given are changed; at least one of summary/start/end/description/location is required.',
     parameters: {

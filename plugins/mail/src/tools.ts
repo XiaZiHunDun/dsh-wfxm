@@ -5,6 +5,7 @@
  * 未配置邮箱时返回可读错误，不影响其他工具。
  */
 
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_ARCHIVE_FOLDER,
@@ -448,6 +449,19 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
   if (registry === undefined) {
     throw new Error('mail: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
+
+  // Slice CF (P2-2): schema + risk + port are mandatory on every tool.
+  const register = (tool: ToolDefinition): void => {
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`mail: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((MAIL_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`mail: tool ${tool.name} has no risk baseline`)
+    }
+    if ((MAIL_TOOL_PORT as string) === '') throw new Error(`mail: tool ${tool.name} has no port`)
+    registry.register(tool)
+  }
   const loadConfig = deps.config ?? (() => readMailAccount())
   const doSearch = deps.search ?? (async (request, options) => searchMail(request, options))
   const doRead = deps.read ?? (async (request, options) => readMail(request, options))
@@ -476,7 +490,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     return result.account
   }
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_search',
     description: 'Search recent messages in the read-only INBOX and return metadata (uid/date/from/subject/size/seen). Read-only: nothing is marked, moved or deleted.',
     parameters: {
@@ -500,7 +514,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_digest',
     description: 'Read-only digest of recent INBOX metadata, grouped into needs-reply / needs-action / FYI. Does not read bodies, send, move or delete anything.',
     parameters: {
@@ -518,7 +532,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_read',
     description: 'Read one message by uid from the read-only INBOX. Body is plain text (HTML stripped) and truncated to maxChars; attachments are listed, never downloaded.',
     parameters: {
@@ -535,7 +549,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_archive',
     description: 'Move messages from INBOX to the archive folder. Requires explicit user approval on every call (R2): nothing is moved when approval is missing, rejected or cancelled. Never deletes, sends or marks messages read.',
     parameters: {
@@ -618,7 +632,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     }
   }
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_draft',
     description: 'Save a plain-text draft to the mailbox Drafts folder. Requires explicit user approval (R2); nothing is written without it. Single recipient, no attachments, never sends.',
     parameters: {
@@ -639,7 +653,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mail_send',
     description: 'Send one plain-text email (R3). Requires explicit user approval on every call; the approval reason echoes recipient, subject and body. The recipient/subject/body must come verbatim from the task instruction. No attachments or multiple recipients.',
     parameters: {

@@ -352,6 +352,19 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
   if (registry === undefined) {
     throw new Error('knowledge: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
+
+  // Slice CF (P2-2): schema + risk + port are mandatory on every tool.
+  const register = (tool: ToolDefinition): void => {
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`knowledge: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((MEMORY_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`knowledge: tool ${tool.name} has no risk baseline`)
+    }
+    if ((MEMORY_TOOL_PORT as string) === '') throw new Error(`knowledge: tool ${tool.name} has no port`)
+    registry.register(tool)
+  }
   const now = deps.now ?? (() => new Date())
   const provider: MemoryProvider = deps.provider ?? createLocalMemoryProvider({
     store: deps.store,
@@ -360,7 +373,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
   })
   const providerName: MemoryProviderName = provider.name
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_facts',
     description: 'Query live fact cards (module ⑥): superseded rows are excluded. Filter by scope, project, subject and predicate. Read-only.',
     parameters: {
@@ -412,7 +425,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_remember',
     description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference writes a local fact in the default deployment; when the agent-rag provider is active it is recorded there instead (dsh owns preferences only in local mode). Pass `supersedes` to replace an existing fact; rows are never deleted.',
     parameters: {
@@ -521,7 +534,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_recall',
     description: 'Recall memory through the active provider: local fact cards by default, agent-rag records when DSH_WFXM_MEMORY_PROVIDER=agent-rag. Read-only. Use this before asking the owner to repeat a preference or project convention.',
     parameters: {
@@ -551,7 +564,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_feedback',
     description: 'Report whether injected memory was useful. agent-rag records adoption/correction/dismissal per record id; the local provider has no recall scoring and returns accepted=0 with a reason. Read-only by design (it never rewrites facts).',
     parameters: {
@@ -585,7 +598,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_propose',
     description: 'Propose one fact for the owner to confirm (G5 memory maintenance). Use this for inferred or observed facts the owner has not explicitly asked to store; when the owner already said "记住 X", write it with mem_remember instead. Nothing is written now: tell the owner the proposal id, and when they answer "记住 <id>"/"不记 <id>" call mem_resolve. An identical live fact returns duplicate; a different live value returns conflict and will supersede on confirm; two or more different live values must be cleaned up first.',
     parameters: {
@@ -714,7 +727,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_proposals',
     description: 'List pending memory proposals (G5). Read-only; expired proposals are marked expired before listing. The owner confirms with mem_resolve using these ids.',
     parameters: {
@@ -755,7 +768,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_resolve',
     description: 'Resolve one pending memory proposal (G5) after the owner answers in chat. confirm re-runs the same write gate as mem_remember (probe contradiction keeps the old fact); reject writes nothing. Only pending proposals can be resolved; expired ones stay expired.',
     parameters: {
@@ -842,7 +855,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'mem_health',
     description: 'Run the fact health check (A2): conflicts / expired / no-source / orphan / stale, plus the review candidates that have not been injected for 30 days (D19-4). Read-only; staleness is reported, never auto-superseded.',
     parameters: {},

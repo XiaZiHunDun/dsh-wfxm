@@ -1260,6 +1260,14 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   ): void {
     const threadId = result.thread?.id ?? null
     const replyToMsgId = result.inbox.replyToMsgId ?? null
+    // Slice CE (P2-1): `/diag` returns before the shared turn branch, so its
+    // disposition is recorded here (owner or denied).
+    gateway.appendRouteDecision({
+      triggerId: result.inbox.id,
+      action: 'accept',
+      reason: `diag:${command.kind}`,
+      threadId,
+    })
     const reply = (text: string, suffix: string): void => {
       gateway.enqueueOutbox({
         topic: 'say',
@@ -2093,6 +2101,50 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     }
 
     if (result.duplicate || (suggestionCommand === null && result.target.kind !== 'orchestrator')) {
+      // Slice CE (P2-1): every trigger ends with exactly one disposition, even
+      // when the turn never reaches the model (duplicate, anchored supplement,
+      // control, approval, project/eval/diag command).
+      let dispositionAction: RouteAction = 'ignore'
+      let dispositionReason = `ignored:${result.target.kind}`
+      if (result.duplicate) {
+        dispositionReason = 'ignored:duplicate'
+      } else {
+        switch (result.target.kind) {
+          case 'task':
+            dispositionAction = result.relay?.enqueued === true ? 'attach' : 'ignore'
+            dispositionReason = result.relay?.enqueued === true ? 'attached:task' : 'ignored:task'
+            break
+          case 'control':
+            dispositionAction = result.target.command === 'halt' ? 'stop' : 'accept'
+            dispositionReason = `control:${result.target.command}`
+            break
+          case 'approval':
+            dispositionAction = 'accept'
+            dispositionReason = `approval:${result.approval?.ok === true ? 'settled' : 'refused'}`
+            break
+          case 'project':
+            dispositionAction = 'accept'
+            dispositionReason = `project:${result.target.command}`
+            break
+          case 'eval':
+            dispositionAction = 'accept'
+            dispositionReason = `eval:${result.target.command}`
+            break
+          case 'ask':
+            dispositionAction = 'ask'
+            dispositionReason = 'ask:ambiguous-project'
+            break
+          case 'none':
+            dispositionReason = 'ignored:none'
+            break
+        }
+      }
+      gateway.appendRouteDecision({
+        triggerId: result.inbox.id,
+        action: dispositionAction,
+        reason: dispositionReason,
+        threadId: result.thread?.id ?? null,
+      })
       // An anchored message on a live task is routed by ① straight to ⑤; that
       // path used to end here with the input parked forever (Slice AO).
       if (result.target.kind === 'task' && !result.duplicate && result.relay?.enqueued === true
@@ -2166,19 +2218,17 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       }
     }
 
-    // A turn with a note is recorded, not hidden (AR13): either the front desk
-    // fell back to the rule path, or it answered locally without the model.
-    // Slice CD (P1-3): an answer's evidence refs are audited even without a note.
+    // Slice CE (P2-1): a model/rule turn also always leaves one disposition.
+    // Slice CD (P1-3): an answer's evidence refs are audited alongside it.
     const turnEvidence = turn.action === 'reply' ? turn.evidenceRefs : undefined
-    if (turn.note !== undefined || (turnEvidence !== undefined && turnEvidence.length > 0)) {
-      gateway.appendRouteDecision({
-        triggerId: result.inbox.id,
-        action: TURN_ROUTE_ACTION[turn.action],
-        reason: turn.note ?? 'decision:reply',
-        threadId: result.thread?.id ?? null,
-        ...(turnEvidence === undefined ? {} : { evidenceRefs: turnEvidence }),
-      })
-    }
+    gateway.appendRouteDecision({
+      triggerId: result.inbox.id,
+      action: TURN_ROUTE_ACTION[turn.action],
+      reason: turn.note
+        ?? (turn.action === 'none' ? `ignored:${turn.reason}` : `decision:${turn.action}`),
+      threadId: result.thread?.id ?? null,
+      ...(turnEvidence === undefined ? {} : { evidenceRefs: turnEvidence }),
+    })
 
     // Deferred wake notice: the foreground answered without starting a task
     // (reply / reminder / none), so the refusal still needs its own line.

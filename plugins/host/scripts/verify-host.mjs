@@ -820,6 +820,19 @@ await check('CD: a reply carries evidenceRefs into route_decisions and the outbo
     && sayRow.payload.evidenceRefs.join(',') === evidenceRefs.join(',')
 })
 
+await check('CE: a turn that does nothing still records one disposition', async () => {
+  const { host } = makeHost({
+    options: { foreground: () => ({ action: 'none', reason: 'no-action' }) },
+  })
+  await pair(host)
+  const { result } = await say(host, '随便看看')
+  const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+  host.close()
+  return decisions.length === 1
+    && decisions[0].action === 'ignore'
+    && decisions[0].reason === 'ignored:no-action'
+})
+
 // ---- G2：Verifier 闸收紧后的两条终态 -------------------------------------------------
 
 await check('a failing assertion turns an executor success into a failed task', async () => {

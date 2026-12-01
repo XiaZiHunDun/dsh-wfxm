@@ -182,8 +182,21 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
   // front desk (`only: ['say']`). Filtering at registration keeps the surface
   // small instead of relying on the prompt.
   const allowed = deps.only === undefined ? null : new Set(deps.only)
+  // Slice CF (P2-2): no tool may register without schema, risk and port.
+  // A missing entry is a wiring bug, so fail at startup instead of letting the
+  // model discover a half-registered surface.
   const register = (tool: ToolDefinition): void => {
     if (allowed !== null && !allowed.has(tool.name)) return
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`gateway: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((GATEWAY_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`gateway: tool ${tool.name} has no risk baseline`)
+    }
+    if ((GATEWAY_TOOL_PORT as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`gateway: tool ${tool.name} has no port`)
+    }
     registry.register(tool)
   }
 

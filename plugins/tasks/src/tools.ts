@@ -374,7 +374,17 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
   }
   const now = deps.now ?? (() => new Date())
   const register = (tool: ToolDefinition): void => {
-    if (deps.only === undefined || deps.only.includes(tool.name)) registry.register(tool)
+    if (deps.only !== undefined && !deps.only.includes(tool.name)) return
+    // Slice CF (P2-2): schema + risk + port are mandatory.
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`tasks: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((TASK_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`tasks: tool ${tool.name} has no risk baseline`)
+    }
+    if ((TASK_TOOL_PORT as string) === '') throw new Error(`tasks: tool ${tool.name} has no port`)
+    registry.register(tool)
   }
   const verifyContext = (execExitCode?: number | null): VerifyContext => ({
     ...deps.verify,

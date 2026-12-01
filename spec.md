@@ -4469,3 +4469,55 @@ if (outcome.status === 'failed' && outcome.failure === 'budget_exceeded') {
 - 证据只做引用（字符串），不读取/校验 locator 指向；不做可信度评分。
 - 只加列，旧行空数组；回滚 = 切回上一 release，旧代码不读新列无影响。
 - 真机抽测并入最后一批：一条带证据的 ready 回执、一条无证据 ready 回执。
+
+# Slice CE Spec — Disposition 全覆盖（P2-1，2026-12-01）
+
+> 目标：每条 Trigger 恰有一个去向，审计可按 trigger 回放；重复投递/重试不重复记账。
+
+## 1. 契约
+
+- `route_decisions.trigger_id` 逻辑唯一：`appendRouteDecision` 先查同 trigger 的既有行，存在即原样返回，
+  不新增行；仍是只追加表。
+- 宿主在每条入站消息的所有出口都写且只写一条 disposition：
+  - duplicate → `ignore / ignored:duplicate`
+  - task 补充 → `attach / attached:task`；未入队 → `ignore / ignored:task`
+  - control → `stop / control:halt` 或 `accept / control:<command>`
+  - approval → `accept / approval:settled|refused`
+  - project/eval → `accept / <kind>:<command>`；ask → `ask / ask:ambiguous-project`
+  - `/diag` → `accept / diag:<kind>`（该路径提前返回）
+  - 模型/规则 turn → `TURN_ROUTE_ACTION[action]`，reason=`note` 或 `decision:<action>`；
+    `none` → `ignore / ignored:<reason>`
+- 证据（Slice CD）随 reply 一起写入，不另起一行。
+
+## 2. 测试与验收
+
+| 套件 | 用例 |
+|---|---|
+| `verify-gateway` | 同 trigger 二次 append 返回同一行且总数不变 |
+| `verify-host` | `none` turn 仍记录一条 `ignore`；既有 control/approval/duplicate 用例不回归 |
+
+验收：对任一 inbox.id，`route_decisions` 恰有一行；重复投递不产生第二行。
+
+# Slice CF Spec — 工具注册三件套自检（P2-2，2026-12-01）
+
+> 目标：schema（name/description/parameters）、风险基线、端口任一缺失即拒绝注册；风险/端口表与工具同包可审计。
+
+## 1. 落点
+
+六个注册工具的能力包：`gateway`、`tasks`、`mail`、`calendar`、`knowledge`、`svcops`。
+
+- 每个 `registerXxxTools` 内部统一走本地 `register(tool)`：
+  1. `name` 非空、`description` 非空、`parameters` 存在；
+  2. `*_TOOL_RISK[tool.name]` 必须存在；
+  3. `*_TOOL_PORT` 必须非空（单端口包）或 `*_TOOL_PORT[tool.name]` 存在（gateway）。
+- 校验失败抛错，注册中止（启动自检第 4 步）。
+- 风险/端口表继续与工具同文件导出，便于审计；`only` 过滤在校验之前，跳过未注册工具。
+
+## 2. 测试与验收
+
+| 套件 | 用例 |
+|---|---|
+| `verify-gateway` | 每个已注册工具都有 schema/risk/port |
+| 既有六包套件 | 注册路径全部执行；缺表会直接抛错使套件失败 |
+
+验收：临时删掉任一 risk 条目 → 对应套件在注册阶段失败，而不是静默少工具。

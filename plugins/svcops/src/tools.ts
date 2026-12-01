@@ -383,6 +383,19 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
   if (registry === undefined) {
     throw new Error('svcops: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
+
+  // Slice CF (P2-2): schema + risk + port are mandatory on every tool.
+  const register = (tool: ToolDefinition): void => {
+    if (tool.name === '' || tool.description === undefined || tool.description === ''
+      || tool.parameters === undefined) {
+      throw new Error(`svcops: tool ${tool.name || '(unnamed)'} has no schema`)
+    }
+    if ((SVC_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
+      throw new Error(`svcops: tool ${tool.name} has no risk baseline`)
+    }
+    if ((SVC_TOOL_PORT as string) === '') throw new Error(`svcops: tool ${tool.name} has no port`)
+    registry.register(tool)
+  }
   const adapters = deps.adapters ?? (deps.adapter === undefined ? [createSystemdAdapter()] : [deps.adapter])
   const detections = new Map(adapters.map((adapter) => [adapter, makeDetection(adapter)]))
   const detectOf = (adapter: SvcOpsPort): (() => Promise<boolean>) =>
@@ -390,7 +403,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
   const ensureAvailable = (adapter: SvcOpsPort): Promise<void> =>
     makeAvailabilityCheck(detectOf(adapter), adapter.runtime)()
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'svc_list',
     description: `List the services managed by dsh-wfxm: systemd units (${DEFAULT_UNIT_PREFIX}*) or docker containers (${DEFAULT_CONTAINER_PREFIX}*, both label-gated). Read-only.`,
     parameters: {},
@@ -421,7 +434,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'svc_status',
     description: 'Show the current state of one managed service (systemd unit or docker container). Read-only.',
     parameters: { unit: UNIT_PARAMETER },
@@ -449,7 +462,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'svc_logs',
     description: 'Read the latest journal/docker log lines of one managed service (1-500 lines). Read-only.',
     parameters: {
@@ -480,7 +493,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
   const thresholds = deps.thresholds ?? DEFAULT_THRESHOLDS
   const expectedPorts = deps.expectedPorts ?? []
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'svc_inspect',
     description: `Run the minimal safe host inspection (${DEFAULT_CHECKLIST_ID}): disk, memory, load per core, failed units, listening ports, log error rate. Read-only; the report is appended to the inspections table, graded into silent/digest/immediate (G6), and immediate findings are pushed through the notify port when one is configured (repeat pushes for the same host are suppressed inside the quiet window).`,
     parameters: {},
@@ -539,7 +552,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'svc_report',
     description: 'Summarize host inspections over a window (1-168h, default 24): run count, status/alert distribution and de-duplicated findings, newest first. Read-only (G3).',
     parameters: {
@@ -566,7 +579,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
 
   const registerAction = (action: SvcAction, description: string): void => {
     const toolName = `svc_${action}`
-    registry.register(defineTool({
+    register(defineTool({
       name: toolName,
       description: `${description} ${ACTION_RISK_DESCRIPTION}`,
       parameters: { unit: UNIT_PARAMETER },

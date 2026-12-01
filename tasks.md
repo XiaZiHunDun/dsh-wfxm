@@ -2720,3 +2720,22 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] 更新 `docs/15`、`docs/23`、`docs/06`、`docs/16`、spec/tasks
 - [x] release `2026.12.01-17` → 重启 → 确认 N-1 可回滚 → 提交（不提交 `eval/latest.json`）
 - [ ] 真机抽测并入最后一批（有证据/无证据 ready 回执）
+
+## CE Disposition 全覆盖
+
+- [x] gateway：`appendRouteDecision` 同 trigger 幂等
+- [x] host：duplicate/task/control/approval/project/eval/ask/diag/none 全部写 disposition
+- [x] host：每个 turn 无条件写一条（保留 evidenceRefs）
+- [x] `verify-gateway` 幂等用例 + `verify-host` none 用例
+
+## CF 工具注册三件套自检
+
+- [x] gateway/tasks/mail/calendar/knowledge/svcops 的 `register` 校验 schema/risk/port
+- [x] `verify-gateway` 覆盖三件套完整性
+- [x] 全量回归 `verify:all` / `check-style` / `verify-docs`
+
+## CG 文档与发布
+
+- [x] 更新 `docs/15`、`docs/23`、`docs/06`、`docs/16`、spec/tasks
+- [x] release `2026.12.01-18` → 重启 → 确认 N-1 可回滚 → 提交（不提交 `eval/latest.json`）
+- [ ] 真机抽测并入最后一批（每条消息恰一条 disposition、注册自检）

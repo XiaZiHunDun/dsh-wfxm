@@ -3625,6 +3625,14 @@ await check('registers say / thread_lookup / disposition_record / outbox_retry w
     && GATEWAY_TOOL_PORT.outbox_retry === 'Gateway'
 })
 
+await check('CF: every registered tool has schema, risk and port', () => {
+  return registered.every((tool) => tool.name !== ''
+    && typeof tool.description === 'string' && tool.description !== ''
+    && tool.parameters !== undefined
+    && GATEWAY_TOOL_RISK[tool.name] !== undefined
+    && GATEWAY_TOOL_PORT[tool.name] !== undefined)
+})
+
 await check('say enqueues into the outbox instead of delivering directly', async () => {
   const value = await tools.get('say').execute({
     text: '磁盘用了 71%',
@@ -3680,10 +3688,28 @@ await check('thread_lookup accepts a chat-only lookup and refuses to guess', asy
     && refused
 })
 
+await check('CE: a trigger gets exactly one disposition (append is idempotent)', () => {
+  const first = toolStore.appendRouteDecision({
+    triggerId: 'trig_ce',
+    action: 'ignore',
+    reason: 'ignored:duplicate',
+  })
+  const second = toolStore.appendRouteDecision({
+    triggerId: 'trig_ce',
+    action: 'accept',
+    reason: 'decision:answer',
+  })
+  const rows = toolStore.listRouteDecisions({ triggerId: 'trig_ce' })
+  return rows.length === 1
+    && second.id === first.id
+    && second.action === 'ignore'
+    && second.reason === 'ignored:duplicate'
+})
+
 await check('disposition_record appends a decision with its reason', async () => {
   const before = toolStore.listRouteDecisions().length
   const value = await tools.get('disposition_record').execute({
-    triggerId: 'trig_t',
+    triggerId: 'trig_t2',
     action: 'attach',
     reason: 'owner followed up on task task_t',
     threadId: 'thr_t',
