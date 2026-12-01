@@ -2380,7 +2380,7 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 | orchestrator | 88 ✅ |
 | verify:all | 57 passed · 0 failed · 1 advisory（既有 preimages） |
 
-发布：`2026.12.01-4` → 服务 `sdk` profile 挂 `@dsh-wfxm/tasks` → `DSH_WFXM_FRONTDESK_TOOLS=1`
+发布：`2026.12.01-5`（同一提交）→ 服务 `sdk` profile 挂 `@dsh-wfxm/tasks` → `DSH_WFXM_FRONTDESK_TOOLS=1`
 → 日志 `front:tools task_submit / task_status enabled`。隔离库端到端：
 `task_submit` → `{"action":"task","taskId":…}` → `adoptTask`（`originMsgId`/`correlationId`/线程绑定）
 → 单任务 `task.created + task.adopted` → ack 出站。开关 `=0` 重启无工具面（任务数 0），恢复后正常。
