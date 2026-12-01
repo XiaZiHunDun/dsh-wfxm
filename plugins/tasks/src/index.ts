@@ -42,6 +42,8 @@ export type { AssertionValidationOptions, PreparedAssertion } from './assertions
 export { MAX_ASSERTIONS, prepareAssertion, prepareAssertions } from './assertions.js'
 export type { RiskPlan } from './risk.js'
 export { isCalendarWriteIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk } from './risk.js'
+export type { TaskSubmitInput, TaskSubmitPort, TaskSubmitResult } from './frontdesk.js'
+export { createFrontDeskTaskSubmit } from './frontdesk.js'
 export type { TaskDigest, TaskDigestCounts, TaskDigestWindow } from './digest.js'
 export { summarizeTaskDigest } from './digest.js'
 export type {

@@ -101,7 +101,7 @@ import {
   readTraceHealthConfig,
   spawnRunner,
 } from '@dsh-wfxm/svcops'
-import { createIsolationResolver, summarizeTaskDigest } from '@dsh-wfxm/tasks'
+import { createFrontDeskTaskSubmit, createIsolationResolver, summarizeTaskDigest } from '@dsh-wfxm/tasks'
 import {
   AlreadyRunningError,
   EXIT_ALREADY_RUNNING,
@@ -485,18 +485,18 @@ async function main() {
               // tool surface empty even then, so the flag alone reverts behavior.
               sdk: {
                 env: {
-                  // Slice BX: write tools widen the task surface so the owner can
-                  // pause/resume/cancel/rollback from the chat; the turn guard keeps
-                  // every control bound to this thread's latest inbound.
+                  // Slice CB (P0-2): the front desk no longer creates tasks; that
+                  // goes through the submit port. The model only reads status, and
+                  // may control/roll back this thread's task when write tools are on.
+                  // Slice CB (P0-3): no `say` — replies take the single `reply` path.
                   DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools
                     ? frontdeskWriteTools
-                      ? 'task_submit,task_status,task_control,task_rollback'
-                      : 'task_submit,task_status'
+                      ? 'task_status,task_control,task_rollback'
+                      : 'task_status'
                     : 'none',
                   ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
                   ...frontdeskWriteTools ? { DSH_WFXM_TASK_TOOL_TURN_GUARD: '1' } : {},
-                  DSH_WFXM_GATEWAY_TOOL_ONLY: frontdeskWriteTools ? 'say' : 'none',
-                  ...frontdeskWriteTools ? { DSH_WFXM_GATEWAY_TOOL_REQUIRE_TURN: '1' } : {},
+                  DSH_WFXM_GATEWAY_TOOL_ONLY: 'none',
                 },
               },
             })
@@ -504,12 +504,12 @@ async function main() {
               log(
                 'front:tools',
                 frontdeskWriteTools
-                  ? 'task_submit / task_status / task_control / task_rollback enabled'
-                  : 'task_submit / task_status enabled',
+                  ? 'task_status / task_control / task_rollback enabled'
+                  : 'task_status enabled',
               )
             }
             if (frontdeskWriteTools) {
-              log('front:write-tools', 'say + task_control / task_rollback enabled (turn ticket)')
+              log('front:write-tools', 'task_control / task_rollback enabled (turn ticket)')
             }
             decideRunner = runner
             void runner
@@ -573,7 +573,9 @@ async function main() {
               tasks,
               decide: runner,
               toolsEnabled: frontdeskTools,
-              sayEnabled: frontdeskWriteTools,
+              writeToolsEnabled: frontdeskWriteTools,
+              // Slice CB (P0-2): task creation is a deterministic port call.
+              submitTask: createFrontDeskTaskSubmit(tasks),
               ...(mailTodos === null ? {} : { mailTodos }),
               // Slice BP (J4): 「看看日程」直接读本机日程库，不跑模型、不建任务。
               calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),

@@ -3,8 +3,8 @@
  *
  * The model sees one message plus the *minimum* context needed to classify it:
  * the project name (already resolved by ①), the live task on this thread and a
- * short tail of the conversation. It never sees tools (except the submit/status
- * seam), history beyond the tail, or the repository (AR25 / #11).
+ * short tail of the conversation. It never sees tools (except the
+ * status/control seam), history beyond the tail, or the repository (AR25 / #11).
  *
  * Slice CA: the output contract is exactly seven actions —
  * `answer / ack / ask / accept / attach / ignore / stop`. Reminders, todos,
@@ -45,15 +45,16 @@ export interface DecisionContextInput {
   /** @deprecated Slice CA: 不再注入未完成待办。 */
   todoItems?: readonly { index: number; text: string }[]
   /**
-   * Slice BV: the resident runtime has `task_submit` / `task_status`. The
-   * model must submit first and echo the returned id in the decision.
+   * Slice CB (P0-2): the runtime has `task_status` (read-only). Task creation
+   * happens through the deterministic submit port, not a model tool.
    */
   toolsEnabled?: boolean
   /**
-   * Slice BW: the runtime also has `say`. `turnId` is this turn's inbox id; it
-   * is the only thread the model is allowed to write to.
+   * Slice CB (P0-3): the runtime also has `task_control` / `task_rollback`,
+   * which need this turn's ticket. `turnId` is this turn's inbox id; it is the
+   * only thread any control tool may write to.
    */
-  sayEnabled?: boolean
+  writeToolsEnabled?: boolean
   turnId?: string
 }
 
@@ -96,7 +97,7 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     .slice(-MAX_HISTORY_TURNS)
     .map((turn) => `${turn.role === 'user' ? '用户' : '助手'}：${clip(turn.text, MAX_HISTORY_CHARS)}`)
   const toolsEnabled = context.toolsEnabled === true
-  const sayEnabled = context.sayEnabled === true && context.turnId !== undefined && context.turnId !== ''
+  const writeToolsEnabled = context.writeToolsEnabled === true && context.turnId !== undefined && context.turnId !== ''
 
   return [
     '你是个人运维助手的前台。你只做一件事：判断这条消息该怎么处理。你不执行任何工作，不编造任何结果。',
@@ -104,7 +105,7 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     '',
     `项目：${project}`,
     `同线程进行中的任务：${live}`,
-    ...sayEnabled ? [`本轮回合票据：${context.turnId ?? ''}`] : [],
+    ...writeToolsEnabled ? [`本轮回合票据：${context.turnId ?? ''}`] : [],
     `当前时间：${formatNow(context.now ?? new Date())}（${TIME_ZONE}）`,
     ...history.length === 0 ? [] : ['', '最近对话（旧→新）：', ...history],
     '',
@@ -117,35 +118,31 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     '{"action":"answer","text":"直接回答用户的话"}',
     '{"action":"ack","text":"接单确认：准备做什么、预期结果是什么"}',
     '{"action":"ask","text":"一个具体的追问"}',
-    toolsEnabled
-      ? '{"action":"accept","taskId":"<task_submit 返回的 id>","intent":"交给执行者的一句话任务","risk":"R0"}'
-      : '{"action":"accept","intent":"交给执行者的一句话任务","risk":"R0"}',
+    '{"action":"accept","intent":"交给执行者的一句话任务","risk":"R0"}',
     '{"action":"attach","text":"补充给进行中任务的指令"}',
     '{"action":"ignore","reason":"可选：忽略原因"}',
     '{"action":"stop"}',
     ...toolsEnabled
       ? [
           '',
-          sayEnabled
-            ? '可用工具：task_submit / task_status（只读）/ task_control / task_rollback。'
-            : '可用工具：task_submit / task_status（task_status 只读）。',
-          ...sayEnabled
+          writeToolsEnabled
+            ? '可用工具：task_status（只读）/ task_control / task_rollback。'
+            : '可用工具：task_status（只读）。',
+          ...writeToolsEnabled
             ? [
-                `say 可直接回话：say(text, turnId="${context.turnId ?? ''}")；turnId 必须原样使用上面的「本轮回合票据」，不能换成别的值。`,
-                '用 say 说完后仍输出 answer（宿主按票据去重，不会重复发送）；需要分段回复可以多次 say。',
                 `改任务：先用 task_status 查到 id，再调 task_control(taskId, action, turnId="${context.turnId ?? ''}")，action 只取 pause / resume / cancel / verify / complete。`,
                 `回滚：task_rollback(taskId, turnId="${context.turnId ?? ''}")。`,
-                '只有 owner 明确要求「暂停 / 恢复 / 取消 / 现在验收 / 回滚」时才调用；只是询问状态就用 say 回答。任务必须属于本线程，否则工具会拒绝。',
+                '只有 owner 明确要求「暂停 / 恢复 / 取消 / 现在验收 / 回滚」时才调用；只是询问状态就用文字回答。任务必须属于本线程，否则工具会拒绝。',
               ]
             : [],
-          '建任务必须先调 task_submit（intent 一句话，riskLevel 只能是 R0 或 R1），再把返回的 id 原样填进 taskId；没有 taskId 的 accept 会被拒绝。',
+          '建任务不需要调用工具：按你的 accept，系统会创建任务。',
         ]
       : [],
     '',
     '规则：',
     '1. 寒暄、致谢、澄清、追问，或仅凭上文就能回答 → answer。',
     toolsEnabled
-      ? '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → 先调 task_submit，拿到 id 后输出带 taskId 的 accept；不要自己回答。'
+      ? '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → accept；不要自己回答，也不需要先调工具建任务。'
       : '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → accept，不要自己回答。',
     '3. 需要先确认对象或预期结果时 → ack；同一件任务只确认一次，后续补充直接处理。',
     '4. 只有当上面列了进行中的任务、且这条消息是对它的补充或修正 → attach，不要另开任务。',

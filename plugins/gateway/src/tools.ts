@@ -247,16 +247,6 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
         ...replyToMsgId === undefined ? {} : { replyToMsgId },
         ...args.taskId === undefined ? {} : { taskId: args.taskId },
       })
-      if (args.turnId !== undefined) {
-        // Observable "this turn already spoke" marker for the host: append-only,
-        // no outbox schema change, and multi-part answers each get their own row.
-        deps.store.appendRouteDecision({
-          triggerId: args.turnId,
-          action: 'answer',
-          reason: `front-say:${row.id}`,
-          threadId,
-        })
-      }
       return row
     },
   }))

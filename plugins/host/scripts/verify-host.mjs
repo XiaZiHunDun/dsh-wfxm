@@ -2250,23 +2250,22 @@ await check('P7-3: 「做 #1」creates a linked task and suppresses repeats', as
     && quiet.length === 0
 })
 
-// ---- Slice BW: a spoken turn is not enqueued twice --------------------------
+// ---- Slice CB: reply is the single speech path ----------------------------
 
-await check('BW: a front-say decision on this turn suppresses the duplicate reply', async () => {
+await check('CB: a stale front-say marker no longer suppresses the reply', async () => {
   let host
   let ticket = null
   const built = makeHost({
     options: {
       foreground: (input) => {
         ticket = input.result.inbox.id
-        // What the gateway `say` tool does: enqueue once + mark the turn.
-        host.stores.gateway.enqueueOutbox({ topic: 'say', payload: { text: '已经说过' } })
+        // What the retired `say` marker used to leave behind.
         host.stores.gateway.appendRouteDecision({
           triggerId: ticket,
           action: 'answer',
           reason: 'front-say:ob_host_1',
         })
-        return { action: 'reply', text: '已经说过', threadId: input.result.thread?.id ?? '' }
+        return { action: 'reply', text: '现在走 reply', threadId: input.result.thread?.id ?? '' }
       },
     },
   })
@@ -2274,12 +2273,12 @@ await check('BW: a front-say decision on this turn suppresses the duplicate repl
   await pair(host)
   await say(host, '现在磁盘怎么样')
   const spoken = host.stores.gateway.listOutbox()
-    .filter((row) => row.topic === 'say' && row.payload.text === '已经说过')
+    .filter((row) => row.topic === 'say' && row.payload.text === '现在走 reply')
   host.close()
   return ticket !== null && spoken.length === 1
 })
 
-await check('BW: a reply without a front-say marker still goes out', async () => {
+await check('CB: a plain reply goes out exactly once', async () => {
   const { host } = makeHost({
     options: {
       foreground: (input) => ({

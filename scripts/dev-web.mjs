@@ -23,6 +23,7 @@ import { createGrantStore } from '@dsh-wfxm/governance'
 import { createRuleForeground, createWfxmHost } from '@dsh-wfxm/host'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
+import { createFrontDeskTaskSubmit } from '@dsh-wfxm/tasks'
 
 delete process.env.LD_LIBRARY_PATH
 
@@ -97,6 +98,8 @@ const host = createWfxmHost({
           return createOrchestratorForeground({
             tasks,
             decide: runner,
+            // Slice CB: task creation goes through the deterministic submit port.
+            submitTask: createFrontDeskTaskSubmit(tasks),
             // Read-only questions (磁盘/内存/负载/任务进度/unit/端口/日志) answer in milliseconds.
             probe: createResourceProbe({ runner: spawnRunner }),
             checks: {

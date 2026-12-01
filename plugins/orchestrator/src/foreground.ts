@@ -21,8 +21,8 @@
  */
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
-import { EXPERT_USAGE, parseExpertDirective, planTaskRisk } from '@dsh-wfxm/tasks'
-import type { RiskLevel, TaskStore } from '@dsh-wfxm/tasks'
+import { EXPERT_USAGE, parseExpertDirective } from '@dsh-wfxm/tasks'
+import type { TaskStore, TaskSubmitPort } from '@dsh-wfxm/tasks'
 import { DEFAULT_MAX_INTENT_CHARS, parseDecision, type Decision, type DecisionRepeat } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { buildDecisionPrompt, type ConversationTurn } from './prompt.js'
@@ -169,15 +169,22 @@ export interface OrchestratorForegroundOptions {
    */
   calendarView?: ((input: { days: number }) => Promise<string | null>) | null
   /**
-   * Slice BV: the runtime exposes `task_submit` / `task_status`; a `task`
-   * decision must carry the submitted task id and is adopted, not re-created.
+   * Slice CB (P0-2): the task-submit port. `accept` on an idle thread only
+   * calls this; the front desk no longer writes tasks itself. A missing port
+   * degrades loudly (`task-submit-unavailable`), never to a duplicate.
+   */
+  submitTask?: TaskSubmitPort | null
+  /**
+   * The runtime exposes `task_status` (read-only). Slice CB: `accept` no longer
+   * needs a model-created task id — creation goes through `submitTask`.
    */
   toolsEnabled?: boolean
   /**
-   * Slice BW: the runtime exposes `say`, bound to this turn's inbox id. The
-   * host suppresses the reply when the model already spoke (see `front-say:`).
+   * Slice CB: the runtime also exposes `task_control` / `task_rollback`, which
+   * need this turn's ticket. It no longer means `say` (the front desk never
+   * speaks through a tool now).
    */
-  sayEnabled?: boolean
+  writeToolsEnabled?: boolean
   /** 可注入时钟（测试与提醒的相对时间换算）。 */
   now?: () => Date
 }
@@ -317,86 +324,12 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
   const toolsEnabled = options.toolsEnabled === true
-  const sayEnabled = options.sayEnabled === true
-
-  /** Rule-shaped actions, so a model decision and a fallback look the same. */
-  function createTask(
-    result: IngestResult,
-    threadId: string,
-    intent: string,
-    risk: RiskLevel,
-    expert: string | null = null,
-  ): ForegroundOutcome {
-    // The model never raises risk; this deterministic layer may (17 §7.1), and
-    // attaches the template assertion that makes the escalation verifiable.
-    const plan = planTaskRisk(intent, risk)
-    const task = tasks.createTask({
-      intent,
-      expert,
-      riskLevel: plan.risk,
-      originMsgId: result.inbox.msgId,
-      projectId: result.project?.projectId ?? null,
-      correlationId: result.inbox.id,
-    })
-    for (const assertion of plan.assertions) tasks.addAssertion(task.id, assertion)
-    tasks.bindThread({
-      taskId: task.id,
-      threadId,
-      relation: 'default_owner',
-      anchorMsgId: result.inbox.msgId,
-    })
-    return plan.reasons.length === 0
-      ? { action: 'task-created', taskId: task.id }
-      : { action: 'task-created', taskId: task.id, note: `risk-escalated:${plan.reasons.join(',')}` }
-  }
+  const writeToolsEnabled = options.writeToolsEnabled === true
+  const submitTask = options.submitTask ?? null
 
   function queue(result: IngestResult, taskId: string): ForegroundOutcome {
     const input = tasks.enqueueInput({ taskId, inboxId: result.inbox.id })
     return { action: 'input-queued', taskId, inputId: input.id }
-  }
-
-  /**
-   * Slice BV: the model already created the task through `task_submit`. Stamp
-   * inbox provenance, apply the deterministic risk plan, and bind the thread —
-   * never create a second task. `null` means the id was not adoptable (unknown,
-   * running, or already adopted), and the caller degrades loudly.
-   */
-  function adopt(
-    result: IngestResult,
-    threadId: string,
-    taskId: string,
-    risk: RiskLevel,
-  ): ForegroundOutcome | null {
-    const existing = tasks.getTask(taskId)
-    // Slice BX: front-desk submits are parked as drafts so the worker cannot
-    // claim them before this adoption; accept that one non-queued state.
-    const draft = existing !== null
-      && existing.status === 'waiting_approval'
-      && typeof existing.plan === 'object'
-      && existing.plan !== null
-      && !Array.isArray(existing.plan)
-      && (existing.plan as Record<string, unknown>).frontDeskDraft === true
-    if (existing === null || existing.originMsgId !== null) return null
-    if (existing.status !== 'queued' && !draft) return null
-    const plan = planTaskRisk(existing.intent, risk)
-    const task = tasks.adoptTask(taskId, {
-      originMsgId: result.inbox.msgId,
-      correlationId: result.inbox.id,
-      projectId: result.project?.projectId ?? null,
-      conversationId: threadId,
-      riskLevel: plan.risk,
-      round: existing.round,
-    })
-    for (const assertion of plan.assertions) tasks.addAssertion(task.id, assertion)
-    tasks.bindThread({
-      taskId: task.id,
-      threadId,
-      relation: 'default_owner',
-      anchorMsgId: result.inbox.msgId,
-    })
-    return plan.reasons.length === 0
-      ? { action: 'task-created', taskId: task.id }
-      : { action: 'task-created', taskId: task.id, note: `risk-escalated:${plan.reasons.join(',')}` }
   }
 
   async function degrade(
@@ -645,7 +578,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       ...history === undefined ? {} : { history },
       now: nowAt,
       toolsEnabled,
-      sayEnabled,
+      writeToolsEnabled,
       turnId: result.inbox.id,
     })
 
@@ -703,19 +636,32 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // A second task on the same thread would fight the live owner slot (#9), so
     // a work request while something is live is delivered as an input instead.
     if (live !== null) return queue(result, live.id)
-    // Slice BV: with the task tools mounted, creation happens inside ⑤; the
-    // host only adopts the id the model echoed. A missing/bogus id must degrade
-    // instead of silently creating a duplicate.
-    if (toolsEnabled) {
-      if (decision.taskId === undefined) {
-        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-id-missing')
-      }
-      const adopted = adopt(result, thread.id, decision.taskId, decision.risk)
-      if (adopted === null) {
-        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-not-adoptable')
-      }
-      return adopted
+    // Slice CB (P0-2): the front desk no longer creates tasks itself; the
+    // submit port does. Without it the capability does not exist — degrade
+    // loudly instead of writing a task through a second path.
+    if (submitTask === null) {
+      return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-submit-unavailable')
     }
-    return createTask(result, thread.id, decision.intent, decision.risk, taskExpert)
+    try {
+      const submitted = submitTask.submit({
+        intent: decision.intent,
+        risk: decision.risk,
+        expert: taskExpert,
+        threadId: thread.id,
+        originMsgId: result.inbox.msgId,
+        correlationId: result.inbox.id,
+        projectId: result.project?.projectId ?? null,
+      })
+      return submitted.note === undefined
+        ? { action: 'task-created', taskId: submitted.taskId }
+        : { action: 'task-created', taskId: submitted.taskId, note: submitted.note }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return await degrade(
+        { result, text, ...history === undefined ? {} : { history } },
+        thread.id,
+        `task-submit-failed: ${message}`,
+      )
+    }
   }
 }

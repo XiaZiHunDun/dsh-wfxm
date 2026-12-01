@@ -76,6 +76,13 @@
   前台 `task_submit` 改为**草稿泊车**（`waiting_approval` + `plan.frontDeskDraft`），等宿主 `adoptTask`
   才转 `queued`，消除 worker 抢跑造成的 `task-not-adoptable` 与重复任务。
   开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 不受影响。
+- **切片 CB（2026-12-01）收口任务入口与发言路径（P0-2 / P0-3）**：前台不再用工具建任务——
+  `accept` 只调 `TaskSubmitPort.submit`（`@dsh-wfxm/tasks` 的 `createFrontDeskTaskSubmit`：风险计划 → 建任务 →
+  断言 → 绑线程），端口缺失/抛错降级并留 `task-submit-unavailable` / `task-submit-failed`；
+  删除 `adopt` 与 `frontDeskDraft` 读取，`task_submit` 不再注册（store 的 adopt/草稿仅留内部 API）。
+  发言只保留 `answer/reply`：前台不挂 `say`，`host.ts` 删除 `front-say:` 抑制，`gateway` 不再写该决策，
+  执行器的 `say` 不变。`accept` 只认 `intent`/`risk`（旧 `taskId` 忽略）；写工具打开时提示词仍注入回合票据，
+  供 `task_control` / `task_rollback` 使用。
 - **切片 BZ（2026-12-01）落地 `chat` 深度会话**：独立 `wfxm-web` profile
   （`dsh-base` + `dsh-web-app` + 本仓 `knowledge` / `mail` / `calendar` / `svcops` / `governance`），
   只绑 `127.0.0.1:3080`；`deploy/web/chat.patch.yml` 只装身份与边界（六块中第 1/2 块的压缩版），**不禁用工具**。

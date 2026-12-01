@@ -3633,15 +3633,13 @@ await check('BW: requireTurn rejects a missing, unknown, foreign or stale turn i
   return bwStore.listOutbox({ status: 'pending' }).length === 0
 })
 
-await check('BW: a valid ticket derives thread + reply anchor and marks the turn as answered', async () => {
+await check('CB: a valid ticket derives thread + reply anchor and writes no front-say decision', async () => {
   const value = await bwSay.execute({ text: '第二轮回复', turnId: bwSecond.inbox.id })
   const row = bwStore.getOutbox(value.id)
   const decisions = bwStore.listRouteDecisions({ triggerId: bwSecond.inbox.id, action: 'answer' })
   return row.threadId === 'thr_bw'
     && row.replyToMsgId === 'bw_root'
-    && decisions.length === 1
-    && decisions[0].reason === `front-say:${row.id}`
-    && decisions[0].threadId === 'thr_bw'
+    && decisions.length === 0
 })
 
 await check('BW: the ticket falls back to the inbound msg id when there is no reply anchor', async () => {

@@ -22,7 +22,7 @@ export type Decision =
   | { action: 'answer'; text: string }
   | { action: 'ack'; text: string }
   | { action: 'ask'; text: string }
-  | { action: 'accept'; intent: string; risk: DecisionRisk; taskId?: string }
+  | { action: 'accept'; intent: string; risk: DecisionRisk }
   | { action: 'attach'; text: string }
   | { action: 'ignore'; reason?: string }
   | { action: 'stop' }
@@ -129,18 +129,10 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
     const risk = parseRisk(record.risk)
     if (risk === 'invalid-risk' || risk === 'risk-not-allowed') return { ok: false, reason: risk }
 
-    // Slice BV: when the front desk has `task_submit`, the model must echo the
-    // id it got back; the host adopts that task instead of creating a second one.
-    let taskId: string | undefined
-    if (record.taskId !== undefined && record.taskId !== null && record.taskId !== '') {
-      const value = nonEmpty(record.taskId)
-      if (value === null) return { ok: false, reason: 'invalid-task-id' }
-      taskId = value
-    }
-    return {
-      ok: true,
-      decision: { action: 'accept', intent, risk, ...(taskId === undefined ? {} : { taskId }) },
-    }
+    // Slice CB (P0-2): creation goes through the submit port, so the model no
+    // longer echoes a task id. A legacy `taskId` is ignored, not rejected —
+    // failing the whole turn over an extra field would be worse.
+    return { ok: true, decision: { action: 'accept', intent, risk } }
   }
 
   if (action === 'attach') {

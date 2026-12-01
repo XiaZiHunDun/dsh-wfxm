@@ -200,8 +200,8 @@ export function parseServeConfig(env = process.env) {
     // Slice BV: mount task_submit/task_status into the resident front desk.
     // Default off until the profile has the tasks bundle (install-profile-bundle).
     frontdeskTools: readFlag(env, 'DSH_WFXM_FRONTDESK_TOOLS', false),
-    // Slice BW: front desk may also speak through `say`, bound to the turn's
-    // inbox id. Default off; requires FRONTDESK_TOOLS=1 as well.
+    // Slice CB: front desk may pause/resume/cancel/rollback this thread's task
+    // (write tools). Default off; requires FRONTDESK_TOOLS=1 as well.
     frontdeskWriteTools: readFlag(env, 'DSH_WFXM_FRONTDESK_WRITE_TOOLS', false),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),

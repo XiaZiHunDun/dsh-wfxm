@@ -961,6 +961,14 @@
   才转 `queued`，修掉 worker 抢跑导致的 `task-not-adoptable` 与重复任务。
   开关 `DSH_WFXM_TASK_TOOL_TURN_GUARD` 默认关，worker 全量工具面不变。
   验证：tasks 148、orchestrator 91、gateway 161、host 77、serve 14。
+- **切片 CB 已落地（2026-12-01）：任务单入口与发言单路径（P0-2 / P0-3）** ——
+  前台 `accept` 不再经工具建任务，只调 `TaskSubmitPort.submit`（`@dsh-wfxm/tasks` 的
+  `createFrontDeskTaskSubmit`：风险计划 → `createTask` → 断言 → 绑线程）；端口缺失/抛错降级并留
+  `task-submit-unavailable` / `task-submit-failed`。删除 `adopt` 与 `frontDeskDraft` 读取，
+  `task_submit` 不再注册（store 的 adopt/草稿仅留内部 API）。发言只保留 `answer/reply`：
+  前台子进程 `DSH_WFXM_GATEWAY_TOOL_ONLY=none` 不挂 `say`，`host.ts` 删除 `front-say:` 抑制，
+  `gateway` 不再写该决策，执行器的 `say` 不变；`accept` 只认 `intent`/`risk`（旧 `taskId` 忽略）。
+  验证：orchestrator 107、host 78、gateway 161、tasks 148、serve 14；`verify:all` 58 套全绿。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 

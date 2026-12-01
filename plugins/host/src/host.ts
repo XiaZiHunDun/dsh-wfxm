@@ -2191,20 +2191,14 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     }
 
     if (turn.action === 'reply') {
-      // Slice BW: the front desk may have already spoken through `say` (each
-      // call writes an `answer` decision `front-say:<outboxId>` bound to this
-      // turn's inbox id). Do not send the same turn twice.
-      const spoke = gateway
-        .listRouteDecisions({ triggerId: result.inbox.id, action: 'answer', limit: 20 })
-        .some((decision) => decision.reason.startsWith('front-say:'))
-      if (!spoke) {
-        gateway.enqueueOutbox({
-          topic: 'say',
-          payload: { text: turn.text },
-          threadId: turn.threadId,
-          replyToMsgId,
-        })
-      }
+      // Slice CB (P0-3): the front desk never speaks through `say`; `reply` is
+      // the single speech path, so it always enters the outbox (one per turn).
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: turn.text },
+        threadId: turn.threadId,
+        replyToMsgId,
+      })
     }
 
     // Instant ack: a long task says nothing until it finishes, which reads as a

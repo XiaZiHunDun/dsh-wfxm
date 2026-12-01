@@ -19,7 +19,7 @@
 
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createTaskStore } from '@dsh-wfxm/tasks'
+import { createFrontDeskTaskSubmit, createTaskStore } from '@dsh-wfxm/tasks'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import {
   createFeishuChannel,
@@ -111,6 +111,7 @@ host = createWfxmHost({
           return createOrchestratorForeground({
             tasks,
             decide: runner,
+            submitTask: createFrontDeskTaskSubmit(tasks),
             probe: createResourceProbe({ runner: spawnRunner }),
             checks: {
               unitStatus: async (unit) => {

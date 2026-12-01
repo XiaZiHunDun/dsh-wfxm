@@ -4120,3 +4120,97 @@ chown -R dshwfxm:dshwfxm /var/lib/dsh-wfxm/home/.dsh/profiles/wfxm-web
 - **真机抽测**：当前环境访问 `feishu.cn` 超时，无法从飞书网页发消息；待 owner 在私聊发「我的提醒」/「提醒我处理邮件」
   核对 `route_decisions.reason` 出现 `desk:reminder-list` / `desk:reminder-need-time`。
 - **回滚**：切回 `2026.12.01-13`；本片无迁移、无表变更。
+
+# Slice CB Spec — 任务单入口 + 发言单路径（P0-2 / P0-3）
+
+> 日期：2026-12-01。上游：[docs/23 §七 P0-2/P0-3](docs/23-分层需求与功能设计.md)。
+> 目标：把任务创建收口为 `accept → TaskSubmitPort.submit`，前台不再注册 `task_submit`；
+> 把发言收口为 `reply` 单路径，前台不再挂 `say`，宿主删除 `front-say:` 去重。
+> **不改任务状态机、不改表、不改迁移、不改 worker。**
+
+## 1. 范围
+
+| 做 | 不做 |
+|---|---|
+| `foreground.ts`：`accept` 只经 `TaskSubmitPort.submit`；删除 `adopt` 分支 | 不改任务 store 的 `adoptTask`（保留给测试/后续清理） |
+| `serve.mjs`：前台任务工具面去掉 `task_submit`；注入 submit 端口 | 不改 worker 的工具面 |
+| `decision.ts` / `prompt.ts`：`accept` 不再带 `taskId`，不再教 `task_submit` | 不改 `parseDecision` 的七动作契约 |
+| `foreground.ts` / `prompt.ts` / `serve.mjs`：删除前台 `say` 开关与提示 | 不删除 executor 使用的 `say` 工具 |
+| `host.ts`：`reply` 总是入 outbox，删除 `front-say:` 抑制 | 不改回执/提醒/任务 ack 的出站路径 |
+| 测试：submit 端口、单发言、旧工具面消失 | 不新增数据库迁移 |
+
+## 2. 任务单入口
+
+### 2.1 `TaskSubmitPort`
+
+```ts
+export interface TaskSubmitInput {
+  intent: string
+  risk: DecisionRisk
+  expert: string | null
+  threadId: string
+  originMsgId: string
+  correlationId: string
+  projectId: string | null
+}
+export interface TaskSubmitPort {
+  submit(input: TaskSubmitInput): { taskId: string; note?: string }
+}
+```
+
+- `@dsh-wfxm/tasks` 提供 `createFrontDeskTaskSubmit(store)`：确定性风险计划 + 断言 + `createTask` + `bindThread`，
+  与旧 `foreground.createTask` 行为一致。
+- 前台 `accept`：`live !== null` → 投递输入；否则 → `submitTask.submit(...)`；
+  端口缺失或抛错 → 降级并留 `task-submit-unavailable` / `task-submit-failed`。
+- 前台不再调用 `tasks.createTask` / `tasks.adoptTask`；不再读取 `frontDeskDraft`。
+
+### 2.2 工具面
+
+- `serve.mjs`：`DSH_WFXM_TASK_TOOL_ONLY` 只允许 `task_status`（write 打开时加 `task_control,task_rollback`）。
+- 删除 `holdUntilAdopted` 的前台语义：前台不再注册 `task_submit`，因此不会产生草稿。
+  （store 的 adopt/draft 代码保留，作为无生产者的内部 API，待单独清理。）
+- `decision.ts`：`accept` 只认 `intent` / `risk`；`taskId` 字段忽略（不报错，避免旧模型输出整轮失败）。
+
+## 3. 发言单路径
+
+- `serve.mjs`：`DSH_WFXM_GATEWAY_TOOL_ONLY='none'`，前台 SDK 子进程不挂 `say`。
+- `prompt.ts`：删除 `say` 说明与“回合票据”里的 `say` 用法；写工具开启时仍注入票据供
+  `task_control` / `task_rollback` 使用。
+- `host.ts`：删除 `front-say:` 抑制；`turn.action === 'reply'` 一律入 outbox（同一轮一条）。
+- `gateway/src/tools.ts`：删除 `say` 成功后的 `front-say:` 决策写入（已无消费者）。
+  executor 仍可用 `say`（无 `turnId`），出站路径不变。
+
+## 4. 提示词
+
+- `accept` 示例固定为 `{"action":"accept","intent":"…","risk":"R0"}`。
+- 工具说明：`task_status`（只读）；write 工具开启时再加 `task_control` / `task_rollback` + 票据说明。
+- 规则 2 改为“需要真实世界的数据或副作用 → accept”，不再要求先调 `task_submit`。
+
+## 5. 测试
+
+| 套件 | 新增/修改 |
+|---|---|
+| `verify-orchestrator` | accept 经端口建一次任务并绑定线程；端口缺失/抛错降级；提示不含 `task_submit`/`say`；单发言人 |
+| `verify-host` | 删除 front-say 抑制用例；`reply` 总是出一条 |
+| `verify-gateway` | `say` 不再写 `front-say:` 决策 |
+| `verify-serve` / `verify-tasks` | 工具面字符串与 enforcer 断言更新 |
+| 全局 | build / verify:all / check-style / verify-docs |
+
+## 6. 回滚
+
+无迁移、无表变更；回滚 = 切回上一 release。`DSH_WFXM_FRONTDESK_TOOLS=0` 仍可退回纯 JSON 决策；
+`DSH_WFXM_FRONTDESK_WRITE_TOOLS=0` 关闭控制/回滚工具面。
+
+## 7. 实施记录
+
+- 代码：`plugins/tasks/src/frontdesk.ts`（`createFrontDeskTaskSubmit`）、`foreground.ts`（accept 只经 `submitTask`，
+  删 `createTask`/`adopt`，端口缺失/抛错降级）、`decision.ts`（`accept` 无 `taskId`，旧字段忽略）、
+  `prompt.ts`（无 `say`，accept 无 `taskId`，写工具票据保留）、`serve.mjs`（工具面 `task_status[,…]`、`GATEWAY_TOOL_ONLY=none`、
+  注入 submit）、`host.ts`（reply 总是入 outbox）、`gateway/src/tools.ts`（不再写 `front-say:`）；
+  `dev-web.mjs` / `e2e-smoke.mjs` 同步注入。
+- 测试：orchestrator **107/107**、host **78/78**、gateway **161/161**、tasks **148/148**、serve **14/14**；
+  `verify:all` **58 passed · 0 failed · 1 advisory**；`check-style` **255 files ok**；`verify-docs` **24 files / 698 links**。
+- 发布：`2026.12.01-15`（`current` 已切、`dsh-wfxm` active，日志 `front:tools task_status / task_control / task_rollback enabled`
+  与 `front:write-tools task_control / task_rollback enabled (turn ticket)`；N-1 `2026.12.01-14` verify 通过可回滚）。
+- 真机：待网络/owner 发一条消息核对「只建 1 个任务、本轮只回 1 条」；`route_decisions` 无 `front-say:`。
+

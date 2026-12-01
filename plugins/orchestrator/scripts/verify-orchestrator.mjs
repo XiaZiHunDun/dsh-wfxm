@@ -70,6 +70,7 @@ const {
 } = await import('../lib/index.js')
 const { createRuleForeground, createWfxmHost } = await import('@dsh-wfxm/host')
 const { createReminderPort, createReminderStore, createTodoPort, createTodoStore } = await import('@dsh-wfxm/reminder')
+const { createFrontDeskTaskSubmit } = await import('@dsh-wfxm/tasks')
 
 let pass = 0
 let fail = 0
@@ -115,7 +116,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, sayEnabled = false, withReminders = true, withTodos = true, duplicateWindowMs } = {}) {
+function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, submitTask, withReminders = true, withTodos = true, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -138,7 +139,10 @@ function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTod
             tasks,
             decide: decide ?? (async () => '{"action":"answer","text":"ok"}'),
             toolsEnabled,
-            sayEnabled,
+            writeToolsEnabled,
+            // Slice CB: an explicit `submitTask: null` proves the missing-port
+            // degradation; otherwise the real port backs every accept.
+            submitTask: submitTask === undefined ? createFrontDeskTaskSubmit(tasks) : submitTask,
             // `fallback: null` means "no downgrade path" (loud failure case).
             ...fallback === null
               ? {}
@@ -241,12 +245,13 @@ await check('oversized answer / accept / attach are rejected before reaching ⑤
     && !attach.ok && attach.reason === 'attach-too-long'
 })
 
-await check('an accept decision may carry the task_submit id; a non-string id is rejected', () => {
+await check('CB: accept ignores a legacy taskId instead of failing the turn', () => {
   const withId = parseDecision('{"action":"accept","taskId":"task_01H","intent":"整理日志","risk":"R0"}')
   const bad = parseDecision('{"action":"accept","taskId":42,"intent":"整理日志","risk":"R0"}')
   return withId.ok
-    && withId.decision.taskId === 'task_01H'
-    && !bad.ok && bad.reason === 'invalid-task-id'
+    && withId.decision.action === 'accept'
+    && withId.decision.taskId === undefined
+    && bad.ok && bad.decision.action === 'accept'
 })
 
 await check('ignore takes an optional bounded reason and never a text body', () => {
@@ -302,7 +307,7 @@ await check('the prompt carries text, project and live task, and no plugin/proto
 })
 
 await check('the prompt teaches exactly seven actions and no retired action names', () => {
-  const prompt = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_1' })
+  const prompt = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, writeToolsEnabled: true, turnId: 'inbox_1' })
   const taught = ['answer', 'ack', 'ask', 'accept', 'attach', 'ignore', 'stop']
   const retired = ['reply', 'task', 'queue', 'remind', 'reminders', 'cancel_remind', 'todo_add', 'todo_list', 'todo_done', 'mail_todos', 'calendar_view']
   return taught.every((name) => prompt.includes(`{"action":"${name}"`))
@@ -324,29 +329,29 @@ await check('the prompt no longer injects pending reminders or open todos', () =
     && !prompt.includes('未完成待办')
 })
 
-await check('the tools prompt teaches task_submit and requires the echoed taskId', () => {
+await check('CB: the tools prompt teaches task_status and no longer asks for task_submit', () => {
   const on = buildDecisionPrompt({ text: '整理日志', toolsEnabled: true })
   const off = buildDecisionPrompt({ text: '整理日志' })
-  return on.includes('task_submit')
-    && on.includes('taskId')
-    && on.includes('R0 或 R1')
-    && !off.includes('task_submit')
+  return on.includes('task_status')
+    && !on.includes('task_submit')
+    && !on.includes('taskId')
+    && !off.includes('task_status')
 })
 
-await check('BW: the say prompt carries the turn ticket and defers to the host dedupe', () => {
-  const on = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_1' })
-  const noTicket = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true, sayEnabled: true })
-  const off = buildDecisionPrompt({ text: '帮我看看', toolsEnabled: true })
-  return on.includes('本轮回合票据：inbox_1')
-    && on.includes('say(text, turnId="inbox_1")')
-    && on.includes('宿主按票据去重')
+await check('CB: the prompt never teaches say; the turn ticket appears only with write tools', () => {
+  const write = buildDecisionPrompt({ text: '暂停任务', toolsEnabled: true, writeToolsEnabled: true, turnId: 'inbox_1' })
+  const noTicket = buildDecisionPrompt({ text: '暂停任务', toolsEnabled: true, writeToolsEnabled: true })
+  const readOnly = buildDecisionPrompt({ text: '看看任务', toolsEnabled: true })
+  return write.includes('本轮回合票据：inbox_1')
+    && !write.includes('say(')
+    && !write.includes('say 可')
     && !noTicket.includes('本轮回合票据')
-    && !off.includes('回合票据')
-    && !off.includes('say(text')
+    && !readOnly.includes('回合票据')
+    && !readOnly.includes('say')
 })
 
 await check('BX: write tools teach task_control/task_rollback with the turn ticket', () => {
-  const on = buildDecisionPrompt({ text: '把刚才那个任务暂停', toolsEnabled: true, sayEnabled: true, turnId: 'inbox_2' })
+  const on = buildDecisionPrompt({ text: '把刚才那个任务暂停', toolsEnabled: true, writeToolsEnabled: true, turnId: 'inbox_2' })
   const off = buildDecisionPrompt({ text: '把刚才那个任务暂停', toolsEnabled: true })
   return on.includes('task_control')
     && on.includes('task_rollback')
@@ -675,6 +680,7 @@ await check('a paused (rejected) task does not absorb later messages', async () 
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"accept","intent":"看看磁盘占用","risk":"R0"}',
+    submitTask: createFrontDeskTaskSubmit(host.stores.tasks),
   })
   const outcome = await foreground({
     result: {
@@ -1157,93 +1163,87 @@ await check('a replayed message never reaches the decision run twice', async () 
   return decided === 1 && second.result.result.duplicate === true && second.result.foreground === null
 })
 
-// ---- 切片 BV：前台任务工具（task_submit 后由宿主采纳） ------------------------------
+// ---- 切片 CB：任务单入口（accept → submit 端口）与发言单路径 --------------------------
 
-await check('a task_submit id is adopted (not re-created) and bound to the thread', async () => {
-  let host
-  let submitted = null
+await check('CB: accept creates exactly one task through the submit port and binds the thread', async () => {
   let prompt = ''
-  const built = makeHost({
+  const { host } = makeHost({
     toolsEnabled: true,
     decide: async (text) => {
       prompt = text
-      submitted = host.stores.tasks.createTask({ intent: '整理日志并汇报', riskLevel: 'R0' })
-      return JSON.stringify({ action: 'accept', taskId: submitted.id, intent: '整理日志并汇报', risk: 'R0' })
+      return '{"action":"accept","intent":"整理日志并汇报","risk":"R0"}'
     },
   })
-  host = built.host
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
-  const task = host.stores.tasks.getTask(submitted.id)
+  const task = host.stores.tasks.getTask(result.foreground?.taskId ?? '')
   const bindings = host.stores.tasks.listTaskThreads({ threadId: result.result.thread.id, liveOnly: true })
   host.close()
   return result.foreground?.action === 'task-created'
-    && result.foreground.taskId === submitted.id
     && tasks.length === 1
+    && task !== null
     && task.originMsgId === result.result.inbox.msgId
     && task.correlationId === result.result.inbox.id
     && task.status === 'queued'
     && bindings.length === 1
-    && bindings[0].taskId === submitted.id
-    && prompt.includes('task_submit')
+    && bindings[0].taskId === task.id
+    && !prompt.includes('task_submit')
 })
 
-await check('an accept without a taskId degrades instead of creating a second task', async () => {
+await check('CB: a missing submit port degrades loudly instead of creating a task silently', async () => {
   const { host } = makeHost({
     toolsEnabled: true,
+    submitTask: null,
     decide: async () => '{"action":"accept","intent":"整理日志","risk":"R0"}',
   })
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.note === 'orchestrator-fallback: task-id-missing'
+  return result.foreground?.note === 'orchestrator-fallback: task-submit-unavailable'
     && tasks.length === 1
     && tasks[0].riskLevel === 'R1'
 })
 
-await check('an unknown/unadoptable taskId degrades and is not executed', async () => {
+await check('CB: a throwing submit port degrades with the failure reason', async () => {
   const { host, calls } = makeHost({
     toolsEnabled: true,
-    decide: async () => '{"action":"accept","taskId":"task_missing","intent":"整理日志","risk":"R0"}',
+    submitTask: { submit: () => { throw new Error('db down') } },
+    decide: async () => '{"action":"accept","intent":"整理日志","risk":"R0"}',
   })
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.note === 'orchestrator-fallback: task-not-adoptable'
+  return result.foreground?.note === 'orchestrator-fallback: task-submit-failed: db down'
     && tasks.length === 1
-    && tasks[0].id !== 'task_missing'
     && calls.length === 0
 })
 
-await check('BW: a say already sent this turn suppresses the duplicate reply', async () => {
-  // The real `say` tool writes `route_decisions(answer, front-say:<outboxId>)`
-  // for the turn injected in the prompt; emulate that from `decide`.
+await check('CB: reply always enters the outbox even with a stale front-say marker', async () => {
   let host
   let ticket = null
   const built = makeHost({
     toolsEnabled: true,
-    sayEnabled: true,
-    decide: async (prompt) => {
-      ticket = /本轮回合票据：(\S+)/.exec(prompt)?.[1] ?? null
+    writeToolsEnabled: true,
+    decide: async (text) => {
+      ticket = /本轮回合票据：(\S+)/.exec(text)?.[1] ?? null
       if (ticket !== null) {
         host.stores.gateway.appendRouteDecision({
           triggerId: ticket,
           action: 'answer',
-          reason: 'front-say:ob_bw_1',
+          reason: 'front-say:ob_legacy',
         })
-        host.stores.gateway.enqueueOutbox({ topic: 'say', payload: { text: '已经通过 say 说过' } })
       }
-      return '{"action":"answer","text":"已经通过 say 说过"}'
+      return '{"action":"answer","text":"现在磁盘怎么样：正常"}'
     },
   })
   host = built.host
   await pair(host)
   const { result } = await say(host, '现在磁盘怎么样')
   const spoken = host.stores.gateway.listOutbox()
-    .filter((row) => row.topic === 'say' && row.payload.text === '已经通过 say 说过')
+    .filter((row) => row.topic === 'say' && row.payload.text === '现在磁盘怎么样：正常')
   host.close()
   return ticket !== null
     && result.foreground?.action === 'reply'

@@ -2624,3 +2624,35 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] build / verify:all / check-style / verify-docs
 - [x] release prepare/verify/switch `2026.12.01-14` → 重启 → 回滚边界确认 → 提交（不提交 `eval/latest.json`）
 - [ ] 真机抽测：待网络可达时在飞书私聊发「我的提醒」/「提醒我处理邮件」，核对 `desk:*` 留痕
+
+## CB1 设计
+
+- [x] `spec.md` 追加 Slice CB Spec（P0-2 任务单入口 / P0-3 发言单路径）
+- [x] `tasks.md` 追加 CB 清单
+
+## CB2 任务单入口
+
+- [x] `@dsh-wfxm/tasks` 新增 `createFrontDeskTaskSubmit(store)` 与端口类型
+- [x] `foreground.ts`：`accept` 只经 `TaskSubmitPort.submit`；删除 adopt/frontDeskDraft 分支
+- [x] `decision.ts` / `prompt.ts`：`accept` 去掉 `taskId`，不再教 `task_submit`
+- [x] `serve.mjs`：前台任务面去掉 `task_submit`，注入 submit 端口
+
+## CB3 发言单路径
+
+- [x] `serve.mjs`：前台不挂 `say`（`DSH_WFXM_GATEWAY_TOOL_ONLY=none`）
+- [x] `prompt.ts`：删除 say 说明，保留写工具票据
+- [x] `host.ts`：删除 `front-say:` 抑制，reply 总是入 outbox
+- [x] `gateway/src/tools.ts`：删除 `front-say:` 决策写入
+
+## CB4 测试
+
+- [x] `verify-orchestrator`：端口建任务、端口缺失降级、提示无 task_submit/say、单发言
+- [x] `verify-host` / `verify-gateway` / `verify-serve` / `verify-tasks` 更新
+- [x] 全量回归
+
+## CB5 文档与发布
+
+- [x] 更新 17/23、15/16、AGENTS/spec/tasks
+- [x] build / verify:all / check-style / verify-docs
+- [x] release prepare/verify/switch `2026.12.01-15` → 重启 → 回滚边界 → 提交（不提交 `eval/latest.json`）
+- [ ] 真机抽测：网络/owner 可用时发一条工作请求，核对只建 1 个任务、只回 1 条、无 `front-say:`
