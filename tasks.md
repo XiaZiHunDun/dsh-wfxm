@@ -2425,7 +2425,7 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] release prepare/verify/switch → 重启 → 安装 `@dsh-wfxm/gateway` → 开 `DSH_WFXM_FRONTDESK_WRITE_TOOLS=1`
 - [x] 真机验证：安装版 + 真实模型 `say` 出站 1 条（决策 `reply` 被宿主去重）；票据拒绝/派生/`none` 空工具面通过；任务工具不受影响
 - [x] 开关关闭回滚（`GATEWAY_TOOL_ONLY=none`，无 `front:write-tools`），恢复后正常
-- [ ] 提交推送（不提交 `eval/latest.json`）
+- [x] 提交推送（`4feda6e`，不提交 `eval/latest.json`）
 
 ### BW 验证记录（2026-12-01）
 
