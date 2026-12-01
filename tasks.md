@@ -2589,4 +2589,4 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 ## BZ6 门禁与发布
 
 - [x] build / verify:all / check-style / verify-docs
-- [ ] release prepare/verify/switch → 重启 `dsh-wfxm` → 提交推送（不提交 `eval/latest.json`）
+- [x] release prepare/verify/switch（`-11` 功能、`-12` 文档刷新）→ 重启 `dsh-wfxm` → 提交推送（不提交 `eval/latest.json`）

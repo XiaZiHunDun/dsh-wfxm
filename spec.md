@@ -4016,7 +4016,7 @@ chown -R dshwfxm:dshwfxm /var/lib/dsh-wfxm/home/.dsh/profiles/wfxm-web
 | 真机（本机 profile 与生产 profile） | `GET /` 无 token 401、带日志 token 200；`/admin/grants` 无 token 401、带 Bearer 200 |
 | 全局 | build / verify:all / check-style / verify-docs |
 
-## 6. 实施记录（2026-12-01，release `2026.12.01-11`）
+## 6. 实施记录（2026-12-01，release `2026.12.01-11`；`-12` 刷新文档）
 
 | 项 | 结果 |
 |---|---|
