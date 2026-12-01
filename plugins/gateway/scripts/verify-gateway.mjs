@@ -2747,6 +2747,103 @@ await check('receipt text names the task, its terminal state and the next step',
     && failRow.payload.summary === 'boom: exit 1'
 })
 
+// Slice CC (T-D1): the frozen outcome wins over the legacy terminal status.
+const outcomeStore = createGatewayStore(join(dir, 'receipt-outcome.sqlite'))
+const outcomeThread = outcomeStore.resolveThread({
+  channelId: 'feishu',
+  chatId: 'chat_outcome',
+  rootMsgId: 'root_outcome',
+})
+const outcomeRelay = createReceiptRelay({
+  store: outcomeStore,
+  receipts: {
+    pendingReceipts: (limit) => [
+      {
+        id: 'rc_ready',
+        taskId: 'task_ready',
+        taskRef: 'CC-READY',
+        round: 1,
+        outcome: 'ready',
+        status: 'failed',
+        summary: '交付完成',
+        evidenceLocator: null,
+        threadId: outcomeThread.id,
+        createdAt: '2026-11-22T00:00:00.000Z',
+      },
+      {
+        id: 'rc_failed',
+        taskId: 'task_failed',
+        taskRef: 'CC-FAIL',
+        round: 1,
+        outcome: 'failed',
+        status: 'failed',
+        summary: 'exit 1',
+        evidenceLocator: null,
+        threadId: outcomeThread.id,
+        createdAt: '2026-11-22T00:01:00.000Z',
+      },
+      {
+        id: 'rc_dropped',
+        taskId: 'task_dropped',
+        taskRef: 'CC-DROP',
+        round: 1,
+        outcome: 'dropped',
+        status: 'succeeded',
+        summary: 'owner 取消',
+        evidenceLocator: null,
+        threadId: outcomeThread.id,
+        createdAt: '2026-11-22T00:02:00.000Z',
+      },
+      {
+        id: 'rc_legacy',
+        taskId: 'task_legacy',
+        taskRef: 'CC-LEGACY',
+        round: 1,
+        status: 'succeeded',
+        summary: '旧行',
+        evidenceLocator: null,
+        threadId: outcomeThread.id,
+        createdAt: '2026-11-22T00:03:00.000Z',
+      },
+    ].slice(0, limit ?? 50),
+    markReceiptDelivered: () => ({}),
+  },
+})
+outcomeRelay.pump()
+
+await check('CC receipts: payload carries outcome and the copy follows it', () => {
+  const ready = outcomeStore.findOutboxByDedupe('task-receipt:rc_ready')
+  const failed = outcomeStore.findOutboxByDedupe('task-receipt:rc_failed')
+  const dropped = outcomeStore.findOutboxByDedupe('task-receipt:rc_dropped')
+  const legacy = outcomeStore.findOutboxByDedupe('task-receipt:rc_legacy')
+  return ready?.payload.outcome === 'ready'
+    && ready.payload.text.includes('任务 CC-READY 已完成')
+    && failed?.payload.outcome === 'failed'
+    && failed.payload.text.includes('任务 CC-FAIL 失败')
+    && dropped?.payload.outcome === 'dropped'
+    && dropped.payload.text.includes('任务 CC-DROP 已取消')
+    && legacy?.payload.outcome === null
+    && legacy.payload.text.includes('任务 CC-LEGACY 已完成')
+})
+
+await check('CC presentation: taskResultDraft uses outcome for the title', () => {
+  const dropped = taskResultDraft({
+    taskId: 'task_cc_drop',
+    taskRef: 'CC-DROP',
+    outcome: 'dropped',
+    status: 'succeeded',
+    summary: 'owner 取消',
+  })
+  const legacy = taskResultDraft({
+    taskId: 'task_cc_legacy',
+    taskRef: 'CC-LEGACY',
+    status: 'cancelled',
+    summary: '取消',
+  })
+  return dropped.title.includes('任务 CC-DROP 已取消')
+    && legacy.title.includes('任务 CC-LEGACY 已取消')
+})
+
 await check('a repeated pump is deduplicated by receipt id', () => {
   const report = receiptRelay.pump()
   const db = new DatabaseConstructor(receiptPath, { readonly: true })

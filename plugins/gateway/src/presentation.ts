@@ -309,6 +309,8 @@ export interface TaskResultInput {
   taskId: string
   taskRef?: string | null
   status?: string | null
+  /** Slice CC (T-D1): frozen receipt outcome; wins over `status` when known. */
+  outcome?: string | null
   summary: string
   evidenceLocator?: string | null
   failurePhase?: string | null
@@ -336,6 +338,20 @@ export function taskStatusLabel(status: string | null | undefined): string {
     case 'failed': return '失败'
     case 'cancelled': return '已取消'
     default: return '已结束'
+  }
+}
+
+/**
+ * Slice CC (T-D1): the receipt outcome is the authoritative terminal word.
+ * `null` means the row predates the outcome column; callers fall back to
+ * `taskStatusLabel`.
+ */
+export function taskOutcomeLabel(outcome: string | null | undefined): string | null {
+  switch (outcome) {
+    case 'ready': return '已完成'
+    case 'failed': return '失败'
+    case 'dropped': return '已取消'
+    default: return null
   }
 }
 
@@ -375,7 +391,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   const ref = input.taskRef ?? input.taskId.slice(0, 8)
   const summary = typeof input.summary === 'string' ? input.summary.trim() : ''
 
-  if (input.status === 'failed') {
+  if (input.outcome === 'failed' || (input.outcome == null && input.status === 'failed')) {
     const facts: string[] = []
     if (typeof input.failurePhase === 'string' && input.failurePhase !== '') {
       facts.push(`阶段：${PHASE_LABELS[input.failurePhase] ?? input.failurePhase}`)
@@ -403,7 +419,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   }
 
   const { first, rest } = summaryParts(summary)
-  const head = `任务 ${ref} ${taskStatusLabel(input.status)}。`
+  const head = `任务 ${ref} ${taskOutcomeLabel(input.outcome) ?? taskStatusLabel(input.status)}。`
   return {
     kind: 'task_result',
     urgency: 'info',

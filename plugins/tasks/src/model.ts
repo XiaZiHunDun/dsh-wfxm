@@ -20,6 +20,26 @@ export type TaskStatus =
 
 export type RiskLevel = 'R0' | 'R1' | 'R2' | 'R3'
 
+/**
+ * Slice CC (docs/23 §4.13 T-D2): owner-initiated work outranks background work.
+ * There is no `urgent` level in v1 — only "a person is waiting" vs "nobody is".
+ */
+export type TaskPriority = 'human' | 'background'
+
+/**
+ * Slice CC (docs/23 §4.11 T-D1): the frozen receipt vocabulary. Only the
+ * terminal subset (`ready` / `failed` / `dropped`) is written today; the
+ * waiting/progress/blocked values are reserved for later slices.
+ */
+export type ReceiptOutcome =
+  | 'progress'
+  | 'waiting_input'
+  | 'waiting_approval'
+  | 'ready'
+  | 'blocked'
+  | 'failed'
+  | 'dropped'
+
 /** JSON value, matching the shape the host's tool schema inference produces. */
 export type Json = string | number | boolean | null | Json[] | JsonObject
 
@@ -68,6 +88,7 @@ export type TaskEventType =
   | 'task.woken'
   | 'task.steered'
   | 'task.verified'
+  | 'task.recovered'
   | 'task.merge'
   | 'task.receipt'
   | 'task.completed'
@@ -89,6 +110,8 @@ export interface Task {
   /** Slice CH (O1): expert adapter chosen for this task; null = route at execution time. */
   expert?: string | null
   riskLevel: RiskLevel
+  /** Slice CC: claim order — `human` before `background`. */
+  priority: TaskPriority
   /**
    * L2: the level a human approved for this task; null/undefined means no
    * tool-level exemption. Written only by `resumeFromApproval` and cleared by
@@ -150,6 +173,10 @@ export interface Receipt {
   id: string
   taskId: string
   round: number | null
+  /** Slice CC: frozen report semantics (ready / failed / dropped today). */
+  outcome: ReceiptOutcome
+  /** Slice CC: 1-based per-task delivery order (FR-T84). */
+  seq: number
   summary: string
   evidenceLocator: string | null
   externalMsgId: string | null
@@ -251,6 +278,18 @@ export const TASK_STATUSES: readonly TaskStatus[] = [
 export const TERMINAL_STATUSES: readonly TaskStatus[] = ['succeeded', 'failed', 'cancelled']
 
 export const RISK_LEVELS: readonly RiskLevel[] = ['R0', 'R1', 'R2', 'R3']
+
+export const TASK_PRIORITIES: readonly TaskPriority[] = ['human', 'background']
+
+export const RECEIPT_OUTCOMES: readonly ReceiptOutcome[] = [
+  'progress',
+  'waiting_input',
+  'waiting_approval',
+  'ready',
+  'blocked',
+  'failed',
+  'dropped',
+]
 
 export const ASSERTION_KINDS: readonly AssertionKind[] = [
   'exit_code',

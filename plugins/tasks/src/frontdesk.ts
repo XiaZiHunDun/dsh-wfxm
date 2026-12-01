@@ -13,7 +13,7 @@
  * unavailable`), never a silent duplicate.
  */
 
-import type { RiskLevel } from './model.js'
+import type { RiskLevel, TaskPriority } from './model.js'
 import { planTaskRisk } from './risk.js'
 import type { TaskStore } from './store.js'
 
@@ -27,6 +27,8 @@ export interface TaskSubmitInput {
   originMsgId: string
   correlationId: string
   projectId: string | null
+  /** Slice CC (T-D2): owner-initiated work defaults to `human`. */
+  priority?: TaskPriority
 }
 
 export interface TaskSubmitResult {
@@ -54,6 +56,7 @@ export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
         intent: input.intent,
         expert: input.expert,
         riskLevel: plan.risk,
+        priority: input.priority,
         originMsgId: input.originMsgId,
         projectId: input.projectId,
         correlationId: input.correlationId,

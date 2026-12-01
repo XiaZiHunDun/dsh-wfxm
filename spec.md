@@ -4214,3 +4214,186 @@ export interface TaskSubmitPort {
   与 `front:write-tools task_control / task_rollback enabled (turn ticket)`；N-1 `2026.12.01-14` verify 通过可回滚）。
 - 真机：待网络/owner 发一条消息核对「只建 1 个任务、本轮只回 1 条」；`route_decisions` 无 `front-say:`。
 
+
+# Slice CC Spec — 任务报告语义（P1-2，2026-12-01）
+
+> 日期：2026-12-01。上游：[docs/23 §4.11 / §4.13 / §4.14 / §4.17 / §七 P1-2](docs/23-分层需求与功能设计.md)。
+> 目标：冻结回执 outcome 词汇并可排序/幂等；重启恢复写 recovery note；owner 发起的任务优先领取且后台不被饿死；
+> 预算耗尽转 `paused` 而不是伪装 `failed`。
+> **不新增 `tasks.status`；不改审批/验证/合并；不做 evidenceRefs（留给 P1-3）。**
+
+## 1. 范围
+
+| 做 | 不做 |
+|---|---|
+| 迁移 018：`tasks.priority`、`receipts.outcome`、`receipts.seq` | 不改 `tasks.status` 枚举（T-D1） |
+| `writeReceipt` 必带 outcome；终态映射 ready/failed/dropped | 不写 `progress` / `waiting_*` / `blocked` 回执（仍只是词汇预留） |
+| `claimTask` 人优先 + 后台防饿死 | 不实现多 worker 槽位调度（当前常驻单 worker） |
+| 预算耗尽 → `paused` + `budget_exhausted` | 不改 executor 的预算计量 |
+| 租约过期恢复写 `task.recovered` 事件与回执说明 | 不自动回滚副作用（T-D4/T-D5 仍由 owner 显式触发） |
+| gateway/host 回执带 outcome 并渲染 | 不改 outbox 重试/去重机制 |
+
+## 2. 数据契约
+
+### 2.1 迁移 `plugins/tasks/migrations/018_receipt_outcome.sql`
+
+```sql
+ALTER TABLE tasks ADD COLUMN priority TEXT NOT NULL DEFAULT 'human'
+  CHECK (priority IN ('human','background'));
+CREATE INDEX IF NOT EXISTS ix_tasks_claim
+  ON tasks(status, priority, next_attempt_at, created_at);
+
+ALTER TABLE receipts ADD COLUMN outcome TEXT NOT NULL DEFAULT 'failed'
+  CHECK (outcome IN ('progress','waiting_input','waiting_approval','ready','blocked','failed','dropped'));
+ALTER TABLE receipts ADD COLUMN seq INTEGER;
+
+UPDATE receipts SET outcome = CASE (SELECT t.status FROM tasks t WHERE t.id = receipts.task_id)
+  WHEN 'succeeded' THEN 'ready'
+  WHEN 'cancelled' THEN 'dropped'
+  ELSE 'failed' END;
+
+UPDATE receipts SET seq = (
+  SELECT COUNT(*) FROM receipts r2
+   WHERE r2.task_id = receipts.task_id
+     AND (r2.created_at < receipts.created_at
+          OR (r2.created_at = receipts.created_at AND r2.rowid <= receipts.rowid))
+);
+
+DROP INDEX IF EXISTS ux_receipts_round;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_receipts_seq ON receipts(task_id, seq);
+```
+
+- 只加列/换索引，旧库原地升级；`receipts.round` 保留（`recentThreadResults` 仍按 round 取本轮回执）。
+- `seq` 允许 NULL 仅为兼容 ADD COLUMN；应用写入恒赋值，回填后 `(task_id, seq)` 唯一。
+
+### 2.2 回执类型（`plugins/tasks/src/model.ts`）
+
+```ts
+export type ReceiptOutcome =
+  'progress' | 'waiting_input' | 'waiting_approval' | 'ready' | 'blocked' | 'failed' | 'dropped'
+
+export interface Receipt {
+  id: string; taskId: string; round: number | null
+  outcome: ReceiptOutcome   // 新增
+  seq: number               // 新增：任务内 1 起递增
+  summary: string; evidenceLocator: string | null
+  externalMsgId: string | null; deliveredAt: string | null; createdAt: string
+}
+```
+
+- `TaskEventType` 增加 `'task.recovered'`。
+- `Task` 增加 `priority: TaskPriority`（`'human' | 'background'`）。
+
+### 2.3 写入与状态映射（`plugins/tasks/src/store.ts`）
+
+- `writeReceipt` 入参新增必填 `outcome: ReceiptOutcome`；在事务内取
+  `SELECT COALESCE(MAX(seq),0)+1 FROM receipts WHERE task_id = ?` 写 `seq`。
+- `doTransition` 终态自动映射：`succeeded → ready`、`cancelled → dropped`、`failed → failed`。
+- `toReceipt` / `ReceiptRow` / `insertReceipt` 同步新列；`PendingReceipt` 自动继承。
+- `pendingReceipts` 排序改为 `created_at ASC, task_id ASC, seq ASC, rowid ASC`（无线程仍沉底）。
+- `recentThreadResults` 的注释不再声称 `ux_receipts_round`；join 条件保持 `r.round = t.round`（每轮仅一条终态回执）。
+
+### 2.4 优先级与领取（`store.ts` / `model.ts` / `frontdesk.ts`）
+
+- `CreateTaskInput.priority?: TaskPriority`，默认 `'human'`；`createTask` 校验并落 `tasks.priority`。
+- `TaskSubmitInput.priority?: TaskPriority` 透传（`createFrontDeskTaskSubmit`）。
+- `selectWakeable`：
+
+```sql
+SELECT id, attempt, max_attempts FROM tasks
+ WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+ ORDER BY CASE WHEN priority = 'human' OR created_at <= ? THEN 0 ELSE 1 END,
+          next_attempt_at ASC, created_at ASC, rowid ASC
+ LIMIT 1
+```
+
+- 第二个参数为 `now - BACKGROUND_STARVATION_MS`（常量 `10 * 60_000`，从 store 导出）：
+  human 恒优先；后台等待超过 10 分钟获得一次领取机会，避免被连续人消息饿死。
+- `claimTask(taskId)` 指定行时保持原语义，不参与排序。
+
+## 3. Worker：预算耗尽
+
+`plugins/tasks/src/worker.ts` 的 `settle()`，在 `retryable` 分支之前：
+
+```ts
+if (outcome.status === 'failed' && outcome.failure === 'budget_exceeded') {
+  try {
+    store.transition(task.id, { to: 'paused', reason: 'budget_exhausted' })
+    finishAttemptTracking(task, { outcome: 'cancelled', failureKind: 'budget_exceeded',
+      summary: outcome.summary, usage: outcome.usage, terminalStatus: 'paused' })
+    return { taskId: task.id, outcome: 'skipped', failure: 'budget_exceeded',
+      skipped: 'paused', attempt: task.attempt, wakeAt: null }
+  } catch (error) { options.onError?.(error) }
+}
+```
+
+- `transition` 已写 `task.paused` 事件（payload.reason=`budget_exhausted`），**不写回执**（paused 非终态）。
+- owner `继续` 走既有 `resumeTask`（paused → queued，重置尝试预算）。
+- 日预算闸（`runOnce` 的 `skipped:'budget'`）不变：任务保持 queued，跨天再领。
+
+## 4. Recovery note（`store.recoverExpiredLeases`）
+
+每个过期租约行在 abort 前统计 `task_checkpoints status='open'` 数量，得到 `sideEffects: 'possible' | 'none'`：
+
+- 追加事件 `task.recovered`：
+  `{ phase: 'lease-expired', attempt, action: 'requeued' | 'failed', sideEffects }`。
+- 可重跑（attempt < maxAttempts）：事件后再走原 `task.retried`。
+- 用尽尝试：失败回执摘要 = 原 `lease expired after N attempt(s)` + 换行 + 恢复说明：
+
+```
+恢复说明：上次执行在尝试 N 中断（租约过期），未发现进行中的中间步骤，已重新排队重跑。
+恢复说明：上次执行在尝试 N 中断（租约过期），检测到未提交的中间步骤，可能已有副作用；请核对现场后再决定是否重跑。
+```
+
+（终态时第二句改为“已达尝试上限，不再重跑。”）
+- 不改变回收判定与退避；不自动回滚（副作用交由 `task_rollback` 或 owner 决策）。
+
+## 5. 回执出站与渲染
+
+- `plugins/gateway/src/receipt-relay.ts`：`TaskReceipt` 增 `outcome?: string | null`；
+  outbox payload 增 `outcome`；`statusLabel` 先看 outcome（ready/failed/dropped），未知再退回 status。
+- `plugins/gateway/src/presentation.ts`：`TaskResultInput` 增 `outcome?`；新增 `taskOutcomeLabel`
+  供 `taskResultDraft` 标题使用（同文案：已完成/失败/已取消，未知退回 status）。
+- host 侧 `TaskReceiptPort` 由 `store.pendingReceipts` 直接实现，无需改结构；`/diag` 只读回执不受影响。
+
+## 6. 文件与改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `plugins/tasks/migrations/018_receipt_outcome.sql` | 新迁移（§2.1） |
+| `plugins/tasks/src/model.ts` | `ReceiptOutcome`、`TaskPriority`、`Receipt.outcome/seq`、`Task.priority`、`task.recovered` |
+| `plugins/tasks/src/store.ts` | `TaskRow/ReceiptRow/toTask/toReceipt/insertTask/insertReceipt`；`CreateTaskInput.priority`；`writeReceipt`；`doTransition` 映射；`pendingReceipts` 排序；`selectWakeable`；`recoverExpiredLeases` |
+| `plugins/tasks/src/worker.ts` | `settle()` 预算耗尽分支 |
+| `plugins/tasks/src/frontdesk.ts` | `TaskSubmitInput.priority` 透传 |
+| `plugins/gateway/src/receipt-relay.ts` | outcome 字段、payload、标签 |
+| `plugins/gateway/src/presentation.ts` | outcome 入参与标题标签 |
+| `plugins/tasks/scripts/verify-tasks.mjs` | 迁移版本 18、列/索引断言、新用例（§7） |
+| `plugins/gateway/scripts/verify-gateway.mjs` | 回执 outcome/payload/渲染用例 |
+| `docs/15` / `docs/23` / `docs/06` / `docs/16` / `spec.md` / `tasks.md` | 契约、进度、真机待验、发布记录 |
+
+## 7. 测试
+
+| 套件 | 用例 |
+|---|---|
+| `verify-tasks` | 默认 priority=human、background 可建；后台先入队但 human 先被领取；后台等待 >10min 后先领取（防饿死）；终态回执 outcome=ready/failed/dropped 且 seq 1,2…；`pendingReceipts` 按 seq 有序；`claimTask` 指定 taskId 仍可领 |
+| `verify-tasks` | worker `budget_exceeded` → `paused` + `task.paused{reason:'budget_exhausted'}` + 无回执，`resumeTask` 后可再领 |
+| `verify-tasks` | 过期租约有 open checkpoint → `task.recovered{sideEffects:'possible'}`；无 checkpoint → `none`；尝试用尽 → 失败回执摘要含“恢复说明” |
+| `verify-gateway` | 回执 payload 带 outcome；dropped 回执文案为“已取消”；ready 为“已完成”；旧行（无 outcome）退回 status |
+| 全量 | `verify:all`、`check-style`、`verify-docs` |
+
+## 8. 边界与回滚
+
+- 迁移只加列/回填/换索引，可原地升级；回滚 = 切回上一 release（代码不再读新列时旧列无害）。
+- 不改 `tasks.status`、不改审批/验证/合并/出站重试；`blocked` 与 `evidenceRefs` 留到后续切片。
+- 真机抽测集中到最后一批：预算 pause、取消回执、重启恢复说明各一条。
+
+## 9. 验收对照
+
+| 文档条目 | 本片落点 |
+|---|---|
+| T-D1 只扩回执 | `receipts.outcome` + `doTransition` 映射 |
+| T-D2 人优先槽 | `tasks.priority` + `selectWakeable` 排序 + 10 分钟防饿死 |
+| T-D3 预算耗尽 | worker `paused` + `budget_exhausted` |
+| T-D4 恢复说明 | `task.recovered` 事件 + 回执文案 |
+| FR-T81/T82/T84 | 一个终态一条回执；outcome/seq；按 seq 交付 |
+| T-A13 / T-A15 | 人任务优先；无事可做 → cancelled + dropped |

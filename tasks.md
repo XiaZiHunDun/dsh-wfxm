@@ -2656,3 +2656,38 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 - [x] build / verify:all / check-style / verify-docs
 - [x] release prepare/verify/switch `2026.12.01-15` → 重启 → 回滚边界 → 提交（不提交 `eval/latest.json`）
 - [ ] 真机抽测：网络/owner 可用时发一条工作请求，核对只建 1 个任务、只回 1 条、无 `front-say:`
+
+## CC1 设计
+
+- [x] `spec.md` 追加 Slice CC Spec（P1-2 任务报告语义）
+- [x] `tasks.md` 追加 CC 清单
+
+## CC2 迁移与类型
+
+- [x] `018_receipt_outcome.sql`：`tasks.priority`、`receipts.outcome/seq`、`ux_receipts_seq`
+- [x] `model.ts`：`ReceiptOutcome`、`TaskPriority`、`Receipt.outcome/seq`、`Task.priority`、`task.recovered`
+- [x] `store.ts`：行类型/映射/插入、`writeReceipt` 必带 outcome 与 seq、`doTransition` 映射
+
+## CC3 调度与恢复
+
+- [x] `CreateTaskInput.priority` + `createTask` 校验；`TaskSubmitInput.priority` 透传
+- [x] `selectWakeable` 人优先 + 10 分钟防饿死
+- [x] `recoverExpiredLeases`：open checkpoint 判定 + `task.recovered` 事件 + 回执恢复说明
+- [x] worker `settle()`：`budget_exceeded` → `paused`，不写失败回执
+
+## CC4 回执出站
+
+- [x] `pendingReceipts` 按 `created_at, task_id, seq` 有序
+- [x] `receipt-relay.ts` / `presentation.ts`：outcome 字段、payload、标签与渲染
+
+## CC5 测试
+
+- [x] `verify-tasks`：迁移 18、优先级/防饿死、outcome/seq、预算 pause、恢复说明
+- [x] `verify-gateway`：outcome payload 与三种终态文案
+- [x] 全量回归 `verify:all` / `check-style` / `verify-docs`
+
+## CC6 文档与发布
+
+- [x] 更新 `docs/15`、`docs/23`（§4.7/§4.16/§七）、`docs/06`、`docs/16`、spec/tasks
+- [x] release prepare/verify/switch `2026.12.01-16` → 重启 → 确认 N-1 可回滚 → 提交（不提交 `eval/latest.json`）
+- [ ] 真机抽测并入最后一批（预算 pause、取消回执、重启恢复说明）

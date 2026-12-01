@@ -39,6 +39,12 @@ export interface TaskReceipt {
   taskRef?: string | null
   /** L4: terminal status (`succeeded` / `failed` / `cancelled`) for the header. */
   status?: string | null
+  /**
+   * Slice CC (T-D1): the frozen receipt outcome (`ready` / `failed` /
+   * `dropped`, …). When present it wins over `status`, so a cancelled task
+   * reads "已取消" even if its terminal status moved on.
+   */
+  outcome?: string | null
   /** P6-2: structured failure context, joined by the host from telemetry. */
   failurePhase?: string | null
   errorCode?: string | null
@@ -111,6 +117,15 @@ export interface ReceiptRelay {
 export const RECEIPT_TOPIC = 'task.receipt'
 
 /** L4: chat-side terminal word; unknown/legacy rows degrade to "已结束". */
+function outcomeLabel(outcome: string | null | undefined): string | null {
+  switch (outcome) {
+    case 'ready': return '已完成'
+    case 'failed': return '失败'
+    case 'dropped': return '已取消'
+    default: return null
+  }
+}
+
 function statusLabel(status: string | null | undefined): string {
   switch (status) {
     case 'succeeded': return '已完成'
@@ -126,7 +141,7 @@ function statusLabel(status: string | null | undefined): string {
  */
 function receiptHead(receipt: TaskReceipt): string {
   const ref = receipt.taskRef ?? receipt.taskId.slice(0, 8)
-  return `任务 ${ref} ${statusLabel(receipt.status)}。`
+  return `任务 ${ref} ${outcomeLabel(receipt.outcome) ?? statusLabel(receipt.status)}。`
 }
 
 const PHASE_LABELS: Record<string, string> = {
@@ -174,7 +189,9 @@ function failureText(receipt: TaskReceipt): string {
 }
 
 function receiptText(receipt: TaskReceipt): string {
-  if (receipt.status === 'failed') return failureText(receipt)
+  if (receipt.outcome === 'failed' || (receipt.outcome == null && receipt.status === 'failed')) {
+    return failureText(receipt)
+  }
   const lines = [receiptHead(receipt), receipt.summary.trim()]
   if (typeof receipt.evidenceLocator === 'string' && receipt.evidenceLocator !== '') {
     lines.push(`证据：${receipt.evidenceLocator}`)
@@ -275,6 +292,7 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
             receiptId: receipt.id,
             taskId: receipt.taskId,
             round: receipt.round,
+            outcome: receipt.outcome ?? null,
             summary: receipt.summary,
             evidenceLocator: receipt.evidenceLocator,
             ...(presentation === null

@@ -516,6 +516,32 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
       }
     }
 
+    // Slice CC (T-D3): a budget kill is not a failure the owner must read.
+    // Park the task in `paused` and write no receipt; it resumes when the
+    // daily gate reopens (next local day or a raised budget).
+    if (outcome.status === 'failed' && outcome.failure === 'budget_exceeded') {
+      try {
+        store.transition(task.id, { to: 'paused', reason: 'budget_exhausted' })
+        finishAttemptTracking(task, {
+          outcome: 'cancelled',
+          failureKind: 'budget_exceeded',
+          summary: outcome.summary,
+          usage: outcome.usage,
+          terminalStatus: 'paused',
+        })
+        return {
+          taskId: task.id,
+          outcome: 'skipped',
+          failure: 'budget_exceeded',
+          skipped: 'paused',
+          attempt: task.attempt,
+          wakeAt: null,
+        }
+      } catch (error) {
+        options.onError?.(error)
+      }
+    }
+
     if (outcome.status === 'succeeded') {
       // 13 §3.3 / 17 §8.5: the executor's "succeeded" is a claim, not a verdict.
       // Only the Verifier may move a task to `succeeded`; a failure here is a

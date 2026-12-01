@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import DatabaseConstructor, { type Database } from 'better-sqlite3'
 import { runMigrations } from '@dsh-wfxm/sql-migrate'
 import {
+  RECEIPT_OUTCOMES,
   TaskError,
   assertMergeTransition,
   assertTransition,
@@ -27,6 +28,7 @@ import {
   type MergeState,
   type PrepareState,
   type Receipt,
+  type ReceiptOutcome,
   type RiskLevel,
   type Task,
   type TaskAssertion,
@@ -35,6 +37,7 @@ import {
   type TaskEventType,
   type TaskInput,
   type TaskInputStatus,
+  type TaskPriority,
   type TaskStatus,
   type TaskThread,
   type TaskThreadRelation,
@@ -49,6 +52,13 @@ const MIGRATION_MODULE = 'tasks'
 /** docs/15 §七: SQL files sit next to the package, outside the compiled `lib/`. */
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
 
+/**
+ * Slice CC (T-D2): after this long, a background task is treated as if it were
+ * a person waiting. With the single resident worker this is the anti-starvation
+ * guard, not a second scheduling tier.
+ */
+export const BACKGROUND_STARVATION_MS = 10 * 60_000
+
 /** Slice BK (I5): one attempt's observed usage, accumulated per task. */
 export interface TaskUsage {
   inputTokens: number
@@ -58,6 +68,12 @@ export interface TaskUsage {
 
 export interface CreateTaskInput {  intent: string
   riskLevel: RiskLevel
+  /**
+   * Slice CC: claim order. Owner-initiated work (the default) beats background
+   * work; a background task older than `BACKGROUND_STARVATION_MS` is promoted so
+   * a steady stream of human messages cannot starve it.
+   */
+  priority?: TaskPriority
   /**
    * Slice BX: create the task parked (`waiting_approval`) until the front desk's
    * host adopts it. Without this the worker can claim a tool-created task
@@ -326,6 +342,7 @@ export interface TaskStore {
   latestEvent(taskId: string): TaskEvent | null
   writeReceipt(input: {
     taskId: string
+    outcome: ReceiptOutcome
     summary: string
     evidenceLocator?: string | null
     round?: number | null
@@ -571,6 +588,7 @@ interface TaskRow {
   intent: string
   expert: string | null
   risk_level: RiskLevel
+  priority: TaskPriority
   approved_level: RiskLevel | null
   status: TaskStatus
   plan_json: string | null
@@ -635,6 +653,8 @@ interface ReceiptRow {
   id: string
   task_id: string
   round: number | null
+  outcome: ReceiptOutcome
+  seq: number
   summary: string
   evidence_locator: string | null
   external_msg_id: string | null
@@ -720,6 +740,7 @@ function toTask(row: TaskRow): Task {
     intent: row.intent,
     expert: row.expert,
     riskLevel: row.risk_level,
+    priority: row.priority,
     approvedLevel: row.approved_level,
     status: row.status,
     plan: parseJson(row.plan_json),
@@ -791,6 +812,8 @@ function toReceipt(row: ReceiptRow): Receipt {
     id: row.id,
     taskId: row.task_id,
     round: row.round,
+    outcome: row.outcome,
+    seq: row.seq,
     summary: row.summary,
     evidenceLocator: row.evidence_locator,
     externalMsgId: row.external_msg_id,
@@ -910,6 +933,18 @@ export interface TaskStoreOptions {
   agentRagReport?: boolean
 }
 
+/**
+ * Slice CC (T-D4): the readable half of a crash-recovery note. The event keeps
+ * the structured facts; this sentence goes into the receipt so the owner is
+ * never told "failed" with no explanation of where it stopped.
+ */
+function recoveryNote(attempt: number, sideEffects: 'possible' | 'none'): string {
+  const head = `恢复说明：上次执行在尝试 ${attempt} 中断（租约过期）`
+  return head + (sideEffects === 'possible'
+    ? '，检测到未提交的中间步骤，可能已有副作用；已达尝试上限，不再重跑，请核对现场。'
+    : '，已达尝试上限，不再重跑。')
+}
+
 export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}): TaskStore {
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseConstructor(dbPath)
@@ -920,9 +955,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
   const insertTask = db.prepare(`
     INSERT INTO tasks(
       id, project_id, conversation_id, session_id, start_cursor, intent, expert, risk_level,
-      status, plan_json, attempt, max_attempts, lease_owner, lease_expires_at,
+      priority, status, plan_json, attempt, max_attempts, lease_owner, lease_expires_at,
       correlation_id, round, origin_msg_id, task_ref, suggestion_id, created_at, started_at, finished_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
   `)
   const selectTask = db.prepare('SELECT * FROM tasks WHERE id = ?')
   // Slice BX: a front-desk draft is created `waiting_approval` with
@@ -1022,7 +1057,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     SELECT id, attempt, max_attempts FROM tasks
      WHERE status = 'queued'
        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-     ORDER BY created_at ASC, rowid ASC
+     ORDER BY CASE WHEN priority = 'human' OR created_at <= ? THEN 0 ELSE 1 END,
+              next_attempt_at ASC, created_at ASC, rowid ASC
      LIMIT 1
   `)
   const selectWakeableById = db.prepare(`
@@ -1185,9 +1221,12 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
 
   const insertReceipt = db.prepare(`
     INSERT INTO receipts(
-      id, task_id, round, summary, evidence_locator, external_msg_id, delivered_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+      id, task_id, round, outcome, seq, summary, evidence_locator, external_msg_id, delivered_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
   `)
+  const nextReceiptSeq = db.prepare(
+    'SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM receipts WHERE task_id = ?',
+  )
   const listReceiptsStmt = db.prepare(
     'SELECT * FROM receipts WHERE task_id = ? ORDER BY created_at ASC, rowid ASC',
   )
@@ -1203,7 +1242,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       LEFT JOIN tasks t ON t.id = r.task_id
      WHERE r.delivered_at IS NULL
      ORDER BY CASE WHEN thread_id IS NULL THEN 1 ELSE 0 END,
-              r.created_at ASC, r.rowid ASC
+              r.created_at ASC, r.task_id ASC, r.seq ASC, r.rowid ASC
      LIMIT ?
   `)
   const selectReceipt = db.prepare('SELECT * FROM receipts WHERE id = ?')
@@ -1300,6 +1339,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     UPDATE task_checkpoints SET status = 'aborted', closed_at = ?
      WHERE task_id = ? AND status = 'open'
   `)
+  const countOpenCheckpoints = db.prepare(
+    "SELECT COUNT(*) AS n FROM task_checkpoints WHERE task_id = ? AND status = 'open'",
+  )
 
   const wakeTaskRow = db.prepare(`
     UPDATE tasks
@@ -1414,6 +1456,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
 
   function writeReceipt(input: {
     taskId: string
+    outcome: ReceiptOutcome
     summary: string
     evidenceLocator?: string | null
     round?: number | null
@@ -1422,26 +1465,36 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     if (typeof input.summary !== 'string' || input.summary.trim() === '') {
       throw new TaskError('invalid-task', 'receipt summary must not be empty')
     }
-    const receipt: Receipt = {
-      id: uuidv7(),
-      taskId: input.taskId,
-      round: input.round ?? null,
-      summary: input.summary,
-      evidenceLocator: input.evidenceLocator ?? null,
-      externalMsgId: input.externalMsgId ?? null,
-      deliveredAt: null,
-      createdAt: new Date().toISOString(),
+    if (!RECEIPT_OUTCOMES.includes(input.outcome)) {
+      throw new TaskError('invalid-task', `unknown receipt outcome ${JSON.stringify(input.outcome)}`)
     }
-    insertReceipt.run(
-      receipt.id,
-      receipt.taskId,
-      receipt.round,
-      receipt.summary,
-      receipt.evidenceLocator,
-      receipt.externalMsgId,
-      receipt.createdAt,
-    )
-    return receipt
+    return db.transaction(() => {
+      const seqRow = nextReceiptSeq.get(input.taskId) as { seq: number }
+      const receipt: Receipt = {
+        id: uuidv7(),
+        taskId: input.taskId,
+        round: input.round ?? null,
+        outcome: input.outcome,
+        seq: seqRow.seq,
+        summary: input.summary,
+        evidenceLocator: input.evidenceLocator ?? null,
+        externalMsgId: input.externalMsgId ?? null,
+        deliveredAt: null,
+        createdAt: new Date().toISOString(),
+      }
+      insertReceipt.run(
+        receipt.id,
+        receipt.taskId,
+        receipt.round,
+        receipt.outcome,
+        receipt.seq,
+        receipt.summary,
+        receipt.evidenceLocator,
+        receipt.externalMsgId,
+        receipt.createdAt,
+      )
+      return receipt
+    }).immediate()
   }
 
   function beginCheckpoint(input: BeginCheckpointInput): TaskCheckpoint {
@@ -1731,6 +1784,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         const receipt = writeReceipt({
           taskId,
           round: task.round,
+          // Slice CC (T-D1): terminal states map onto the frozen vocabulary;
+          // `tasks.status` is unchanged.
+          outcome: input.to === 'succeeded' ? 'ready' : input.to === 'cancelled' ? 'dropped' : 'failed',
           summary: input.summary ?? input.to,
           evidenceLocator: input.evidenceLocator ?? null,
         })
@@ -1857,6 +1913,10 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       if (!['R0', 'R1', 'R2', 'R3'].includes(input.riskLevel)) {
         throw new TaskError('invalid-task', `unknown risk level ${JSON.stringify(input.riskLevel)}`)
       }
+      const priority = input.priority ?? 'human'
+      if (priority !== 'human' && priority !== 'background') {
+        throw new TaskError('invalid-task', `unknown priority ${JSON.stringify(priority)}`)
+      }
       const maxAttempts = input.maxAttempts ?? 2
       if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
         throw new TaskError('invalid-task', 'maxAttempts must be an integer in 1..10')
@@ -1894,6 +1954,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         intent: input.intent.trim(),
         expert: optionalText(input.expert, 'expert'),
         riskLevel: input.riskLevel,
+        priority,
         status: hold ? 'waiting_approval' : 'queued',
         plan,
         attempt: 0,
@@ -1932,6 +1993,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
               task.intent,
               task.expert ?? null,
               task.riskLevel,
+              task.priority,
               task.status,
               task.plan === null ? null : JSON.stringify(task.plan),
               task.maxAttempts,
@@ -2050,10 +2112,11 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       }
       const now = input.now ?? new Date()
       const nowIso = now.toISOString()
+      const starvationCutoff = new Date(now.getTime() - BACKGROUND_STARVATION_MS).toISOString()
       const leaseUntil = new Date(now.getTime() + input.leaseMs).toISOString()
       return db.transaction(() => {
         const candidate = (input.taskId === undefined
-          ? selectWakeable.get(nowIso)
+          ? selectWakeable.get(nowIso, starvationCutoff)
           : selectWakeableById.get(nowIso, input.taskId)) as { id: string } | undefined
         if (candidate === undefined) return null
         const claimed = claimTaskRow.run(owner, leaseUntil, nowIso, candidate.id)
@@ -2140,6 +2203,11 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         lease_expires_at: string | null
       }>
       for (const row of expired) {
+        // Slice CC (T-D4): say what the interrupted attempt may have done
+        // before closing it. Open checkpoints mean an unfinished step — they
+        // are an approximation of "side effects may exist", never a promise.
+        const open = countOpenCheckpoints.get(row.id) as { n: number }
+        const sideEffects: 'possible' | 'none' = Number(open.n) > 0 ? 'possible' : 'none'
         // The attempt that owned this lease is gone. Its open step boundaries
         // must be closed as aborted, otherwise a retry leaves an orphan `open`
         // checkpoint forever and a later rollback has no clear edge
@@ -2148,6 +2216,12 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         if (row.attempt < row.max_attempts) {
           const changed = recoverExpiredRow.run(row.id, now)
           if (changed.changes === 1) {
+            appendEvent(row.id, 'task.recovered', {
+              phase: 'lease-expired',
+              attempt: row.attempt,
+              action: 'requeued',
+              sideEffects,
+            })
             appendEvent(row.id, 'task.retried', {
               reason: row.lease_expires_at === null ? 'lease-missing' : 'lease-expired',
               attempt: row.attempt,
@@ -2156,10 +2230,17 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
           }
           continue
         }
+        appendEvent(row.id, 'task.recovered', {
+          phase: 'lease-expired',
+          attempt: row.attempt,
+          action: 'failed',
+          sideEffects,
+        })
         // Out of attempts: terminal, with a receipt — never silently stuck.
         doTransition(row.id, {
           to: 'failed',
-          summary: `lease expired after ${row.attempt} attempt(s)`,
+          summary: `lease expired after ${row.attempt} attempt(s)\n` +
+            recoveryNote(row.attempt, sideEffects),
           reason: 'lease-expired',
         })
         failed.push(row.id)
@@ -2484,9 +2565,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         .map((row) => row.thread_id)
         .filter((id, index, all) => all.indexOf(id) === index)
       if (threadIds.length === 0) return []
-      // One receipt per (task, round) is guaranteed by `ux_receipts_round`, so
-      // the join cannot duplicate a task. `round = t.round` keeps a re-run's
-      // older summary out of the context.
+      // Only terminal receipts are written, one per round, so the join cannot
+      // duplicate a task. `round = t.round` keeps a re-run's older summary out
+      // of the context.
       const marks = threadIds.map(() => '?').join(', ')
       const rows = db.prepare(`
         SELECT t.id AS task_id, t.task_ref, t.finished_at, r.summary

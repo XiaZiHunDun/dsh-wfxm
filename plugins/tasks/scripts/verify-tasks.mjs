@@ -69,7 +69,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 17)
+  assert.equal(row.version, 18)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -148,6 +148,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     .all()
     .map((row) => row.name)
   const columns = db.prepare('PRAGMA table_info(tasks)').all().map((row) => row.name)
+  const receiptColumns = db.prepare('PRAGMA table_info(receipts)').all().map((row) => row.name)
   db.close()
   return names.includes('tasks')
     && names.includes('task_events')
@@ -159,13 +160,16 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 17
-    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id']
+    && version.version === 18
+    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority']
       .every((column) => columns.includes(column))
+    && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
     && objects.includes('ux_task_events_seq')
     && objects.includes('task_events_no_update')
     && objects.includes('task_events_no_delete')
-    && objects.includes('ux_receipts_round')
+    && objects.includes('ux_receipts_seq')
+    && !objects.includes('ux_receipts_round')
+    && objects.includes('ix_tasks_claim')
     && objects.includes('ux_tasks_task_ref')
     && objects.includes('ux_task_thread_live')
     && objects.includes('ux_thread_default_owner')
@@ -238,6 +242,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     ALTER TABLE tasks DROP COLUMN task_ref;
     ALTER TABLE tasks DROP COLUMN origin_msg_id;
     DROP INDEX ix_tasks_wake;
+    DROP INDEX ix_tasks_claim;
     ALTER TABLE tasks DROP COLUMN next_attempt_at;
     DROP INDEX ux_tasks_worktree_path;
     DROP INDEX ix_tasks_isolation;
@@ -254,6 +259,12 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     ALTER TABLE tasks DROP COLUMN approved_level;
     ALTER TABLE tasks DROP COLUMN expert;
     ALTER TABLE tasks DROP COLUMN suggestion_id;
+    DROP INDEX ux_receipts_seq;
+    ALTER TABLE receipts DROP COLUMN outcome;
+    ALTER TABLE receipts DROP COLUMN seq;
+    CREATE UNIQUE INDEX ux_receipts_round
+      ON receipts(task_id, round) WHERE round IS NOT NULL;
+    ALTER TABLE tasks DROP COLUMN priority;
     DELETE FROM schema_migrations WHERE module = 'tasks' AND version > 1;
   `)
   raw.close()
@@ -277,7 +288,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 17
+    && version.version === 18
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -635,19 +646,26 @@ await check('cancel is terminal, writes a receipt and refuses further moves', as
     && receipts.length === 1
     && receipts[0].summary === 'owner cancelled the walk'
     && receipts[0].round === 1
+    && receipts[0].outcome === 'dropped'
+    && receipts[0].seq === 1
     && receipts[0].deliveredAt === null
     && events.some((event) => event.type === 'task.cancelled')
     && events.some((event) => event.type === 'task.receipt')
     && refused
 })
 
-await check('a second receipt for the same task round is refused', () => {
-  assert.throws(() => store.writeReceipt({
+await check('a second receipt for the same task gets the next seq (round is no longer unique)', () => {
+  const second = store.writeReceipt({
     taskId: machineTask.id,
     round: 1,
+    outcome: 'dropped',
     summary: 'duplicate',
-  }))
-  return true
+  })
+  const first = store.listReceipts(machineTask.id).find((entry) => entry.id !== second.id)
+  return second.seq === 2
+    && first !== undefined
+    && first.seq === 1
+    && second.outcome === 'dropped'
 })
 
 // ---- thread subscriptions (TaskSubscriptionApi, 15 §9.6) --------------------
@@ -1048,6 +1066,7 @@ store.bindThread({
 const receipt = store.writeReceipt({
   taskId: receiptTask.id,
   round: 1,
+  outcome: 'ready',
   summary: '部署完成',
   evidenceLocator: 'run:7',
 })
@@ -1092,10 +1111,10 @@ await check('receipt ack rejects unknown ids and empty message ids', () => {
 await check('pendingReceipts keeps thread-less receipts out of the delivery window', () => {
   const l3 = createTaskStore(join(dir, 'l3-receipts.sqlite'))
   const parkedTask = l3.createTask({ intent: 'web-only task', riskLevel: 'R1' })
-  l3.writeReceipt({ taskId: parkedTask.id, round: 1, summary: '只在 Web 里完成' })
+  l3.writeReceipt({ taskId: parkedTask.id, round: 1, outcome: 'ready', summary: '只在 Web 里完成' })
   const threadedTask = l3.createTask({ intent: 'chat task', riskLevel: 'R1' })
   l3.bindThread({ taskId: threadedTask.id, threadId: 'thread-l3', relation: 'default_owner' })
-  l3.writeReceipt({ taskId: threadedTask.id, round: 1, summary: '会话里完成' })
+  l3.writeReceipt({ taskId: threadedTask.id, round: 1, outcome: 'ready', summary: '会话里完成' })
 
   const first = l3.pendingReceipts(1)
   const all = l3.pendingReceipts(10)
@@ -1122,7 +1141,7 @@ await check('① receipt relay closes the loop back into ⑤', async () => {
     originMsgId: 'root-rc',
   })
   store.bindThread({ taskId: task.id, threadId: thread.id, relation: 'default_owner' })
-  const written = store.writeReceipt({ taskId: task.id, round: 1, summary: '备份完成' })
+  const written = store.writeReceipt({ taskId: task.id, round: 1, outcome: 'ready', summary: '备份完成' })
 
   const relay = createReceiptRelay({ store: gateway, receipts: store })
   const pump = relay.pump()
@@ -2198,6 +2217,164 @@ await check('expired leases are reclaimed: requeue while attempts remain, fail w
     && first.requeued.includes(retryable.id)
     && first.failed.includes(exhausted.id)
 })
+
+await check('CC priority: defaults to human, background is explicit and claimable', () => {
+  const priorityStore = createTaskStore(join(dir, 'cc-priority-default.sqlite'))
+  try {
+    const human = priorityStore.createTask({ intent: '默认人发起', riskLevel: 'R1' })
+    const background = priorityStore.createTask({
+      intent: '后台整理',
+      riskLevel: 'R1',
+      priority: 'background',
+    })
+    const claimed = priorityStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow() })
+    return human.priority === 'human'
+      && priorityStore.getTask(background.id).priority === 'background'
+      && claimed?.id === human.id
+  } finally {
+    priorityStore.close()
+  }
+})
+
+await check('CC priority: human work is claimed before background work', () => {
+  const priorityStore = createTaskStore(join(dir, 'cc-priority-order.sqlite'))
+  try {
+    const background = priorityStore.createTask({
+      intent: 'background first',
+      riskLevel: 'R1',
+      priority: 'background',
+    })
+    const human = priorityStore.createTask({ intent: 'human second', riskLevel: 'R1' })
+    const claimed = priorityStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow() })
+    return claimed?.id === human.id
+      && priorityStore.getTask(background.id).status === 'queued'
+  } finally {
+    priorityStore.close()
+  }
+})
+
+await check('CC priority: a background task waiting 10+ minutes is promoted (no starvation)', () => {
+  const path = join(dir, 'cc-priority-starve.sqlite')
+  const priorityStore = createTaskStore(path)
+  try {
+    const background = priorityStore.createTask({
+      intent: 'long waiting background',
+      riskLevel: 'R1',
+      priority: 'background',
+    })
+    const raw = new DatabaseConstructor(path)
+    raw.prepare('UPDATE tasks SET created_at = ? WHERE id = ?')
+      .run(new Date(workerNow().getTime() - 11 * 60_000).toISOString(), background.id)
+    raw.close()
+    priorityStore.createTask({ intent: 'fresh human', riskLevel: 'R1' })
+    const claimed = priorityStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow() })
+    return claimed?.id === background.id
+  } finally {
+    priorityStore.close()
+  }
+})
+
+await check('CC receipts: terminal transitions map to ready/failed/dropped with seq 1,2,…', () => {
+  const receiptStore = createTaskStore(join(dir, 'cc-receipt-outcome.sqlite'))
+  try {
+    const ok = receiptStore.createTask({ intent: 'ok', riskLevel: 'R1' })
+    const bad = receiptStore.createTask({ intent: 'bad', riskLevel: 'R1' })
+    const gone = receiptStore.createTask({ intent: 'gone', riskLevel: 'R1' })
+    receiptStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow(), taskId: ok.id })
+    receiptStore.claimTask({ owner: 'w', leaseMs: 60_000, now: workerNow(), taskId: bad.id })
+    receiptStore.transition(ok.id, { to: 'succeeded', summary: '完成' })
+    receiptStore.transition(bad.id, { to: 'failed', summary: '失败' })
+    receiptStore.transition(gone.id, { to: 'cancelled', summary: '取消' })
+    receiptStore.writeReceipt({ taskId: ok.id, round: 1, outcome: 'ready', summary: '第二次完成' })
+    const okReceipts = receiptStore.listReceipts(ok.id)
+    return okReceipts[0]?.outcome === 'ready'
+      && okReceipts[1]?.outcome === 'ready'
+      && okReceipts.map((entry) => entry.seq).join(',') === '1,2'
+      && receiptStore.listReceipts(bad.id)[0]?.outcome === 'failed'
+      && receiptStore.listReceipts(gone.id)[0]?.outcome === 'dropped'
+      && receiptStore.pendingReceipts(10)
+        .filter((entry) => entry.taskId === ok.id)
+        .map((entry) => entry.seq)
+        .join(',') === '1,2'
+  } finally {
+    receiptStore.close()
+  }
+})
+
+await check('CC worker: budget_exceeded parks in paused, writes no receipt, and resumes', async () => {
+  const budgetStore = createTaskStore(join(dir, 'cc-budget.sqlite'))
+  try {
+    const task = budgetStore.createTask({ intent: 'budget kill', riskLevel: 'R1' })
+    const worker = createTaskWorker({
+      store: budgetStore,
+      owner: 'worker-A',
+      leaseMs: 60_000,
+      heartbeatMs: 60_000,
+      now: workerNow,
+      execute: () => ({
+        status: 'failed',
+        failure: 'budget_exceeded',
+        summary: 'daily token budget exhausted',
+      }),
+    })
+    const report = await worker.runOnce()
+    const after = budgetStore.getTask(task.id)
+    const paused = budgetStore.listEvents(task.id).find((event) => event.type === 'task.paused')
+    const resumed = budgetStore.resumeTask(task.id)
+    return report.skipped === 'paused'
+      && report.failure === 'budget_exceeded'
+      && after.status === 'paused'
+      && budgetStore.listReceipts(task.id).length === 0
+      && paused?.payload?.reason === 'budget_exhausted'
+      && resumed.status === 'queued'
+  } finally {
+    budgetStore.close()
+  }
+})
+
+await check('CC recovery: open checkpoints mark possible side effects; none when clean', () => {
+  const recoverStore = createTaskStore(join(dir, 'cc-recovery-note.sqlite'))
+  try {
+    const dirty = recoverStore.createTask({ intent: 'dirty', riskLevel: 'R1', maxAttempts: 2 })
+    recoverStore.claimTask({ owner: 'w', leaseMs: 1, now: workerNow(), taskId: dirty.id })
+    recoverStore.beginCheckpoint({ taskId: dirty.id })
+    const clean = recoverStore.createTask({ intent: 'clean', riskLevel: 'R1', maxAttempts: 2 })
+    recoverStore.claimTask({ owner: 'w', leaseMs: 1, now: workerNow(), taskId: clean.id })
+    workerAdvance(500)
+    recoverStore.recoverExpiredLeases({ now: workerNow() })
+    const dirtyEvent = recoverStore.listEvents(dirty.id)
+      .find((event) => event.type === 'task.recovered')
+    const cleanEvent = recoverStore.listEvents(clean.id)
+      .find((event) => event.type === 'task.recovered')
+    return dirtyEvent?.payload?.sideEffects === 'possible'
+      && dirtyEvent.payload.action === 'requeued'
+      && cleanEvent?.payload?.sideEffects === 'none'
+  } finally {
+    recoverStore.close()
+  }
+})
+
+await check('CC recovery: exhausted lease leaves a receipt with the recovery note', () => {
+  const recoverStore = createTaskStore(join(dir, 'cc-recovery-terminal.sqlite'))
+  try {
+    const task = recoverStore.createTask({ intent: 'terminal', riskLevel: 'R1', maxAttempts: 1 })
+    recoverStore.claimTask({ owner: 'w', leaseMs: 1, now: workerNow(), taskId: task.id })
+    recoverStore.beginCheckpoint({ taskId: task.id })
+    workerAdvance(500)
+    const report = recoverStore.recoverExpiredLeases({ now: workerNow() })
+    const event = recoverStore.listEvents(task.id).find((entry) => entry.type === 'task.recovered')
+    const receipt = recoverStore.listReceipts(task.id)[0]
+    return report.failed.includes(task.id)
+      && event?.payload?.action === 'failed'
+      && event.payload.sideEffects === 'possible'
+      && receipt?.summary.includes('恢复说明')
+      && receipt.summary.includes('已达尝试上限')
+      && receipt.outcome === 'failed'
+  } finally {
+    recoverStore.close()
+  }
+})
+
 
 await check('leaving running or retrying aborts the attempt\'s open checkpoint', () => {
   const cpStore = createTaskStore(join(dir, 'checkpoint-abort.sqlite'))
