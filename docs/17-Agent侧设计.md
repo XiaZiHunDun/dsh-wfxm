@@ -35,6 +35,11 @@
 | `subagent-ro` | 只读子代理（检索、调研、审阅） | A 域只读 + 检索 | 15 步 | **不能** | 结果只回结论 + locator |
 | `expert` | 专家执行器（编码/浏览器等） | A 域读写 + 跑测试 | 按任务对象 | **不能**（AR34） | 无自有凭据、事件回传 |
 
+> **2026-12-01 owner 拍板（待实现）**：管家决策收口为七动作（`answer/ack/ask/accept/attach/ignore/stop`）；
+> 提醒/待办/日历只读/邮件待办降为 S1 原子动作；任务创建走 `accept → TaskPort.submit`；
+> 发言只保留 `SpeechPort`。现状仍含 `task_submit`/`say`/生活域动作，收敛边界与顺序见
+> [23-分层需求与功能设计](23-分层需求与功能设计.md)。
+
 **三条硬约束**
 
 1. **preset 是权限上限，不是权限来源**：实际权限 = `preset 工具面 ∩ parent_grant ∩ task_scope`（AR30）。preset 里写了也不等于能用。
