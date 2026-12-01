@@ -2431,7 +2431,7 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 
 | 套件 | 结果 |
 |---|---|
-| gateway | 160 ✅ |
+| gateway | 161 ✅ |
 | orchestrator | 90 ✅ |
 | host | 77 ✅ |
 | serve | 14 ✅ |
@@ -2443,4 +2443,12 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 `front:write-tools say enabled (turn ticket)`。安装版 + 真实模型（隔离库）：
 模型 `say` 1 次 → `route_decisions(answer, front-say:<outboxId>)` 1 行；决策 `reply` 但 outbox 仅 1 条 `say`，
 宿主去重生效。同版另测缺票据/旧票据拒绝、`threadId`/`replyToMsgId` 派生、`ONLY=none` 0 工具、默认 4 工具。
-开关 `=0` 重启后无 `front:write-tools`（任务工具仍在），恢复 `=1` 正常。飞书 owner 真机项待触发（`docs/06 §六`）。
+开关 `=0` 重启后无 `front:write-tools`（任务工具仍在），恢复 `=1` 正常。
+
+真机修复（release `2026.12.01-7`）：
+- `say` 回复锚点改为优先 `content.external_msg_id`（`om_…`）；此前误用 `inbox.msg_id`（事件去重键）被飞书
+  `99992354` 拒绝。`verify-gateway` 新增 1 例（161）。
+- 服务 HOME 下 9 个 root 属主文件/目录（早前 root 冒烟遗留）导致前台 `EACCES` 回退；已 `chown -R dshwfxm:dshwfxm`。
+- 飞书网页版 owner 真机：发「请调用 say 工具直接回我一句：收到」→ 路由 `reply`、outbox 仅 1 条 `say`（`sent`，
+  `reply_to=om_x100b7fd27fe204a8c36228b636fc92a`）、`route_decisions` 1 行 `front-say:`，会话只出现一条「收到」。
+  验收勾选见 `docs/06 §六`（`2026.12.01-7`）。

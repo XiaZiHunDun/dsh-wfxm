@@ -225,7 +225,17 @@ export function registerGatewayTools(ctx: ContextLike, deps: GatewayToolsDeps): 
           throw new GatewayError('invalid-input', `turnId ${args.turnId} is not the latest inbound in its thread`)
         }
         threadId = inbox.threadId
-        replyToMsgId ??= inbox.replyToMsgId ?? inbox.msgId
+        if (replyToMsgId === undefined) {
+          // The channel carries the addressable message id in content; `msgId`
+          // is the dedup key (Feishu event id) and replies anchored to it are
+          // rejected downstream with 99992354 (same rule as the host's reply).
+          const content = inbox.content as { externalMsgId?: unknown } | null
+          const external
+            = typeof content?.externalMsgId === 'string' && content.externalMsgId !== ''
+              ? content.externalMsgId
+              : null
+          replyToMsgId = external ?? inbox.replyToMsgId ?? inbox.msgId
+        }
       }
       if (threadId === undefined) {
         throw new GatewayError('invalid-input', 'say needs threadId or turnId')

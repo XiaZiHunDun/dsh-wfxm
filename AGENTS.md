@@ -937,12 +937,13 @@
 - **切片 BW 已落地（2026-12-01）：前台 `say` 与回合票据** ——
   同一 sdk profile 再挂 `@dsh-wfxm/gateway`（`install-profile-bundle.mjs --bundle @dsh-wfxm/gateway`），只注册 `say`；
   `turnId` 必须是本轮 `inbox.id`（提示词注入），工具校验「存在 / 属于该线程 / 是该线程最新 inbound」并派生
-  `threadId` / `replyToMsgId`；成功后写 `route_decisions(answer, front-say:<outboxId>)`。
+  `threadId` / `replyToMsgId`（优先级 `content.external_msg_id` → `inbox.reply_to_msg_id` → `inbox.msg_id`；
+  事件去重键不能当回复锚点，否则飞书 `99992354`）；成功后写 `route_decisions(answer, front-say:<outboxId>)`。
   宿主 `reply` 分支见本轮 `front-say:` 决策即不再重复入 outbox（多段 `say` 各自成行）。
   开关 `DSH_WFXM_FRONTDESK_WRITE_TOOLS`（默认关，且依赖 `DSH_WFXM_FRONTDESK_TOOLS`；关时子进程
   `DSH_WFXM_GATEWAY_TOOL_ONLY=none`，profile 可保留）。
   `task_control` / `task_rollback` 仍需「任务归属当前线程」的跨 store 校验，留待下一片。
-  验证：gateway 160、orchestrator 90、host 77、serve 14。
+  验证：gateway 161、orchestrator 90、host 77、serve 14；飞书 owner 真机（release `2026.12.01-7`）只回一条。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 

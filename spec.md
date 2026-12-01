@@ -3524,7 +3524,7 @@ export interface Presentation {
 
 # Slice BW Spec — 前台 `say` 与回合票据（2026-12-01）
 
-> 状态：**已实施**（2026-12-01，release `2026.12.01-6`）。承接 Slice BV：BV 让前台能建任务，BW 让前台能自己回话，同时用回合票据把“能对谁说话”钉死在本轮 inbound 上。
+> 状态：**已实施**（2026-12-01，release `2026.12.01-6`；真机修复见 §8，release `2026.12.01-7`）。承接 Slice BV：BV 让前台能建任务，BW 让前台能自己回话，同时用回合票据把“能对谁说话”钉死在本轮 inbound 上。
 > 依据 `docs/17 §二`（`orchestrator` 工具面含 `say`）、`docs/17 §4.1`（`say` = Channel / R0）。
 
 ## 1. 问题
@@ -3649,3 +3649,16 @@ BV 之后前台仍不能直接发消息：所有文字都靠 `{"action":"reply"}
   标记 1 行、决策 `reply` 但 outbox 仅 1 条；同版票据拒绝/派生/`none` 空工具面通过。
   开关回滚 `=0` 后无 `front:write-tools`，任务工具仍在，恢复 `=1` 正常。
 - 留待下一片：`task_control` / `task_rollback`（任务归属当前线程的跨 store 校验）。
+
+### 8.1 真机修复（2026-12-01，release `2026.12.01-7`）
+
+- **回复锚点**：`say` 的 `replyToMsgId` 缺省曾取 `inbox.reply_to_msg_id ?? inbox.msg_id`；`inbox.msg_id` 是飞书
+  事件去重键（32 位 hex），不是 `om_…`，用作回复锚点被 `99992354` 拒绝。改为
+  `content.external_msg_id` → `inbox.reply_to_msg_id` → `inbox.msg_id` 的优先级（与宿主 `reply` 分支一致）。
+  `verify-gateway` 新增 1 例锁住“优先 `om_…`（即使存在 replyTo）”，共 **161**。
+- **服务 HOME 污染**：早前以 root 跑冒烟脚本在 `/var/lib/dsh-wfxm/home/.dsh` 留下 9 个 root 属主文件/目录
+  （含 `sessions/--tmp--/01a22ff1-*`，`0700`），前台 `scandir` 报 `EACCES` 并回退 `orchestrator-fallback`。
+  已 `chown -R dshwfxm:dshwfxm` 修正；后续前台恢复真实模型决策。
+- **飞书网页版 owner 真机**：发「请调用 say 工具直接回我一句：收到」→ 路由 `reply`、outbox 仅 1 条 `say`
+  （`sent`，`reply_to=om_x100b7fd27fe204a8c36228b636fc92a`）、`route_decisions` 1 行 `front-say:<outboxId>`，
+  会话里只出现一条「收到」。验收行见 `docs/06 §六`（`2026.12.01-7`）。

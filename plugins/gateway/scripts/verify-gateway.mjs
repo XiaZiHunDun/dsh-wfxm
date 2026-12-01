@@ -3661,6 +3661,21 @@ await check('BW: listInbox scopes to one thread', () => {
   return scoped.length === 3 && scoped.every((item) => item.threadId === 'thr_bw')
 })
 
+await check('BW: the ticket anchors on the channel message id, not the event dedup id', async () => {
+  // Feishu event ids are 32-hex dedup keys; only `content.externalMsgId`
+  // (`om_…`) is addressable. Anchoring on the event id is rejected (99992354).
+  const fourth = bwStore.acceptInbound({
+    channelId: 'cli_bw',
+    msgId: 'bw_m4_event',
+    content: { text: '第四轮', externalMsgId: 'om_bw_4' },
+    chatId: 'chat_bw',
+    threadId: 'thr_bw',
+    replyToMsgId: 'bw_parent',
+  })
+  const value = await bwSay.execute({ text: '第四轮回复', turnId: fourth.inbox.id })
+  return bwStore.getOutbox(value.id).replyToMsgId === 'om_bw_4'
+})
+
 await check('apply opens the configured database, registers tools and closes on dispose', () => {
   const previous = process.env.DSH_WFXM_AUDIT_DB
   const applyDb = join(dir, 'apply.sqlite')
