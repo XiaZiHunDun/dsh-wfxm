@@ -926,6 +926,14 @@
   未知类型/永久失败回落文本。**审批卡的字段、按钮与回调值保持不变。**
   开关 `DSH_WFXM_PRESENTATION`（默认开；`0/false/off/no` 回旧文案），改开关+重启即可回滚，无 schema 变更。
   验证：gateway 155、feishu 70、host 75、patrol 40；`verify:all` 57 套全绿。
+- **切片 BV 已落地（2026-12-01）：前台第一批任务工具** ——
+  专用 sdk profile 挂 `@dsh-wfxm/tasks`（`scripts/install-profile-bundle.mjs`），只注册
+  `task_submit` / `task_status`，`DSH_WFXM_TASK_TOOL_MAX_RISK=R1`；模型先提交、再把 id 回填到
+  `{"action":"task","taskId":...}`。宿主用 `TaskStore.adoptTask` 补 `originMsgId`/`correlationId`、
+  绑线程并做确定性风险升级，**不再二次建任务**；缺 id / id 不可采纳 → 降级规则前台。
+  `say` / `task_control` / `task_rollback` 仍未开放（需回合票据防越权）。
+  开关 `DSH_WFXM_FRONTDESK_TOOLS`（默认关；关时子进程收到 `TASK_TOOL_ONLY=none`，profile 可保留）。
+  验证：tasks 146、orchestrator 88；`verify:all` 57 套全绿。
 - **人工验证集中清单**见 [docs/06 §六](docs/06-风险与待验证.md)：R3 两次点击、看详情只读、R2 一击、拒绝、任务日报/会话日报推送与去重、语义段落、首个周报，
   攒够一批后统一在飞书里验。
 

@@ -73,8 +73,21 @@ export interface CreateTaskInput {  intent: string
   suggestionId?: string | null
 }
 
-export type SuggestionStatus = 'pending' | 'accepted' | 'ignored'
+/**
+ * Slice BV: a task created by the front desk's `task_submit` tool carries the
+ * model's intent but not the inbox provenance. The host adopts it after the
+ * turn, stamping origin/correlation/project and the deterministic risk plan.
+ */
+export interface AdoptTaskInput {
+  originMsgId: string
+  correlationId: string
+  projectId?: string | null
+  conversationId?: string | null
+  riskLevel?: RiskLevel
+  round?: number
+}
 
+export type SuggestionStatus = 'pending' | 'accepted' | 'ignored'
 export interface SuggestionItem {
   action: string
   evidence: string
@@ -259,6 +272,11 @@ export interface AgentRagOutboxRow {
 
 export interface TaskStore {
   createTask(input: CreateTaskInput): Task
+  /**
+   * Slice BV: stamp inbox provenance on a `queued` task created by the front
+   * desk's `task_submit` tool. Idempotent; refuses terminal/running tasks.
+   */
+  adoptTask(taskId: string, input: AdoptTaskInput): Task
   getTask(id: string): Task | null
   listTasks(filter?: TaskFilter): Task[]
   /**
@@ -900,6 +918,12 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
   `)
   const selectTask = db.prepare('SELECT * FROM tasks WHERE id = ?')
+  const adoptTaskStmt = db.prepare(`
+    UPDATE tasks
+    SET origin_msg_id = ?, correlation_id = ?, project_id = ?, conversation_id = ?,
+        risk_level = ?, round = ?
+    WHERE id = ? AND status = 'queued' AND origin_msg_id IS NULL
+  `)
   const listTasksAll = db.prepare('SELECT * FROM tasks ORDER BY created_at ASC, rowid ASC')
   const listTasksByStatus = db.prepare(
     'SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC, rowid ASC',
@@ -1909,6 +1933,41 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         }
       }
       return task
+    },
+
+    adoptTask(taskId, input) {
+      const current = getTask(taskId)
+      if (current === null) throw new TaskError('not-found', `task ${taskId} not found`)
+      if (current.status !== 'queued') {
+        throw new TaskError(
+          'invalid-transition',
+          `adopt requires queued; ${taskId} is ${current.status}`,
+        )
+      }
+      if (current.originMsgId !== null) return current
+      const projectId = input.projectId === undefined ? current.projectId : optionalText(input.projectId, 'projectId')
+      const conversationId = input.conversationId === undefined
+        ? current.conversationId
+        : optionalText(input.conversationId, 'conversationId')
+      const riskLevel = input.riskLevel ?? current.riskLevel
+      const round = input.round ?? current.round
+      const result = adoptTaskStmt.run(
+        input.originMsgId,
+        input.correlationId,
+        projectId,
+        conversationId,
+        riskLevel,
+        round,
+        taskId,
+      )
+      if (result.changes > 0) {
+        appendEvent(taskId, 'task.adopted', {
+          originMsgId: input.originMsgId,
+          correlationId: input.correlationId,
+          riskLevel,
+        })
+      }
+      return getTask(taskId) as Task
     },
 
     getTask,

@@ -49,6 +49,11 @@ export interface DecisionContextInput {
   todosEnabled?: boolean
   /** 未注入日历读取端口时不展示 `calendar_view`。 */
   calendarEnabled?: boolean
+  /**
+   * Slice BV: the resident runtime has `task_submit` / `task_status`. The
+   * model must submit first and echo the returned id in the decision.
+   */
+  toolsEnabled?: boolean
 }
 
 const MAX_CONTEXT_INTENT = 120
@@ -92,6 +97,7 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
   const remindersEnabled = context.remindersEnabled === true
   const todosEnabled = context.todosEnabled === true
   const calendarEnabled = context.calendarEnabled === true
+  const toolsEnabled = context.toolsEnabled === true
   const reminderLines = (context.reminders ?? [])
     .map((item) => `${item.index}. ${item.when} ${clip(item.text, 80)}${item.repeatLabel}`)
 
@@ -119,7 +125,9 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
       ? '只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。以下之一：'
       : '只输出一个 JSON 对象，不要解释、不要 Markdown 代码块。三选一：',
     '{"action":"reply","text":"给用户看的话"}',
-    '{"action":"task","intent":"交给执行者的一句话任务","risk":"R0"}',
+    toolsEnabled
+      ? '{"action":"task","taskId":"<task_submit 返回的 id>","intent":"交给执行者的一句话任务","risk":"R0"}'
+      : '{"action":"task","intent":"交给执行者的一句话任务","risk":"R0"}',
     '{"action":"queue","text":"补充给进行中任务的指令"}',
     ...remindersEnabled
       ? [
@@ -134,10 +142,19 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     ...calendarEnabled
       ? ['{"action":"calendar_view","days":7}']
       : [],
+    ...toolsEnabled
+      ? [
+          '',
+          '可用工具：task_submit / task_status（task_status 只读）。',
+          '建任务必须先调 task_submit（intent 一句话，riskLevel 只能是 R0 或 R1），再把返回的 id 原样填进 taskId；没有 taskId 的 task 会被拒绝。',
+        ]
+      : [],
     '',
     '规则：',
     '1. 寒暄、致谢、澄清、追问，或仅凭上文就能回答 → reply。',
-    '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → task，不要自己回答。',
+    toolsEnabled
+      ? '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → 先调 task_submit，拿到 id 后输出带 taskId 的 task；不要自己回答。'
+      : '2. 需要真实世界的数据或任何副作用（查状态、读文件、改动、上网、定时） → task，不要自己回答。',
     '3. 只有当上面列了进行中的任务、且这条消息是对它的补充或修正 → queue，不要另开任务。',
     '4. 不确定用户要做什么 → 用 reply 问一句，不要猜。',
     '5. risk 只有 R0（纯只读查询）和 R1（默认）；不要输出 R2 或 R3。',

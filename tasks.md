@@ -2332,3 +2332,55 @@ serve 12、release 7、deploy 7、`verify-invariants` 11 —— 全绿。
 `presentation {"enabled":true}`；`DSH_WFXM_PRESENTATION=0` 重启日志 `{"enabled":false}`，恢复后
 `{"enabled":true}`。发布版代码 + 隔离库实测四类消息；真实巡检日报以
 `presentation {"kind":"digest","chars":273,"truncated":false,"card":false}` 入库。
+
+---
+
+# Slice BV Tasks — 前台任务工具
+
+> 依赖 `spec.md` 的 Slice BV 段。目标：只给前台 `task_submit` / `task_status`，创建后由宿主采纳。
+
+## BV1 任务存储与工具面
+
+- [x] `TaskStore.adoptTask(taskId, { originMsgId, correlationId, projectId, conversationId, riskLevel, round })`：仅 `queued`、幂等、写 `task.adopted`
+- [x] `registerTaskTools` 增加 `only` / `maxRisk`；`task_submit` 拒绝高于上限的声明
+- [x] `apply` 读 `DSH_WFXM_TASK_TOOL_ONLY` / `DSH_WFXM_TASK_TOOL_MAX_RISK`（默认全量，保持执行器行为）
+- [x] `index.ts` 导出 `AdoptTaskInput`
+
+## BV2 前台采纳
+
+- [x] `parseDecision` 的 `task` 支持可选 `taskId`；非字符串 → `invalid-task-id`
+- [x] `buildDecisionPrompt` 在 `toolsEnabled` 时教 `task_submit` 与 `taskId` 契约
+- [x] `foreground`：带 id → 校验 `queued`/未采纳 → `adoptTask` + 绑定线程 + 风险升级；缺 id / 不可采纳 → 降级并留痕
+
+## BV3 接线与安装
+
+- [x] `scripts/install-profile-bundle.mjs`：幂等挂任意 `@dsh-wfxm/*` bundle（绝对链接）
+- [x] `scripts/serve.mjs`：`DSH_WFXM_FRONTDESK_TOOLS` 开启时给 sdk 子进程注入只读/提交白名单 + R1 上限；关闭时注入 `none`
+- [x] `scripts/lib/startup.mjs` 配置项；`deploy/systemd/dsh-wfxm.env.example` 说明
+- [x] 文档：docs/17 §二、docs/15 事件表、docs/16 §12.148、AGENTS §4
+
+## BV4 测试
+
+- [x] `verify-tasks`：adopt 幂等/拒绝 running；工具白名单与 R1 上限（147 例）
+- [x] `verify-orchestrator`：taskId 解析、提示契约、采纳不重建、缺 id/坏 id 降级、安装幂等（88 例）
+- [x] `verify-serve`：开关默认关 / `=1` 开启
+- [x] `node scripts/build.mjs`、`node scripts/verify-all.mjs`、`node scripts/check-style.mjs`
+
+## BV5 发布与实测
+
+- [x] release prepare/verify/switch → 重启 → 安装 tasks bundle → 开启开关 → 真机验证 `task_submit` 写入并采纳
+- [x] 开关关闭回滚实测（`TASK_TOOL_ONLY=none`，工具面为空）
+- [x] 提交推送（不提交 `eval/latest.json`）
+
+### BV 验证记录（2026-12-01）
+
+| 套件 | 结果 |
+|---|---|
+| tasks | 146 ✅ |
+| orchestrator | 88 ✅ |
+| verify:all | 57 passed · 0 failed · 1 advisory（既有 preimages） |
+
+发布：`2026.12.01-4` → 服务 `sdk` profile 挂 `@dsh-wfxm/tasks` → `DSH_WFXM_FRONTDESK_TOOLS=1`
+→ 日志 `front:tools task_submit / task_status enabled`。隔离库端到端：
+`task_submit` → `{"action":"task","taskId":…}` → `adoptTask`（`originMsgId`/`correlationId`/线程绑定）
+→ 单任务 `task.created + task.adopted` → ack 出站。开关 `=0` 重启无工具面（任务数 0），恢复后正常。

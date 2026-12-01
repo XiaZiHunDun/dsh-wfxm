@@ -3459,3 +3459,65 @@ export interface Presentation {
 ## 7. 待确认
 
 无。按本规格实施。
+
+---
+
+# Slice BV Spec — 前台任务工具（2026-12-01）
+
+> 状态：**已实施**（2026-12-01）。依据 `docs/17 §二` 的 `orchestrator` preset 工具面、`docs/18 §11.2`。
+> 目标：让管家从“只会判断”变成“能查、能建任务”，同时保留宿主最后一道风险/审批闸。
+
+## 1. 问题
+
+`orchestrator` 的工具面为空，`task` 决策由宿主直接 `createTask`。这与设计中的“⑤ 是唯一任务写者”不一致，
+模型也无法在同一轮里查询任务/线程状态。直接开放全部工具又会让模型能外发消息、停止/回滚任务，风险不可控。
+
+## 2. 目标
+
+只开放**提交与查询**两类任务工具，创建后由宿主采纳：
+
+```
+模型 → task_submit（R0/R1）→ ⑤ 建任务
+     → 输出 {"action":"task","taskId":...}
+宿主 → adoptTask(补 origin/correlation/project/risk) → 绑线程 → 风险升级/审批/ack
+```
+
+**验收点**
+
+| # | 验收点 | 落点 |
+|---|---|---|
+| 1 | 前台 profile 只注册 `task_submit` / `task_status`，内置 `tool-*` 仍为零 | `verify-orchestrator` 工具面 |
+| 2 | `task_submit` 声明 R2/R3 → `risk-not-allowed`（上限 R1） | `verify-tasks` |
+| 3 | 带 `taskId` 的 `task` 决策被采纳，不二次建任务 | `verify-orchestrator` BV 1 |
+| 4 | 缺 `taskId` → `task-id-missing` 降级 | BV 2 |
+| 5 | id 不存在/已运行/已采纳 → `task-not-adoptable` 降级 | BV 3 |
+| 6 | `adoptTask` 幂等，只允许 `queued` | `verify-tasks` |
+| 7 | 安装脚本幂等，可反复执行 | `verify-orchestrator` 资产 |
+| 8 | 开关关闭时即使 profile 挂着插件也不暴露工具 | 生产开关回滚 |
+
+## 3. 设计决策
+
+### V1 不建 RPC 通道，直接挂已存在的 dsh bundle
+
+`@dsh-wfxm/tasks` 本来就是 dsh 插件；宿主与子进程共享 `ops.sqlite`，因此不需要“子进程 → 宿主”回连即可写任务。
+风险边界靠 `only` + `maxRisk` 两道配置收窄，而不是提示词。
+
+### V2 创建与采纳分离
+
+`task_submit` 只负责“建行”；`adoptTask` 是宿主专用：补 `originMsgId`/`correlationId`/`projectId`/`conversationId`/风险等级，
+并写 `task.adopted`。这样工具无法伪造来源，宿主也不需要“解析工具输出拿 id”。
+
+### V3 只开提交/查询
+
+`say` / `task_control` / `task_rollback` 暂不开放：它们需要回合票据（turn id）校验，否则可被提示注入用于越权外发/停止任务。
+
+### V4 开关只影响工具面
+
+`DSH_WFXM_FRONTDESK_TOOLS` 关闭时子进程收到 `TASK_TOOL_ONLY=none`；profile 可保留，回滚只需改开关+重启。
+
+## 4. 边界
+
+- 不实现 `say` / 控制 / 回滚工具。
+- 不做多步工具循环预算（本轮仍是一次工具调用 + 一个 JSON 决策）。
+- 不改变审批旁路与结构化命令旁路。
+- 不新增表；只新增 `task.adopted` 事件与 `adoptTask` 方法。

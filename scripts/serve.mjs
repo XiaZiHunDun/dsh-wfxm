@@ -466,11 +466,23 @@ async function main() {
           },
           foregroundFactory: ({ tasks }) => {
             if (config.foreground === 'rule') return createRuleForeground({ tasks })
+            // Slice BV: the resident runtime may mount the task tools. Only the
+            // sdk path supports it; headless stays the tool-less escape hatch.
+            const frontdeskTools = config.frontdeskTools === true && config.decideRunner !== 'headless'
             const runner = createDecisionRunner({
               kind: config.decideRunner,
               timeoutMs: config.decideTimeoutMs,
               logger: { warn: (message) => log('front:warn', message) },
+              // The bundle may stay mounted after a rollback: `none` keeps the
+              // tool surface empty even then, so the flag alone reverts behavior.
+              sdk: {
+                env: {
+                  DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools ? 'task_submit,task_status' : 'none',
+                  ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
+                },
+              },
             })
+            if (frontdeskTools) log('front:tools', 'task_submit / task_status enabled')
             decideRunner = runner
             void runner
               .warm()
@@ -532,6 +544,7 @@ async function main() {
             return createOrchestratorForeground({
               tasks,
               decide: runner,
+              toolsEnabled: frontdeskTools,
               ...(mailTodos === null ? {} : { mailTodos }),
               // Slice BP (J4): 「看看日程」直接读本机日程库，不跑模型、不建任务。
               calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),

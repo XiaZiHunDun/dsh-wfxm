@@ -140,6 +140,11 @@ export interface OrchestratorForegroundOptions {
    * null 表示日历尚未创建。异常由前台转成可读话术。
    */
   calendarView?: ((input: { days: number }) => Promise<string | null>) | null
+  /**
+   * Slice BV: the runtime exposes `task_submit` / `task_status`; a `task`
+   * decision must carry the submitted task id and is adopted, not re-created.
+   */
+  toolsEnabled?: boolean
   /** 可注入时钟（测试与提醒的相对时间换算）。 */
   now?: () => Date
 }
@@ -277,6 +282,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const mailTodos = options.mailTodos ?? null
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
+  const toolsEnabled = options.toolsEnabled === true
 
   /** Rule-shaped actions, so a model decision and a fallback look the same. */
   function createTask(
@@ -312,6 +318,41 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   function queue(result: IngestResult, taskId: string): ForegroundOutcome {
     const input = tasks.enqueueInput({ taskId, inboxId: result.inbox.id })
     return { action: 'input-queued', taskId, inputId: input.id }
+  }
+
+  /**
+   * Slice BV: the model already created the task through `task_submit`. Stamp
+   * inbox provenance, apply the deterministic risk plan, and bind the thread —
+   * never create a second task. `null` means the id was not adoptable (unknown,
+   * running, or already adopted), and the caller degrades loudly.
+   */
+  function adopt(
+    result: IngestResult,
+    threadId: string,
+    taskId: string,
+    risk: RiskLevel,
+  ): ForegroundOutcome | null {
+    const existing = tasks.getTask(taskId)
+    if (existing === null || existing.status !== 'queued' || existing.originMsgId !== null) return null
+    const plan = planTaskRisk(existing.intent, risk)
+    const task = tasks.adoptTask(taskId, {
+      originMsgId: result.inbox.msgId,
+      correlationId: result.inbox.id,
+      projectId: result.project?.projectId ?? null,
+      conversationId: threadId,
+      riskLevel: plan.risk,
+      round: existing.round,
+    })
+    for (const assertion of plan.assertions) tasks.addAssertion(task.id, assertion)
+    tasks.bindThread({
+      taskId: task.id,
+      threadId,
+      relation: 'default_owner',
+      anchorMsgId: result.inbox.msgId,
+    })
+    return plan.reasons.length === 0
+      ? { action: 'task-created', taskId: task.id }
+      : { action: 'task-created', taskId: task.id, note: `risk-escalated:${plan.reasons.join(',')}` }
   }
 
   async function degrade(
@@ -435,6 +476,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       remindersEnabled: reminders !== null,
       todosEnabled: mailTodos !== null,
       calendarEnabled: calendarView !== null,
+      toolsEnabled,
       reminders: pendingReminders.map((item, index) => ({
         index: index + 1,
         when: item.when,
@@ -538,6 +580,19 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // A second task on the same thread would fight the live owner slot (#9), so
     // a work request while something is live is delivered as an input instead.
     if (live !== null) return queue(result, live.id)
+    // Slice BV: with the task tools mounted, creation happens inside ⑤; the
+    // host only adopts the id the model echoed. A missing/bogus id must degrade
+    // instead of silently creating a duplicate.
+    if (toolsEnabled) {
+      if (decision.taskId === undefined) {
+        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-id-missing')
+      }
+      const adopted = adopt(result, thread.id, decision.taskId, decision.risk)
+      if (adopted === null) {
+        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-not-adoptable')
+      }
+      return adopted
+    }
     return createTask(result, thread.id, decision.intent, decision.risk, taskExpert)
   }
 }

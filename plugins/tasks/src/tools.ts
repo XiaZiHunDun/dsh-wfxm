@@ -32,6 +32,12 @@ export const TASK_TOOL_RISK = {
 
 export const TASK_TOOL_PORT = 'TaskRuntime'
 
+const RISK_ORDER: readonly RiskLevel[] = ['R0', 'R1', 'R2', 'R3']
+
+function riskRank(level: RiskLevel): number {
+  return RISK_ORDER.indexOf(level)
+}
+
 interface Logger {
   info?(...args: unknown[]): void
   warn?(...args: unknown[]): void
@@ -53,6 +59,13 @@ export interface TaskToolsDeps {
   /** Adapter hooks for assertion kinds that need SvcOps / Browser / git. */
   verify?: Omit<VerifyContext, 'execExitCode'>
   now?: () => Date
+  /**
+   * Slice BV: front-desk surface. When set, only these tools are registered
+   * (`task_submit` / `task_status` for the orchestrator).
+   */
+  only?: readonly string[]
+  /** Slice BV: reject a declaration above this level (the front desk caps at R1). */
+  maxRisk?: RiskLevel
 }
 
 /** Same ops database as governance/svcops/knowledge (single `ops.sqlite`, 15 §二). */
@@ -72,17 +85,33 @@ const TASK_SCHEMA = {
     sessionId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     startCursor: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     intent: { type: 'string', required: true },
+    expert: { oneOf: [{ type: 'string' }, { type: 'null' }] },
     riskLevel: { type: 'string', required: true },
+    approvedLevel: { oneOf: [{ type: 'string' }, { type: 'null' }] },
     status: { type: 'string', required: true },
+    plan: { type: 'json', required: true },
     attempt: { type: 'integer', required: true },
     maxAttempts: { type: 'integer', required: true },
+    leaseOwner: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    leaseExpiresAt: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     correlationId: { type: 'string', required: true },
     round: { type: 'integer', required: true },
     originMsgId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     taskRef: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    suggestionId: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    isolation: { type: 'string', required: true },
+    worktreePath: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    baseCommit: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    branch: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    mergeState: { type: 'string', required: true },
+    prepareState: { type: 'string', required: true },
+    preparedAt: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     createdAt: { type: 'string', required: true },
     startedAt: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     finishedAt: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    inputTokens: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+    outputTokens: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+    costUsd: { oneOf: [{ type: 'number' }, { type: 'null' }] },
   },
 } as const
 
@@ -91,10 +120,11 @@ const ASSERTION_SCHEMA = {
   additionalProperties: false,
   properties: {
     id: { type: 'string', required: true },
+    taskId: { type: 'string', required: true },
     kind: { type: 'string', required: true },
     spec: { type: 'json', required: true },
     status: { type: 'string', required: true },
-    evidence: { oneOf: [{ type: 'json' }, { type: 'null' }], required: true },
+    evidence: { type: 'json', required: true },
     checkedAt: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
   },
 } as const
@@ -103,9 +133,11 @@ const EVENT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
+    id: { type: 'string', required: true },
+    taskId: { type: 'string', required: true },
     seq: { type: 'integer', required: true },
     type: { type: 'string', required: true },
-    payload: { oneOf: [{ type: 'json' }, { type: 'null' }], required: true },
+    payload: { type: 'json', required: true },
     createdAt: { type: 'string', required: true },
   },
 } as const
@@ -325,13 +357,16 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
     throw new Error('tasks: ctx.tools is missing; mount the plugin in a scope that owns the tools registry')
   }
   const now = deps.now ?? (() => new Date())
+  const register = (tool: ToolDefinition): void => {
+    if (deps.only === undefined || deps.only.includes(tool.name)) registry.register(tool)
+  }
   const verifyContext = (execExitCode?: number | null): VerifyContext => ({
     ...deps.verify,
     now,
     ...execExitCode === undefined ? {} : { execExitCode },
   })
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'task_submit',
     description: `Submit one task (module ⑤). Declare how success will be judged with executable assertions (${MAX_ASSERTIONS} max): exit_code / file_exists / port_listening / service_active / unit_restarted / http_status / git_diff_matches / page_contains. R2 and R3 tasks without assertions are rejected (17 §8.7). Tasks start queued.`,
     parameters: {
@@ -362,6 +397,15 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
       }],
     },
     async execute(args) {
+      const declaredRisk = args.riskLevel as RiskLevel
+      // Slice BV: the front desk may not raise risk. Anything above its ceiling
+      // is rejected here; the host escalates deterministically after adoption.
+      if (deps.maxRisk !== undefined && riskRank(declaredRisk) > riskRank(deps.maxRisk)) {
+        throw new TaskError(
+          'risk-not-allowed',
+          `${declaredRisk} exceeds the front-desk ceiling ${deps.maxRisk}`,
+        )
+      }
       const prepared = prepareAssertions(args.assertions, deps.assertionOptions)
       if (requiresCriteria(args.riskLevel as RiskLevel) && prepared.length === 0) {
         throw new TaskError(
@@ -387,7 +431,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'task_status',
     description: 'Read task state (module ⑤). With taskId: the task, its assertions and its event trail. Without: list tasks filtered by status / project. Read-only.',
     parameters: {
@@ -430,7 +474,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'task_control',
     description: 'Drive one task (module ⑤): pause / resume / cancel / fail / verify / complete. Execution is started only by the worker claiming the task; `resume` merely re-queues a paused task, and approval is decided by the owner, never by this tool. `complete` runs the Verifier and only then allows succeeded; a failed or undecidable assertion refuses success. Terminal transitions write a receipt.',
     parameters: {
@@ -525,7 +569,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
     },
   }))
 
-  registry.register(defineTool({
+  register(defineTool({
     name: 'task_rollback',
     description: 'Undo a task\'s writes (module ⑤). With checkpointId: restore that one step; without: restore every pre-image the task captured. Explicit trigger only, never automatic. Touches only files the task wrote (R1, 11 §九·补 A); files the task created are reported but not deleted.',
     parameters: {
@@ -575,5 +619,20 @@ export function apply(ctx: ContextLike): void {
   ctx.logger?.info?.(
     '[tasks] verifier adapters: file_exists / port_listening / http_status / git_diff_matches built in; service_active / unit_restarted / page_contains stay skipped until mounted',
   )
-  registerTaskTools(ctx, { store })
+  // Slice BV: the orchestrator child narrows its surface to submit/status via
+  // env, so the same bundle can stay full for the task worker.
+  const only = (process.env.DSH_WFXM_TASK_TOOL_ONLY ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '')
+  const ceiling = (process.env.DSH_WFXM_TASK_TOOL_MAX_RISK ?? '').trim().toUpperCase()
+  const maxRisk = RISK_ORDER.includes(ceiling as RiskLevel) ? ceiling as RiskLevel : undefined
+  if (ceiling !== '' && maxRisk === undefined) {
+    ctx.logger?.warn?.(`[tasks] ignoring invalid DSH_WFXM_TASK_TOOL_MAX_RISK=${ceiling}`)
+  }
+  registerTaskTools(ctx, {
+    store,
+    ...(only.length === 0 ? {} : { only }),
+    ...(maxRisk === undefined ? {} : { maxRisk }),
+  })
 }

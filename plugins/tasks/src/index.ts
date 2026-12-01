@@ -46,6 +46,7 @@ export type { TaskDigest, TaskDigestCounts, TaskDigestWindow } from './digest.js
 export { summarizeTaskDigest } from './digest.js'
 export type {
   AcquireResourceLocksInput,
+  AdoptTaskInput,
   AcquireResourceLocksResult,
   BeginCheckpointInput,
   BindThreadInput,

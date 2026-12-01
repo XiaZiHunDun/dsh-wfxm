@@ -51,6 +51,11 @@
   真机 `request/header` 复核 `tools=[]`。启动即 `warm()`，用户不付装配费；超时/失败**丢弃子进程**，不复用被污染的会话。
 - 提示六块本片只装第 1/2 块（身份与边界、治理硬约束）的压缩版 + 最小上下文（项目名、同线程活任务），
   块 3–6 待 `chat`/`task` preset 与装配器落地；**决策失败降级规则前台并在 `route_decisions` 留 `orchestrator-fallback:`**。
+- **切片 BV（2026-12-01）已接上第一批工具**：专用 `sdk` profile 挂 `@dsh-wfxm/tasks`，只注册 `task_submit` / `task_status`，
+  并把声明风险上限钉在 **R1**（`DSH_WFXM_TASK_TOOL_ONLY` / `DSH_WFXM_TASK_TOOL_MAX_RISK`）。模型先调 `task_submit` 拿 id，
+  再输出 `{"action":"task","taskId":...}`；宿主用 `adoptTask` 补 `originMsgId`/`correlationId`、绑定线程、做确定性风险升级，
+  **不再二次建任务**。没带 id 或 id 不可采纳 → 降级规则前台并留痕。`say` / `task_control` / `task_rollback` 仍未开放（需要回合票据防越权），
+  因此对外发消息与停止任务仍由宿主代码执行；开关 `DSH_WFXM_FRONTDESK_TOOLS` 默认关，置 0 即回退纯 JSON 决策（profile 不必卸载）。
 - **确定性第一手（切片 E，2026-11-11）**：只读状态问题（磁盘/内存/负载/任务进度）先由规则 + 探针直接作答，**不跑模型、不建任务**；
   判定保守（短、单句、有资源名词与询问词、无动作词），探针读不到或多句就落回模型。这是 §一 原则 2「规则先于模型」的落地位置。
 

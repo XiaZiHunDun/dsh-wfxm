@@ -15,7 +15,7 @@ export type DecisionRepeat = 'none' | 'daily' | 'weekly'
 
 export type Decision =
   | { action: 'reply'; text: string }
-  | { action: 'task'; intent: string; risk: DecisionRisk }
+  | { action: 'task'; intent: string; risk: DecisionRisk; taskId?: string }
   | { action: 'queue'; text: string }
   | { action: 'remind'; at: string; text: string; repeat: DecisionRepeat }
   | { action: 'reminders' }
@@ -115,18 +115,32 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
     if (intent.length > maxIntent) return { ok: false, reason: 'intent-too-long' }
 
     const rawRisk = record.risk
+    let decisionRisk: DecisionRisk | null = null
     if (rawRisk === undefined || rawRisk === null || rawRisk === '') {
-      return { ok: true, decision: { action: 'task', intent, risk: 'R1' } }
+      decisionRisk = 'R1'
+    } else if (typeof rawRisk !== 'string') {
+      return { ok: false, reason: 'invalid-risk' }
+    } else {
+      const risk = rawRisk.trim().toUpperCase()
+      if (risk === 'R0' || risk === 'R1') decisionRisk = risk as DecisionRisk
+      // §8.7: R2+ needs assertions from the template library; the front desk has
+      // none, so it is not allowed to raise the level. Reject rather than lower it.
+      else if (risk === 'R2' || risk === 'R3') return { ok: false, reason: 'risk-not-allowed' }
+      else return { ok: false, reason: 'invalid-risk' }
     }
-    if (typeof rawRisk !== 'string') return { ok: false, reason: 'invalid-risk' }
-    const risk = rawRisk.trim().toUpperCase()
-    if (risk === 'R0' || risk === 'R1') {
-      return { ok: true, decision: { action: 'task', intent, risk } }
+
+    // Slice BV: when the front desk has `task_submit`, the model must echo the
+    // id it got back; the host adopts that task instead of creating a second one.
+    let taskId: string | undefined
+    if (record.taskId !== undefined && record.taskId !== null && record.taskId !== '') {
+      const value = nonEmpty(record.taskId)
+      if (value === null) return { ok: false, reason: 'invalid-task-id' }
+      taskId = value
     }
-    // §8.7: R2+ needs assertions from the template library; the front desk has
-    // none, so it is not allowed to raise the level. Reject rather than lower it.
-    if (risk === 'R2' || risk === 'R3') return { ok: false, reason: 'risk-not-allowed' }
-    return { ok: false, reason: 'invalid-risk' }
+    return {
+      ok: true,
+      decision: { action: 'task', intent, risk: decisionRisk, ...(taskId === undefined ? {} : { taskId }) },
+    }
   }
 
   if (action === 'queue') {

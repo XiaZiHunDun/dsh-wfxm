@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -109,7 +110,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, withReminders = true, duplicateWindowMs } = {}) {
+function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, withReminders = true, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -131,6 +132,7 @@ function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTod
           foregroundFactory: ({ tasks }) => createOrchestratorForeground({
             tasks,
             decide: decide ?? (async () => '{"action":"reply","text":"ok"}'),
+            toolsEnabled,
             // `fallback: null` means "no downgrade path" (loud failure case).
             ...fallback === null
               ? {}
@@ -218,6 +220,14 @@ await check('oversized reply / intent are rejected before reaching ⑤', () => {
     && !intent.ok && intent.reason === 'intent-too-long'
 })
 
+await check('a task decision may carry the task_submit id; a non-string id is rejected', () => {
+  const withId = parseDecision('{"action":"task","taskId":"task_01H","intent":"整理日志","risk":"R0"}')
+  const bad = parseDecision('{"action":"task","taskId":42,"intent":"整理日志","risk":"R0"}')
+  return withId.ok
+    && withId.decision.taskId === 'task_01H'
+    && !bad.ok && bad.reason === 'invalid-task-id'
+})
+
 // ---- 提示：只装最少上下文，零产品/协议名 ----------------------------------------------
 
 await check('the prompt carries text, project and live task, and no plugin/protocol names', () => {
@@ -231,6 +241,15 @@ await check('the prompt carries text, project and live task, and no plugin/proto
     && prompt.includes('running')
     && prompt.includes('查看磁盘占用')
     && !leaked
+})
+
+await check('the tools prompt teaches task_submit and requires the echoed taskId', () => {
+  const on = buildDecisionPrompt({ text: '整理日志', toolsEnabled: true })
+  const off = buildDecisionPrompt({ text: '整理日志' })
+  return on.includes('task_submit')
+    && on.includes('taskId')
+    && on.includes('R0 或 R1')
+    && !off.includes('task_submit')
 })
 
 await check('the prompt carries recent history in order and tells the model to resolve references', () => {
@@ -913,6 +932,67 @@ await check('a replayed message never reaches the decision run twice', async () 
   return decided === 1 && second.result.result.duplicate === true && second.result.foreground === null
 })
 
+// ---- 切片 BV：前台任务工具（task_submit 后由宿主采纳） ------------------------------
+
+await check('a task_submit id is adopted (not re-created) and bound to the thread', async () => {
+  let host
+  let submitted = null
+  let prompt = ''
+  const built = makeHost({
+    toolsEnabled: true,
+    decide: async (text) => {
+      prompt = text
+      submitted = host.stores.tasks.createTask({ intent: '整理日志并汇报', riskLevel: 'R0' })
+      return JSON.stringify({ action: 'task', taskId: submitted.id, intent: '整理日志并汇报', risk: 'R0' })
+    },
+  })
+  host = built.host
+  await pair(host)
+  const { result } = await say(host, '整理一下日志')
+  const tasks = host.stores.tasks.listTasks()
+  const task = host.stores.tasks.getTask(submitted.id)
+  const bindings = host.stores.tasks.listTaskThreads({ threadId: result.result.thread.id, liveOnly: true })
+  host.close()
+  return result.foreground?.action === 'task-created'
+    && result.foreground.taskId === submitted.id
+    && tasks.length === 1
+    && task.originMsgId === result.result.inbox.msgId
+    && task.correlationId === result.result.inbox.id
+    && task.status === 'queued'
+    && bindings.length === 1
+    && bindings[0].taskId === submitted.id
+    && prompt.includes('task_submit')
+})
+
+await check('a task decision without a taskId degrades instead of creating a second task', async () => {
+  const { host } = makeHost({
+    toolsEnabled: true,
+    decide: async () => '{"action":"task","intent":"整理日志","risk":"R0"}',
+  })
+  await pair(host)
+  const { result } = await say(host, '整理一下日志')
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return result.foreground?.note === 'orchestrator-fallback: task-id-missing'
+    && tasks.length === 1
+    && tasks[0].riskLevel === 'R1'
+})
+
+await check('an unknown/unadoptable taskId degrades and is not executed', async () => {
+  const { host, calls } = makeHost({
+    toolsEnabled: true,
+    decide: async () => '{"action":"task","taskId":"task_missing","intent":"整理日志","risk":"R0"}',
+  })
+  await pair(host)
+  const { result } = await say(host, '整理一下日志')
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return result.foreground?.note === 'orchestrator-fallback: task-not-adoptable'
+    && tasks.length === 1
+    && tasks[0].id !== 'task_missing'
+    && calls.length === 0
+})
+
 // ---- runner：dsh 调用形状 / 超时 / 崩溃 / 缺二进制 ------------------------------------
 
 const stubPath = join(pkgRoot, 'scripts', 'stub-dsh.mjs')
@@ -1196,6 +1276,35 @@ await check('the sdk overlay also strips plan-mode, the last tool registrant', (
   return ids.every((id) => yml.includes(`id: ${id}`))
     && yml.includes('personaPrefix')
     && !yml.includes('tool-agent-team')
+})
+
+await check('the profile installer wires the tasks bundle without duplicating it', () => {
+  const profileDir = join(dir, 'profile-dry-run')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(
+    join(profileDir, 'package.json'),
+    `${JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }, null, 2)}\n`,
+  )
+  const out = execFileSync(process.execPath, [
+    join(repoRoot, 'scripts', 'install-profile-bundle.mjs'),
+    '--bundle', '@dsh-wfxm/tasks',
+    '--package-dir', join(repoRoot, 'plugins', 'tasks'),
+    '--profile-dir', profileDir,
+    '--dry-run',
+  ], { encoding: 'utf8' })
+  const report = JSON.parse(out)
+  const args = [
+    join(repoRoot, 'scripts', 'install-profile-bundle.mjs'),
+    '--bundle', '@dsh-wfxm/tasks',
+    '--package-dir', join(repoRoot, 'plugins', 'tasks'),
+    '--profile-dir', profileDir,
+  ]
+  execFileSync(process.execPath, args, { encoding: 'utf8' })
+  const second = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }))
+  const written = JSON.parse(readFileSync(join(profileDir, 'package.json'), 'utf8'))
+  return report.changes.some((line) => line.includes('bundles += @dsh-wfxm/tasks'))
+    && second.changed === false
+    && written.dsh.profile.bundles.filter((name) => name === '@dsh-wfxm/tasks').length === 1
 })
 
 let dshOnPath = true

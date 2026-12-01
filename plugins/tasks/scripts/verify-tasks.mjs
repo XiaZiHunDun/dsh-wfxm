@@ -1337,6 +1337,27 @@ await check('task_rollback without a port fails loudly (no silent skip)', async 
   return code === 'rollback-failed'
 })
 
+await check('front-desk tool surface keeps only task_submit/task_status and caps risk at R1', async () => {
+  const surface = []
+  registerTaskTools(
+    { tools: { register: (tool) => surface.push(tool) } },
+    { store: rollbackStore, only: ['task_submit', 'task_status'], maxRisk: 'R1' },
+  )
+  const submit = surface.find((tool) => tool.name === 'task_submit')
+  const names = surface.map((tool) => tool.name).sort().join(',')
+  const ok = await submit.execute({ intent: '前台提交的任务', riskLevel: 'R1' })
+  let rejected = null
+  try {
+    await submit.execute({ intent: '越权任务', riskLevel: 'R2' })
+  } catch (error) {
+    rejected = error.code
+  }
+  return names === 'task_status,task_submit'
+    && ok.task.riskLevel === 'R1'
+    && ok.task.originMsgId === null
+    && rejected === 'risk-not-allowed'
+})
+
 await check('① rollback reaches ⑤ even when the task is already finished', async () => {
   const fixture = await controlFixture('ctl-rollback')
   store.transition(fixture.task.id, { to: 'cancelled', summary: 'foreground stop' })
@@ -3101,6 +3122,40 @@ await check('agent-rag config is opt-in and status mapping is stable', () => {
     && toAgentRagStatus('cancelled') === 'partial'
     && backoffMs(1) === 5_000
     && backoffMs(999) === 300_000
+})
+
+await check('adoptTask stamps inbox provenance once and refuses running tasks', async () => {
+  const adoptStore = createTaskStore(join(dir, 'adopt.sqlite'))
+  const task = adoptStore.createTask({ intent: '整理日志', riskLevel: 'R0' })
+  const adopted = adoptStore.adoptTask(task.id, {
+    originMsgId: 'om_adopt_1',
+    correlationId: 'inbox_adopt_1',
+    projectId: 'proj_adopt',
+    conversationId: 'thread_adopt',
+    riskLevel: 'R1',
+  })
+  const again = adoptStore.adoptTask(task.id, {
+    originMsgId: 'om_adopt_2',
+    correlationId: 'inbox_adopt_2',
+  })
+  const events = adoptStore.listEvents(task.id)
+  const running = adoptStore.createTask({ intent: '在跑的任务', riskLevel: 'R0' })
+  adoptStore.claimTask({ owner: 'verify', leaseMs: 60_000, taskId: running.id })
+  let refused = false
+  try {
+    adoptStore.adoptTask(running.id, { originMsgId: 'om_x', correlationId: 'inbox_x' })
+  } catch (error) {
+    refused = error instanceof TaskError && error.code === 'invalid-transition'
+  }
+  adoptStore.close()
+  return adopted.originMsgId === 'om_adopt_1'
+    && adopted.correlationId === 'inbox_adopt_1'
+    && adopted.projectId === 'proj_adopt'
+    && adopted.conversationId === 'thread_adopt'
+    && adopted.riskLevel === 'R1'
+    && again.originMsgId === 'om_adopt_1'
+    && events.filter((event) => event.type === 'task.adopted').length === 1
+    && refused
 })
 
 // ---- teardown ---------------------------------------------------------------

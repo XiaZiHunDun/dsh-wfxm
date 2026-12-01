@@ -53,6 +53,7 @@ export type TaskInputStatus = 'pending' | 'delivered' | 'read' | 'returned'
 /** Event types written by ⑤. `task.completed` is the success terminal (15 §三). */
 export type TaskEventType =
   | 'task.created'
+  | 'task.adopted'
   | 'task.started'
   | 'task.resumed'
   | 'task.waiting_approval'
@@ -222,6 +223,7 @@ export type TaskErrorCode =
   | 'not-found'
   | 'conflict'
   | 'criteria-required'
+  | 'risk-not-allowed'
   | 'rollback-failed'
   | 'verification-failed'
   | 'verification-incomplete'

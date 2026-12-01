@@ -188,6 +188,9 @@ export function parseServeConfig(env = process.env) {
     // Slice BT: outbound presentation (typed drafts + deterministic composition).
     // Default on; `0`/`false` keeps the pre-BT copy without a data rollback.
     presentation: readFlag(env, 'DSH_WFXM_PRESENTATION', true),
+    // Slice BV: mount task_submit/task_status into the resident front desk.
+    // Default off until the profile has the tasks bundle (install-profile-bundle).
+    frontdeskTools: readFlag(env, 'DSH_WFXM_FRONTDESK_TOOLS', false),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),
     // Slice AO.1: identical plain-text message in one thread inside this window
