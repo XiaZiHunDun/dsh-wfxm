@@ -4,7 +4,9 @@
  * 生产不部署 agent-eval，所以这里只接受 `AGENT_EVAL_ROOT`：
  * - 根目录下必须有 `src/cli.mjs`，否则 `available=false`，`/eval run l2` 明说未部署；
  * - 执行固定命令 `gate --runtime dsh-wfxm --advisory`，不接收任意 suite/参数；
- * - 结果从 `gate.json` 与各套件 `summary.json` 读取，报告留在 `.eval-runs/`。
+ * - 结果从 `gate.json` 与各套件 `summary.json` 读取；报告目录由调用方指定，
+ *   默认落在 agent-eval 的 `.eval-runs/`（兼容旧调用）。serve 会把它指向
+ *   dsh 数据目录，避免共享引擎 checkout 被两个 consumer 反复写入。
  */
 
 import { spawn } from 'node:child_process'
@@ -32,7 +34,7 @@ export interface EvalL2Outcome {
   total: number
   suites: EvalSuiteResult[]
   failures: EvalFailure[]
-  /** `.eval-runs/` 下的本次报告目录。 */
+  /** 本次报告目录（默认 `.eval-runs/<gateId>`，serve 下为数据目录）。 */
   reportRef: string
   durationMs: number
 }
@@ -51,6 +53,11 @@ export interface L2RunnerOptions {
   timeoutMs?: number
   /** P2-5：生产脱敏轨迹目录；存在时 gate 用它替换内置种子。 */
   trajectoryDir?: string | null
+  /**
+   * 报告根目录；每次 gate 会在其下建 `<gateId>` 子目录。
+   * 不传时沿用 `<AGENT_EVAL_ROOT>/.eval-runs`（仅兼容脚本场景）。
+   */
+  reportDir?: string | null
 }
 
 function readJson(file: string): Record<string, unknown> | null {
@@ -134,7 +141,11 @@ export function createL2Runner(options: L2RunnerOptions): EvalL2Runner {
         throw new EvalEngineMissingError('AGENT_EVAL_ROOT 未设置或缺少 src/cli.mjs')
       }
       const gateId = `dsh-l2-${new Date().toISOString().replace(/[:.]/g, '-')}`
-      const outDir = join(root, '.eval-runs', gateId)
+      const reportRoot =
+        options.reportDir === undefined || options.reportDir === null || options.reportDir === ''
+          ? join(root, '.eval-runs')
+          : resolve(options.reportDir)
+      const outDir = join(reportRoot, gateId)
       mkdirSync(outDir, { recursive: true })
       const startedAt = Date.now()
       const env = { ...process.env }

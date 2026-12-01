@@ -371,6 +371,8 @@ async function main() {
             runner: createL2Runner({
               root: process.env.AGENT_EVAL_ROOT ?? null,
               timeoutMs: 600_000,
+              // L2 报告落 dsh 数据目录，避免污染两个 consumer 共用的 agent-eval checkout。
+              reportDir: join(config.dataDir, 'eval', 'runs'),
               // P2-5: 有生产脱敏轨迹时，L2 门禁跑真实轨迹而不是内置种子。
               trajectoryDir: join(fileURLToPath(new URL('..', import.meta.url)), 'eval', 'trajectory'),
             }),
