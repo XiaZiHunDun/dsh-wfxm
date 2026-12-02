@@ -16,6 +16,7 @@
     "verify:invariants": "node scripts/verify-invariants.mjs",
     "serve": "node scripts/serve.mjs",
     "serve:check": "node scripts/serve.mjs --check",
+    "service": "node scripts/service.mjs",
     "verify:serve": "node scripts/verify-serve.mjs",
     "verify:deploy": "node scripts/verify-deploy.mjs",
     "verify:release": "node scripts/verify-release.mjs",
