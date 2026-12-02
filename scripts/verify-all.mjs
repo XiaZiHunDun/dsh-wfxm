@@ -88,6 +88,7 @@ const SUITES = [
   { name: 'trace-cli', file: 'plugins/telemetry/scripts/verify-trace-cli.mjs', ci: true },
   { name: 'browser', file: 'plugins/svcops/scripts/verify-browser.mjs', ci: true },
   { name: 'attachments', file: 'scripts/verify-attachments.mjs', ci: true },
+  { name: 'document-extract', file: 'scripts/verify-document-extract.mjs', ci: true },
   { name: 'drills', file: 'scripts/verify-drills.mjs', ci: true },
   { name: 'backup', file: 'scripts/verify-backup.mjs', ci: true },
   { name: 'deploy', file: 'scripts/verify-deploy.mjs', ci: false },

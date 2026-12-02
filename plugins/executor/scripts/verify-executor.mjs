@@ -50,7 +50,6 @@ const {
   createDshExecutor,
   renderCompactionPatch,
   resolveTaskCompaction,
-  spillToolResult,
 } = await import('../lib/index.js')
 
 let pass = 0
@@ -1029,18 +1028,7 @@ await check('B-1: no code change in the workspace means no check command runs', 
     && !receipt.summary.includes('写后验证')
 })
 
-// ---- docs/25 C-2 / C-3 ---------------------------------------------------------------
-
-await check('C2: over-long tool output spills to a file with a path:line locator', async () => {
-  const spillDir = join(dir, 'tool-spill')
-  const payload = `${'x'.repeat(9_000)}\nsecond line`
-  const locator = spillToolResult(spillDir, 'call/1 unsafe', payload, 8_192)
-  assert.match(locator, /tool-call_1_unsafe\.txt:1-2$/)
-  const file = locator.slice(0, locator.lastIndexOf(':1-2'))
-  assert.equal(readFileSync(file, 'utf8'), payload)
-  assert.equal(spillToolResult(spillDir, 'call-2', 'short', 8_192), null)
-  return true
-})
+// ---- docs/25 C-3 (C-2 is owned by the dsh spill-policy in the base bundle) -----------
 
 await check('C3: compaction overlay renders a patch-list and env overrides options', async () => {
   const patch = renderCompactionPatch({ thresholdRatio: 0.7, retainRatio: 0.1 })

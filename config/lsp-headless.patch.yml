@@ -1,0 +1,34 @@
+# docs/25 B-3: optional LSP wiring for the headless profile.
+#
+# Prerequisite (the provider resolves executables at load, so mounting without
+# the binary prevents startup):
+#   pnpm add -g typescript-language-server
+#
+# Validate before restarting the service:
+#   dsh --profile headless --patch config/lsp-headless.patch.yml --dump-config
+#
+# This file is NOT applied by default; production keeps the documented
+# behaviour of docs/25 B-3 (wiring ready, not mounted).
+- insert:
+    - id: lsp
+      name: '@deepseek-ai/dsh-lsp'
+
+    - id: lsp-stdio
+      name: '@deepseek-ai/dsh-lsp-stdio'
+      config:
+        servers:
+          typescript:
+            command: typescript-language-server
+            args: ['--stdio']
+            extensionToLanguage:
+              '.ts': typescript
+              '.tsx': typescriptreact
+              '.js': javascript
+              '.jsx': javascriptreact
+              '.mjs': javascript
+              '.cjs': javascript
+              '.mts': typescript
+              '.cts': typescript
+
+    - id: tool-lsp
+      name: '@deepseek-ai/dsh-tool-lsp'

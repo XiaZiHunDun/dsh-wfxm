@@ -18,6 +18,12 @@ export type {
   StagedAttachment,
 } from './attachment.js'
 export { safeAttachmentName, stageAttachments } from './attachment.js'
+export type {
+  DocumentExtraction,
+  DocumentExtractInput,
+  DocumentExtractor,
+} from './document-extract.js'
+export { decodeDocxXml, extractDocument, MAX_DOCUMENT_CHARS } from './document-extract.js'
 export type { AudioTranscriber, AudioTranscript, AudioTranscriptInput, OpenAiTranscriberOptions } from './asr.js'
 export { createOpenAiTranscriber } from './asr.js'
 export type {

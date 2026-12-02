@@ -332,8 +332,6 @@ async function main() {
             },
             timeoutMs: config.verifyTimeoutMs,
           },
-          // docs/25 C-2: archive over-long tool results next to outbox files.
-          toolSpillDir: join(config.outboxFilesDir, 'tool-results'),
           // docs/25 C-3: the overlay itself comes from DSH_WFXM_TASK_COMPACT_*.
           taskCompaction: null,
         })

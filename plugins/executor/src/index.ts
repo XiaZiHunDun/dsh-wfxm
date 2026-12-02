@@ -10,7 +10,6 @@ export {
   NEED_INPUT_MARKER,
   renderCompactionPatch,
   resolveTaskCompaction,
-  spillToolResult,
 } from './executor.js'
 export type { TaskCompactionConfig } from './executor.js'
 export { BUILTIN_EXPERTS, createExpertExecutor } from './expert.js'

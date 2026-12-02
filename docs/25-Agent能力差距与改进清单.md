@@ -61,7 +61,7 @@
 |---|---|---|---|---|---|
 | B-1 | 写后验证 | **已落地（2026-12-02）**：[post-write.ts](../plugins/executor/src/post-write.ts) 在成功且工作区出现代码变更后运行项目 `verifyCmd`（⑥ `projects.verify_cmd`）或 `package.json` 已有的 `lint` / `typecheck` / `test`；失败摘要回灌并自动修复 1 次，仍失败转 failed（owner 回执即 attention），开关 `DSH_WFXM_POST_WRITE_VERIFY` | 已完成 | `verify-executor` 新增 4 条用例（通过 / 修复 / 终止 / 无代码变更不触发） |
 | B-2 | 代码评审流程 | **已落地（2026-12-02）**：`.agents/skills/code-review/SKILL.md` 固定只读 `git diff`/`gh pr diff` 与 `What/Good/Bad/Ugly/Tests` 五段输出；不切分支、不改文件、不提交 | 已完成 | P1（完成） | `verify-skills` 校验五段标题与只读约束 |
-| B-3 | LSP 诊断 | 接口预留但未启用；profile 无 lsp 插件 | 先接一个语言服务器，只做写后诊断与定义/引用查询 | P2 | 写后能拿到真实 diagnostics |
+| B-3 | LSP 诊断 | **wiring 已就绪（2026-12-02）**：新增 [config/lsp-headless.patch.yml](../config/lsp-headless.patch.yml)（`lsp` + `lsp-stdio` + `tool-lsp`，TypeScript/JavaScript 扩展映射）；本机缺 `typescript-language-server`，按设计不实际挂载、不重启生产 | 安装 `typescript-language-server` 后用 `dsh --profile headless --patch config/lsp-headless.patch.yml --dump-config` 验证再启用 | P2（待启用） | 启用后写后能拿到真实 diagnostics |
 | B-4 | 仓库地图 / 符号索引 | 明确 deferred | 暂不做；等 B-1/B-2 稳定后评估 | P2 | — |
 | B-5 | 外部代码分析 MCP | 当前只挂 `mcp-resources` | 评估接入 lint/静态分析类 MCP server，走工具准入 | P2 | 单个 server 挂掉只摘除自身工具 |
 
@@ -70,7 +70,7 @@
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
 |---|---|---|---|---|---|
 | C-1 | 缓存与 token 观测 | **已落地（2026-12-02）**：executor 解析 `step_end.usage.cacheReadTokens/cacheWriteTokens` 并按 attempt 汇总（不改变 token 预算）；telemetry 迁移 `002` 给 `trace_events` 增加 `cache_read_tokens`/`cache_write_tokens`/`session_ref`，给 `task_attempts` 增加两个缓存列；`TraceMetrics` 输出输入/输出/缓存读/命中率，`trace.mjs stats/show` 展示，`query --session` 可按会话过滤 | 已完成 | 每轮 attempt 行带 tokens/cache，stats 有命中率；`verify-trace-cli` 新增 3 例 |
-| C-2 | 工具输出 spill | **已落地（2026-12-02）**：[executor.ts](../plugins/executor/src/executor.ts) 的 `spillToolResult` 把超过阈值（默认 8192 字，与 dsh pruner 一致）的 `tool_result` 落 `<spillDir>/tool-<callId>.txt`，并在 `tool.result` 事件写 `tool_spill=path:1-N`；子进程上下文仍由 dsh pruner 有界，完整内容可回读 | 已完成 | P1（完成） | `verify-executor` C2 用例 |
+| C-2 | 工具输出 spill | **已收敛（2026-12-02）**：dsh base bundle 已挂 `spill-local` + `spill-policy`（`maxInlineTokens: 12500`），模型可见结果由 dsh 统一保留/溢出；本仓 executor 原有 `spillToolResult`/`tool_spill` 只写 telemetry、无消费方，已删除，避免两套 | 已完成 | P1（完成） | `verify-executor` 回归；代码无 `spillToolResult` / `tool_spill` |
 | C-3 | 分任务压缩策略 | **已落地（2026-12-02）**：[executor.ts](../plugins/executor/src/executor.ts) 用 `dsh --patch` 覆盖 `compaction-basic`（`renderCompactionPatch`），支持 `taskCompaction` 选项与 `DSH_WFXM_TASK_COMPACT_*`；事实卡经 systemPrompt.context 注入、不进消息历史，因此不会被摘要吞掉 | 已完成 | P1（完成） | `verify-executor` C3 用例；`--dump-config` 实测补丁生效 |
 | C-4 | Prompt 前缀稳定性 | **已落地（2026-12-02）**：[prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) 把 persona + 数据层 + 决策契约 + 规则固定为稳定前缀；项目/活任务/时间/历史/消息/回合票据全部移到易变尾段，票据不再进入前缀 | 已完成 | P1（完成） | `verify-orchestrator` 3 例：跨项目前缀逐字节一致、前缀哈希稳定、票据只在尾段 |
 | C-5 | 图片/媒体驱逐 | **已落地（2026-12-02）**：[media.ts](../plugins/telemetry/src/media.ts) 提供 `estimateImageTokens` 与 `imageBudget`（默认 4000 token，按最旧优先计算需驱逐张数并给 `file_ref` 建议）；实际驱逐仍由 dsh `image-offload` 执行 | 已完成 | P2（完成） | `verify-telemetry` C5 用例 |
@@ -79,8 +79,8 @@
 
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
 |---|---|---|---|---|---|
-| D-1 | 跨会话检索 | **已落地（2026-12-02）**：`006_session_fts.sql` 建 `session_turns` + trigram FTS5；`session_search`（R0）返回 `sessionId/turnId/role` 定位符；host 经 `SessionIndexPort` 按 `DSH_WFXM_SESSION_INDEX=1` 索引用户/助手回合 | 已完成 | P1（完成） | `verify-session-search` 8 例含中英文召回/项目隔离/幂等/保留期 |
-| D-2 | 文件引用 | **已落地（2026-12-02）**：[file-ref.ts](../plugins/knowledge/src/file-ref.ts) 提供 `file_ref`（R0），返回 `path:start-end` locator；默认每段 ≤ 80 行、最多 3 段，同绝对区间去重 | 已完成 | P1（完成） | `verify-knowledge-context` 15 例含分页/截断/去重/二进制拒绝 |
+| D-1 | 跨会话检索 | **已落地（2026-12-02）**：`006_session_fts.sql` 建 `session_turns` + trigram FTS5；`session_search`（R0）返回 `sessionId/turnId/role` 定位符；host 经 `SessionIndexPort` 按 `DSH_WFXM_SESSION_INDEX=1` 索引用户/助手回合。**评估 dsh `session-reference`（2026-12-02）：保留自建**——它面向 Host UI 的会话提及快照，依赖 session-query/projection 适配，headless 未挂载，也不提供 FTS 关键字召回 | 已完成 | P1（完成） | `verify-session-search` 8 例含中英文召回/项目隔离/幂等/保留期 |
+| D-2 | 文件引用 | **已落地（2026-12-02）**：[file-ref.ts](../plugins/knowledge/src/file-ref.ts) 提供 `file_ref`（R0），返回 `path:start-end` locator；默认每段 ≤ 80 行、最多 3 段，同绝对区间去重。**评估 dsh `file-reference`（2026-12-02）：保留自建**——它只做 UI `@` 候选发现（`FileReferenceService.list`），不读正文、不产出 `path:start-end`，无法替代任务内有界片段读取 | 已完成 | P1（完成） | `verify-knowledge-context` 15 例含分页/截断/去重/二进制拒绝 |
 | D-3 | 注入统一预算 | **已落地（2026-12-02）**：[budget.ts](../plugins/knowledge/src/budget.ts) 统一事实卡 ≤ 8 条 / 1200 字、文件片段 ≤ 3 段 / 80 行、检索注入 ≤ 12000 字；`DSH_WFXM_CONTEXT_*` 可覆盖 | 已完成 | P1（完成） | 预算截断与 env 覆盖在 `verify-knowledge-context` |
 | D-4 | Memory Provider 健康 | **已落地（2026-12-02）**：`MemoryProvider.health()`；`mem_provider_health`（R0）报告；agent-rag `context()` 失败返回 `degradedReason` 而非空记忆，注入层不静默 | 已完成 | P1（完成） | 不可达 provider 在 `verify-knowledge-context` 显示 DEGRADED |
 | D-5 | Web 检索注入 | **后置（2026-12-02）**：`web_search` / `web_fetch` 由 dsh `web-search-deepseek` 直接管理注入；本仓没有注入点，无法在此层去重 | 由 dsh 侧负责；本仓改用 `session_search`/`file_ref` 做自有检索注入 | P2（后置） | 若后续自建注入，再补同页去重 |
@@ -113,7 +113,7 @@
 
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
 |---|---|---|---|---|---|
-| H-1 | 文档解析 | **后置（2026-12-02）**：PDF/DOCX 文本抽取需新增解析依赖，lockfile 冻结且本轮禁止 `pnpm install`；当前入站文件仍落路径并提示用 `read`/`file_ref` | 待依赖解冻后接入 | P1（后置） | 依赖可用后再验收页码引用 |
+| H-1 | 文档解析 | **已落地（2026-12-02）**：[document-extract.ts](../plugins/feishu/src/document-extract.ts) 在飞书 staging 时抽取 PDF/DOCX 文本并随正文注入；DOCX 走 `unzip -p word/document.xml`，PDF 优先 `pdftotext`、回退 python（pypdf/PyPDF2/pdfminer），带页码/段落 locator，超 8000 字截断，解析失败给降级提示；不新增 npm 依赖 | 已完成 | P1（完成） | `verify-document-extract` 7 例；真实文件由 owner 真机复核 |
 | H-2 | 附件生命周期 | **已落地（2026-12-02）**：`scripts/attachments.mjs sweep` 按 30 天 TTL + 5GB 水位清理 `attachments/<msgId>/`，默认 dry-run，`--apply` 删除并写 `attachments-cleanup.log` | 已完成 | P1（完成） | `verify-attachments` 5 例（过期/配额/审计/保留新目录） |
 | H-3 | 附件检索与引用 | **已落地（2026-12-02）**：`scripts/attachments.mjs index` 把文本附件（≤2MB，跳过二进制）写入 `session_turns`，`session_search` 可按内容召回并带 `attachment:<msg>/<file>` 定位符；单文件片段仍走 `file_ref` | 已完成 | P2（完成） | `verify-attachments` 索引/检索用例 |
 | H-4 | 图片理解链路 | **人工验收（2026-12-02）**：`read_image` 已挂载；真实图片的多模态读取不能由单测伪造，验收步骤与证据位见 [06 §六](06-风险与待验证.md) | 待 owner 真机验收 | P1（人工） | 真实图片可被正确描述且不超预算 |
@@ -190,3 +190,6 @@
 | 2026-12-02 | G-1 落地：任务子进程工具出网档位 `off`/`allowlist`/`ask`（默认 off）+ 私网拦截 + `audit_log` 出站审计；`verify-network` 26 例 |
 | 2026-12-02 | C-1 落地：executor 采集缓存读写；telemetry `002` 增列 + `session_ref` 提升；`trace.mjs` 展示用量与命中率、`query --session`；缓存不进入预算 |
 | 2026-12-02 | F-1/F-2 落地：`plugins/svcops/src/browser`（CDP，无新依赖）提供导航/快照/动作三工具与审批；profile 持久化 + 单任务锁 + 站点白名单 + 私网拦截；`verify-browser` 14 例 |
+| 2026-12-02 | H-1 落地：入站 PDF/DOCX 零依赖抽取（`unzip` / `pdftotext` / python），带页码与段落 locator、8000 字截断与降级提示；`verify-document-extract` 7 例，`verify-all` 70 套件 |
+| 2026-12-02 | C-2 收敛：dsh `spill-policy`（12500 token）+ `spill-local` 为唯一 spill；删除 executor 自研 `spillToolResult` / `tool_spill` 与 serve 接线 |
+| 2026-12-02 | B-3 wiring：新增 `config/lsp-headless.patch.yml`，待安装 `typescript-language-server` 后启用；D-1/D-2 评估结论为保留自建 `session_search` / `file_ref` |

@@ -31,7 +31,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { realpathSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -210,13 +210,6 @@ export interface DshExecutorOptions {
    * `DSH_WFXM_TASK_COMPACT_*` can supply the same values.
    */
   taskCompaction?: TaskCompactionConfig | null
-  /**
-   * docs/25 C-2: over-long `tool_result` payloads are written here and the
-   * telemetry event gets a `path:1-N` locator. Absent/null disables spill.
-   */
-  toolSpillDir?: string | null
-  /** Tool-result spill threshold; default 8192 (matches the dsh pruner). */
-  toolSpillThresholdChars?: number
 }
 
 /** Subset of `@deepseek-ai/dsh-compaction-basic` config we let a task override. */
@@ -263,25 +256,6 @@ export function resolveTaskCompaction(
   if (autoRaw !== undefined && autoRaw.trim() !== '') merged.auto = autoRaw === '1' || autoRaw.toLowerCase() === 'true'
   else if (base?.auto !== undefined) merged.auto = base.auto
   return Object.keys(merged).length === 0 ? null : merged
-}
-
-/**
- * docs/25 C-2: write an over-long tool result to disk and return a
- * `path:1-N` locator. Returns null below the threshold. The dsh pruner still
- * bounds what the child sees; this keeps the full payload retrievable.
- */
-export function spillToolResult(
-  dir: string | null | undefined,
-  callId: string,
-  text: string,
-  threshold = 8192,
-): string | null {
-  if (dir === null || dir === undefined || dir === '' || text.length <= threshold) return null
-  mkdirSync(dir, { recursive: true })
-  const safe = callId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'result'
-  const file = join(dir, `tool-${safe}.txt`)
-  writeFileSync(file, text)
-  return `${file}:1-${text.split('\n').length}`
 }
 
 export interface PostWriteVerifyOptions {
@@ -970,20 +944,6 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
           const step = currentStep ?? { seq: Math.max(stepSeq, 1), span: attemptSpan }
-          const callId = typeof event.id === 'string'
-            ? event.id
-            : typeof event.callId === 'string' ? event.callId : `${task.id}-${stepSeq}`
-          let spill: string | null = null
-          try {
-            spill = spillToolResult(
-              options.toolSpillDir ?? null,
-              callId,
-              typeof event.result === 'string' ? event.result : '',
-              options.toolSpillThresholdChars ?? 8192,
-            )
-          } catch (error) {
-            options.onError?.(error)
-          }
           note({
             event: 'tool.result',
             level: 'debug',
@@ -999,14 +959,9 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               ...typeof event.ok === 'boolean' ? { exitCode: event.ok ? 0 : 1 } : {},
               ...typeof event.durationMs === 'number' ? { durationMs: event.durationMs } : {},
             },
-            ...(typeof event.id === 'string' || spill !== null)
-              ? {
-                  attrs: {
-                    ...typeof event.id === 'string' ? { tool_call_id: event.id } : {},
-                    ...spill === null ? {} : { tool_spill: spill },
-                  },
-                }
-              : {},
+            ...(typeof event.id === 'string'
+              ? { attrs: { tool_call_id: event.id } }
+              : {}),
           })
           lastToolSpan = null
         } else if (event.type === 'status' && event.phase === 'step_end') {

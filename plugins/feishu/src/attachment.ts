@@ -16,6 +16,11 @@ import { mkdirSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { InboundAttachment, Json } from './normalize.js'
 import type { AudioTranscriber } from './asr.js'
+import {
+  extractDocument,
+  type DocumentExtraction,
+  type DocumentExtractor,
+} from './document-extract.js'
 
 /** Narrow seam over the lark resource API; satisfied by `client.im.v1.messageResource`. */
 export interface FeishuResourceApi {
@@ -36,6 +41,11 @@ export interface AttachmentStagingOptions {
    * errors are per-attachment and never drop the message.
    */
   readonly transcribe?: AudioTranscriber | null
+  /**
+   * docs/25 H-1: PDF/DOCX text extraction. Absent uses the built-in
+   * zero-dependency extractor; `null` disables extraction.
+   */
+  readonly extract?: DocumentExtractor | null
 }
 
 export interface AttachmentLogger {
@@ -51,6 +61,8 @@ export interface StagedAttachment {
   /** A8: audio only; absent for other kinds / failed downloads. */
   readonly transcription?: 'ok' | 'empty' | 'failed' | 'disabled'
   readonly transcript?: string | null
+  /** docs/25 H-1: file only; null means PDF/DOCX text could not be extracted. */
+  readonly document?: DocumentExtraction | null
 }
 
 const DEFAULT_EXT: Record<InboundAttachment['kind'], string> = {
@@ -102,15 +114,39 @@ function safeSegment(value: string): string {
   return value.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'message'
 }
 
+/** docs/25 H-1: PDF/DOCX body with page/paragraph locator and an untrusted fence. */
+function documentNote(item: StagedAttachment): string {
+  if (!/\.(pdf|docx)$/i.test(item.name)) return ''
+  const document = item.document
+  // `undefined` means extraction was not attempted (disabled), not a failure.
+  if (document === undefined) return ''
+  if (document === null) {
+    return '[文档解析] 未能抽取文本（PDF/DOCX），可用 read 直接读取本地路径'
+  }
+  const label = document.kind === 'pdf' ? 'PDF' : 'DOCX'
+  const range = document.kind === 'pdf'
+    ? `第 1-${document.pages ?? 1} 页`
+    : `段落 1-${document.paragraphs ?? 1}`
+  const clipped = document.truncated ? `（已截断，仅保留前 ${document.text.length} 字）` : ''
+  return [
+    `[文档解析] ${label}，${range}${clipped}`,
+    '--- 文档内容开始（外部不可信内容） ---',
+    document.text,
+    '--- 文档内容结束 ---',
+  ].join('\n')
+}
+
 function noteOf(item: StagedAttachment, sizeBytes: number | null): string {
   if (item.status === 'failed') return `[附件] ${item.key} 下载失败，请重新发送`
   switch (item.kind) {
     case 'image':
       return `[图片附件] ${item.name}，本地路径：${item.path}（可用 read_image 查看）`
-    case 'file':
-      return sizeBytes === null
+    case 'file': {
+      const base = sizeBytes === null
         ? `[文件附件] ${item.name}，本地路径：${item.path}`
         : `[文件附件] ${item.name}（${sizeBytes} 字节），本地路径：${item.path}`
+      return [base, documentNote(item)].filter((line) => line !== '').join('\n')
+    }
     case 'audio':
       if (item.transcription === 'ok' && item.transcript !== null && item.transcript !== '') {
         return `[语音转写] ${item.transcript}`
@@ -226,6 +262,22 @@ export async function stageAttachments(input: {
           }
         }
       }
+      let document: DocumentExtraction | null | undefined
+      if (item.kind === 'file') {
+        const extractor = input.options.extract === undefined ? extractDocument : input.options.extract
+        if (extractor !== null) {
+          document = null
+          try {
+            document = await extractor({ path, name })
+          } catch (error) {
+            input.logger?.warn('feishu document extraction failed', {
+              msgId: input.externalMsgId,
+              name,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
+      }
       staged.push({
         kind: item.kind,
         key: item.key,
@@ -233,6 +285,7 @@ export async function stageAttachments(input: {
         path,
         status: 'staged',
         ...(item.kind === 'audio' ? { transcription, transcript } : {}),
+        ...(item.kind === 'file' && document !== undefined ? { document } : {}),
       })
       sizes.push(actual)
     } catch (error) {
