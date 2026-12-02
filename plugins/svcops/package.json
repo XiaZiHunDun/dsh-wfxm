@@ -1,7 +1,7 @@
 {
   "name": "@dsh-wfxm/svcops",
   "version": "0.1.0",
-  "description": "dsh-wfxm service operations: managed-unit systemd adapter and svc_* tools (Step 4)",
+  "description": "dsh-wfxm service operations: managed-unit systemd adapter and svc_* tools (Step 4); opt-in browser tools (F-1/F-2)",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",

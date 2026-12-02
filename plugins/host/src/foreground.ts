@@ -31,7 +31,15 @@ export interface ForegroundTodo {
   createdAt: string
 }
 
-export type ForegroundOutcome =
+/**
+ * docs/25 A-1: the front-desk prompt asset that produced this outcome. The host
+ * copies it into `route_decisions.prompt_version`; rule-only outcomes omit it.
+ */
+export interface PromptDecisionMeta {
+  promptVersion?: string
+}
+
+export type ForegroundOutcome = (
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
   | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: string }
@@ -61,6 +69,7 @@ export type ForegroundOutcome =
   | { action: 'todo-list'; items: ForegroundTodo[]; threadId: string; note?: string }
   | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
   | { action: 'none'; reason: string; note?: string }
+) & PromptDecisionMeta
 
 export interface ForegroundInput {
   result: IngestResult

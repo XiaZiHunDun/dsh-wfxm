@@ -17,8 +17,21 @@ export type {
   MemoryStore,
   Project,
   ProjectAlias,
+  SessionSearchInput,
+  SessionTurnHit,
+  SessionTurnInput,
+  SessionTurnRole,
   UpsertProjectInput,
 } from './store.js'
+export type { SessionSearchResult } from './session-search.js'
+export {
+  SESSION_RETENTION_DAYS,
+  SESSION_SEARCH_LIMIT,
+  indexSessionTurn,
+  pruneSessionTurns,
+  searchSessions,
+  snippetAround,
+} from './session-search.js'
 export { createMemoryStore } from './store.js'
 export type { GateDecision, GateOptions, GateResult, FactProbe, ProbeOutcome, ProbeStatus } from './verify.js'
 export { DEFAULT_ENVIRONMENT_PREDICATES, gateFact } from './verify.js'
@@ -49,6 +62,7 @@ export type {
   MemoryHit,
   MemoryProvider,
   MemoryProviderConfig,
+  MemoryProviderHealth,
   MemoryProviderName,
   MemoryRecallInput,
   MemoryRememberInput,
@@ -66,6 +80,10 @@ export {
   renderMemoryFacts,
 } from './memory-provider.js'
 export { createAgentRagProvider } from './agent-rag-provider.js'
+export type { ContextBudget } from './budget.js'
+export { DEFAULT_CONTEXT_BUDGET, readContextBudget } from './budget.js'
+export type { FileSnippet, FileSnippetInput } from './file-ref.js'
+export { FileRefError, MAX_SNIPPET_FILE_BYTES, readFileSnippet, selectSnippets, snippetKey } from './file-ref.js'
 export {
   MEMORY_TOOL_PORT,
   MEMORY_TOOL_RISK,

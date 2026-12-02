@@ -1,0 +1,192 @@
+# 25 — Agent 能力差距与改进清单（草案）
+
+> **状态**：已拍板（2026-12-02），按 §四 优先级实施。
+> **来源**：dsh headless profile 实际挂载能力 + 本仓代码/文档审计 + opencode / pi /
+> deepseek-harness / hermes-agent / prime-agent 的对照信息。
+> **判定口径**：以“本机 profile 真实挂载 + 仓库内可运行代码”为准；文档写了但未接线的一律记为差距。
+> **补充方式**：直接在 §七 追加条目或在对应表格加行，拍板后把状态改为“已定”。
+
+---
+
+## 一、基线：已经具备，不重复建设
+
+| 能力 | 落点 | 说明 |
+|---|---|---|
+| 系统提示 / persona | dsh `system-prompt` + [frontdesk.patch.yml](../plugins/orchestrator/assets/frontdesk.patch.yml) + [prompt.ts](../plugins/orchestrator/src/prompt.ts) | 底座 persona、前台专用 patch、决策提示三层 |
+| Skill 框架 | dsh `skill` / `skill-filesystem` / `tool-skill` | 支持按需加载；本仓自己的 skill 尚未落地 |
+| 自动压缩 | dsh `compaction-basic` + `command-compact` | 压力触发 + `/compact` 手动 |
+| 工具输出裁剪 | dsh `tool-result-pruner` | 阈值 8K，保留头 4K / 尾 1K |
+| 图片外移 | dsh `compaction-image-offload` | 大图不常驻上下文 |
+| Web 搜索 / 抓取 | dsh `web-search-deepseek` / `web-fetch-http` | 已有部署级自检 `verify-search` |
+| 子代理 | dsh `subagent` + spawn/fork | 已挂载，默认深度受约束 |
+| 沙箱 | dsh `sandbox-local` / `sandbox-policy` / `bash-sandbox` / `fs-sandbox` | 文件与命令沙箱已有；网络隔离不在沙箱层 |
+| 附件 | Feishu `stageAttachments` + dsh `attachment-local` + `read_image` | 入站下载到 `attachments/<msgId>/`，图片可由模型读取 |
+| 记忆 Provider | [memory-provider.ts](../plugins/knowledge/src/memory-provider.ts) | `local` / `agent-rag` 可插拔，已有 recordIds 去重 |
+| 任务 / 审批 / 审计 | 本仓 `tasks` / `gateway` / `governance` | 不在本文改进范围 |
+
+---
+
+## 二、九项总览
+
+| # | 能力 | 现状 | 本文条目 |
+|---|---|---|---|
+| 1 | 系统提示词 | 有基础（persona + frontdesk patch + 决策提示），缺版本化与瘦身 | A-1 / A-2 |
+| 2 | 内置 skill 资产 | dsh 框架可用，本仓自己的 skill 未落地 | A-4 |
+| 3 | 内置工具 tools | dsh 文件/命令/git/web/todo/skill/subagent 已挂载，缺清单与描述治理 | A-3 / A-6 |
+| 4 | 上下文窗口管理 / 上下文工程 | token-meter、压缩、剪枝、图片外移已有，缺观测与 spill | C-1～C-4 |
+| 5 | skill 框架 | dsh `skill` / `skill-filesystem` / `tool-skill` 已有，不重写 | A-4 |
+| 6 | web 搜索能力 | `web-search-deepseek` / `web-fetch-http` 已有 | 无需新增，D-5 做注入治理 |
+| 7 | 浏览器操作能力 | **未挂载浏览器执行器**；只有 `browserContains` 断言回调 | F-1～F-3 |
+| 8 | 沙箱能力 | 文件/命令沙箱已有；网络档位与读边界未接线 | G-1～G-3 |
+| 9 | 图片和文件上传、解析理解、存储 | 上传/下载/图片读取已有；文档解析、生命周期、检索缺 | H-1～H-4 |
+
+---
+
+## 三、差距清单
+
+### A. 自然语言资产（提示词 / Skill / 工具描述）
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| A-1 | 资产清单与版本化 | **已落地（2026-12-02）**：[prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts) 注册 `frontdesk.decision` / `frontdesk.persona`（`id + version + sha256`），[verify-prompt-assets.mjs](../scripts/verify-prompt-assets.mjs) 连同 `AGENTS.md` 一起锁定 manifest；模型决策把 `frontdesk.decision@N:hash12` 写进 `route_decisions.prompt_version`，启动日志打印全部 stamp | 已完成 | P0（完成） | 审计可按版本回查；改文案不升版本则 `prompt-assets` 套件失败 |
+| A-2 | AGENTS.md 体积 | **已落地（2026-12-02）**：127 KB → 9.8 KB；§4 历史明细迁到 [26](26-现状与切片变更记录.md)，只保留当前状态摘要；交付命令与逐片清单拆到 [`.agents/skills/slice-delivery/SKILL.md`](../.agents/skills/slice-delivery/SKILL.md) 按需加载 | 已完成 | P0（完成） | 静态注入从 127 KB 降到 9.8 KB；agent-instructions 不再触发 64 KB 截断 |
+| A-3 | 工具描述单一真源 | **已落地（2026-12-02）**：[verify-tool-manifest.mjs](../scripts/verify-tool-manifest.mjs) 静态汇总 `defineTool` 与 `*_TOOL_RISK`，要求 name / description / parameters / risk 四件齐全、名字全局唯一；`node scripts/tools.mjs` 打印运行清单 | 已完成 | P1（完成） | 门禁 9 例；缺任一项即失败 |
+| A-4 | 本仓 MVP skill | **已落地（2026-12-02）**：`.agents/skills/` 下新增 `release` / `service-triage` / `log-forensics` / `code-review` 四个项目级 skill，dsh `skill-filesystem` 按 `project-agents` 根发现 | 已完成 | P1（完成） | `verify-skills` 21 例：目录/frontmatter/工具名登记校验 |
+| A-5 | 六块提示装配 | [17 §3.1](17-Agent侧设计.md#L120-L137) 是设计；orchestrator 仍是自定义窄提示 | 明确哪些 session 用六块，哪些继续用前台窄提示 | P2 | 装配结果可按块裁剪并留痕 |
+| A-6 | 工具面清单与准入 | **已落地（2026-12-02）**：`scripts/tools.mjs`（`--json` 可选）从 `defineTool` + `*_TOOL_RISK` 导出真实工具面；[17 §4.1](17-Agent侧设计.md#L155-L160) 注明设计名与注册名映射；`verify-tool-manifest` 把准入要求纳入 CI | 已完成 | P1（完成） | 当前 36 个具名工具 + 1 个循环注册面 |
+
+### B. 开发场景闭环
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| B-1 | 写后验证 | **已落地（2026-12-02）**：[post-write.ts](../plugins/executor/src/post-write.ts) 在成功且工作区出现代码变更后运行项目 `verifyCmd`（⑥ `projects.verify_cmd`）或 `package.json` 已有的 `lint` / `typecheck` / `test`；失败摘要回灌并自动修复 1 次，仍失败转 failed（owner 回执即 attention），开关 `DSH_WFXM_POST_WRITE_VERIFY` | 已完成 | `verify-executor` 新增 4 条用例（通过 / 修复 / 终止 / 无代码变更不触发） |
+| B-2 | 代码评审流程 | **已落地（2026-12-02）**：`.agents/skills/code-review/SKILL.md` 固定只读 `git diff`/`gh pr diff` 与 `What/Good/Bad/Ugly/Tests` 五段输出；不切分支、不改文件、不提交 | 已完成 | P1（完成） | `verify-skills` 校验五段标题与只读约束 |
+| B-3 | LSP 诊断 | 接口预留但未启用；profile 无 lsp 插件 | 先接一个语言服务器，只做写后诊断与定义/引用查询 | P2 | 写后能拿到真实 diagnostics |
+| B-4 | 仓库地图 / 符号索引 | 明确 deferred | 暂不做；等 B-1/B-2 稳定后评估 | P2 | — |
+| B-5 | 外部代码分析 MCP | 当前只挂 `mcp-resources` | 评估接入 lint/静态分析类 MCP server，走工具准入 | P2 | 单个 server 挂掉只摘除自身工具 |
+
+### C. 上下文窗口与缓存
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| C-1 | 缓存与 token 观测 | **已落地（2026-12-02）**：executor 解析 `step_end.usage.cacheReadTokens/cacheWriteTokens` 并按 attempt 汇总（不改变 token 预算）；telemetry 迁移 `002` 给 `trace_events` 增加 `cache_read_tokens`/`cache_write_tokens`/`session_ref`，给 `task_attempts` 增加两个缓存列；`TraceMetrics` 输出输入/输出/缓存读/命中率，`trace.mjs stats/show` 展示，`query --session` 可按会话过滤 | 已完成 | 每轮 attempt 行带 tokens/cache，stats 有命中率；`verify-trace-cli` 新增 3 例 |
+| C-2 | 工具输出 spill | **已落地（2026-12-02）**：[executor.ts](../plugins/executor/src/executor.ts) 的 `spillToolResult` 把超过阈值（默认 8192 字，与 dsh pruner 一致）的 `tool_result` 落 `<spillDir>/tool-<callId>.txt`，并在 `tool.result` 事件写 `tool_spill=path:1-N`；子进程上下文仍由 dsh pruner 有界，完整内容可回读 | 已完成 | P1（完成） | `verify-executor` C2 用例 |
+| C-3 | 分任务压缩策略 | **已落地（2026-12-02）**：[executor.ts](../plugins/executor/src/executor.ts) 用 `dsh --patch` 覆盖 `compaction-basic`（`renderCompactionPatch`），支持 `taskCompaction` 选项与 `DSH_WFXM_TASK_COMPACT_*`；事实卡经 systemPrompt.context 注入、不进消息历史，因此不会被摘要吞掉 | 已完成 | P1（完成） | `verify-executor` C3 用例；`--dump-config` 实测补丁生效 |
+| C-4 | Prompt 前缀稳定性 | **已落地（2026-12-02）**：[prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) 把 persona + 数据层 + 决策契约 + 规则固定为稳定前缀；项目/活任务/时间/历史/消息/回合票据全部移到易变尾段，票据不再进入前缀 | 已完成 | P1（完成） | `verify-orchestrator` 3 例：跨项目前缀逐字节一致、前缀哈希稳定、票据只在尾段 |
+| C-5 | 图片/媒体驱逐 | **已落地（2026-12-02）**：[media.ts](../plugins/telemetry/src/media.ts) 提供 `estimateImageTokens` 与 `imageBudget`（默认 4000 token，按最旧优先计算需驱逐张数并给 `file_ref` 建议）；实际驱逐仍由 dsh `image-offload` 执行 | 已完成 | P2（完成） | `verify-telemetry` C5 用例 |
+
+### D. RAG 与检索
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| D-1 | 跨会话检索 | **已落地（2026-12-02）**：`006_session_fts.sql` 建 `session_turns` + trigram FTS5；`session_search`（R0）返回 `sessionId/turnId/role` 定位符；host 经 `SessionIndexPort` 按 `DSH_WFXM_SESSION_INDEX=1` 索引用户/助手回合 | 已完成 | P1（完成） | `verify-session-search` 8 例含中英文召回/项目隔离/幂等/保留期 |
+| D-2 | 文件引用 | **已落地（2026-12-02）**：[file-ref.ts](../plugins/knowledge/src/file-ref.ts) 提供 `file_ref`（R0），返回 `path:start-end` locator；默认每段 ≤ 80 行、最多 3 段，同绝对区间去重 | 已完成 | P1（完成） | `verify-knowledge-context` 15 例含分页/截断/去重/二进制拒绝 |
+| D-3 | 注入统一预算 | **已落地（2026-12-02）**：[budget.ts](../plugins/knowledge/src/budget.ts) 统一事实卡 ≤ 8 条 / 1200 字、文件片段 ≤ 3 段 / 80 行、检索注入 ≤ 12000 字；`DSH_WFXM_CONTEXT_*` 可覆盖 | 已完成 | P1（完成） | 预算截断与 env 覆盖在 `verify-knowledge-context` |
+| D-4 | Memory Provider 健康 | **已落地（2026-12-02）**：`MemoryProvider.health()`；`mem_provider_health`（R0）报告；agent-rag `context()` 失败返回 `degradedReason` 而非空记忆，注入层不静默 | 已完成 | P1（完成） | 不可达 provider 在 `verify-knowledge-context` 显示 DEGRADED |
+| D-5 | Web 检索注入 | **后置（2026-12-02）**：`web_search` / `web_fetch` 由 dsh `web-search-deepseek` 直接管理注入；本仓没有注入点，无法在此层去重 | 由 dsh 侧负责；本仓改用 `session_search`/`file_ref` 做自有检索注入 | P2（后置） | 若后续自建注入，再补同页去重 |
+
+### E. Token 节约与注入的关系（横切）
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| E-1 | 固定成本 | AGENTS 64 KB + 工具描述 | 同 A-2 / A-3 | P0 | 固定段占比可量化 |
+| E-2 | 省下的 token 被注入吃回 | 无统一观测 | 同 C-1 / D-3 | P1 | 每轮“节省 vs 注入”可对账 |
+| E-3 | 截断导致重复调用 | 只截断不落盘 | 同 C-2 | P1 | 大输出任务工具调用次数下降 |
+
+### F. 浏览器操作能力
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| F-1 | 浏览器执行器 | **已落地（2026-12-02）**：[16 §12.159](16-部署与运行.md) 的 browser 插件暴露 `browser_navigate` / `browser_snapshot` / `browser_act`；用 Chromium DevTools 协议（无 Playwright 依赖）实现导航 / 填表 / 点击 / 按键 / 提交 / 截图 / 取文本；`browser_act` 工具内必须先拿 `allowed-once` 审批 | 已完成 | `verify-browser` 14 例含真实页面操作与截图 |
+| F-2 | 登录态与 profile | **已落地（2026-12-02）**：`<dataDir>/browser-profiles/<name>/chrome` 作为持久 `--user-data-dir`，同 profile 单任务 `.lock`（同任务可重入、异任务 `profile-busy`、死 pid 回收）；站点 allowlist 与私网拦截；cookie 不暴露成工具 | 已完成 | localStorage 跨会话保留；并发使用被拒；残留锁可回收 |
+| F-3 | 页面证据与预算 | **已落地（2026-12-02）**：`browser_snapshot` 的正文受 `maxChars`（200–20000）截断；截图落 `<dataDir>/browser-artifacts/<task>/` 并返回路径，不内联 base64 | 已完成 | P2（完成） | `verify-browser` 16 例含 F3 截断与落盘断言 |
+
+### G. 沙箱与权限边界
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| G-1 | 网络档位 / 出站守卫 | **已落地（2026-12-02）**：[network.ts](../plugins/governance/src/policy/network.ts) 在 `tools/pre-execute` 判定任务子进程的 `web_search` / `web_fetch` / `bash` / `exec_*` 出网；`off`（默认）/ `allowlist` / `ask` 来自 [policy.yaml](../config/policy.yaml) 的 `network:` 段或 `DSH_WFXM_NETWORK_MODE` / `_ALLOWLIST`；私网与无法解析目标 fail-closed；拒绝/待确认写 `audit_log`（`network/deny` / `network/ask`），审计失败即拒绝。宿主自身出站不经该钩子，不受影响 | 已完成 | `verify-network` 26 例 |
+| G-2 | 沙箱读边界 | **已落地（2026-12-02）**：[rules.ts](../plugins/governance/src/policy/rules.ts) 的读边界覆盖 `read` / `read_image` / `glob` / `grep`，绝对路径必须在 `readRoots` 内；相对路径仍交宿主沙箱 | 已完成 | P1（完成） | `verify-sandbox` 覆盖四类读工具越界拒绝 |
+| G-3 | 沙箱失败闭锁 | **已落地（2026-12-02）**：`policy.sandbox.required`（默认 false，`DSH_WFXM_SANDBOX_REQUIRED` 覆盖）为真且 `DSH_WFXM_SANDBOX_AVAILABLE !== '1'` 时，`write` / `edit` / `bash` 一律 `sandbox-unavailable` 拒绝，不降级 | 已完成 | P1（完成） | `verify-sandbox` 22 例含闭锁/放行/覆盖 |
+
+### H. 图片与文件上传、解析、存储
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| H-1 | 文档解析 | **后置（2026-12-02）**：PDF/DOCX 文本抽取需新增解析依赖，lockfile 冻结且本轮禁止 `pnpm install`；当前入站文件仍落路径并提示用 `read`/`file_ref` | 待依赖解冻后接入 | P1（后置） | 依赖可用后再验收页码引用 |
+| H-2 | 附件生命周期 | **已落地（2026-12-02）**：`scripts/attachments.mjs sweep` 按 30 天 TTL + 5GB 水位清理 `attachments/<msgId>/`，默认 dry-run，`--apply` 删除并写 `attachments-cleanup.log` | 已完成 | P1（完成） | `verify-attachments` 5 例（过期/配额/审计/保留新目录） |
+| H-3 | 附件检索与引用 | **已落地（2026-12-02）**：`scripts/attachments.mjs index` 把文本附件（≤2MB，跳过二进制）写入 `session_turns`，`session_search` 可按内容召回并带 `attachment:<msg>/<file>` 定位符；单文件片段仍走 `file_ref` | 已完成 | P2（完成） | `verify-attachments` 索引/检索用例 |
+| H-4 | 图片理解链路 | **人工验收（2026-12-02）**：`read_image` 已挂载；真实图片的多模态读取不能由单测伪造，验收步骤与证据位见 [06 §六](06-风险与待验证.md) | 待 owner 真机验收 | P1（人工） | 真实图片可被正确描述且不超预算 |
+
+> 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
+> 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。
+
+---
+
+## 四、优先级汇总
+
+| 优先级 | 条目 | 理由 |
+|---|---|---|
+| P0 | A-1、A-2、B-1、G-1 | 提示可治理、开发闭环成立、出站有闸（P0 全部完成） |
+| P1 | A-3、A-4、A-6、B-2、C-1、C-2、C-3、C-4、D-1、D-2、D-3、D-4、F-1、F-2、G-2、G-3、H-1、H-2、H-4 | 补齐检索、浏览器、沙箱边界与附件链路 |
+| P2 | A-5、B-3、B-5、C-5、D-5、F-3、H-3 | 依赖前置或成本较高 |
+
+建议顺序：**B-1 → A-1/A-2 → G-1 → C-1 → F-1/F-2 → D-1/D-2 → H-1 → 其余**。
+
+---
+
+## 五、明确不做 / 后置
+
+- 不重写 dsh 已有的 compaction、skill 框架、token-meter、web 搜索。
+- 不做全库代码图谱、调用图（B-4 后置）。
+- 不做多代理舰队 / RMM。
+- 不在本轮引入新的记忆正本；`local` / `agent-rag` 二选一。
+
+---
+
+## 六、验收纪律
+
+1. 每个切片必须同时提供：代码 + `verify-*.mjs`（注册进 `verify-all`）+ 文档更新。
+2. 涉及真实模型/渠道的，必须有一次真机证据；不能只跑单测。
+3. 任何“注入/压缩/缓存”改动，必须给出前后 token 或命中率对比。
+4. 行为变更与 [15](15-数据与契约.md) 契约同批更新。
+
+---
+
+## 七、待 owner 补充
+
+### 7.1 已定决策（2026-12-02，owner 授权自行决定）
+
+| 问题 | 决定 |
+|---|---|
+| 写后验证触发范围 | 只对代码文件（按扩展名 + 项目类型）；文档/数据写入不触发 |
+| 写后验证命令来源 | 项目显式 `verifyCmd` 优先；未配置时只跑 `package.json` 中存在的 `lint` / `typecheck` / `test`，不猜测命令 |
+| 失败处置 | 摘要回灌模型，同一任务最多自动重试 1 次；仍失败则转 `attention`，不无限循环 |
+| 代码评审归属 | 独立只读 task + `code-review` skill；用当前默认模型，不占 orchestrator |
+| 会话检索正本 | 本仓 SQLite FTS5；agent-rag 继续做长期记忆，不把会话日志写入 agent-rag |
+| 注入预算默认值 | 检索注入 ≤ 模型窗口 20%；事实卡 ≤ 8 条 / 1200 字；文件片段 ≤ 3 段 / 每段 80 行；均可用环境变量覆盖 |
+| skill 自改 | 用户级/项目级 skill 默认只读；模型只能提议，owner 审批后写入并留版本 |
+| LSP | 不常驻；按需启动 `typescript-language-server`，任务结束回收；不做全库索引 |
+| 浏览器选型 | Playwright + 本地 Chromium；profile 存 `<dataDir>/browser-profiles/<name>`，单任务独占锁；站点 allowlist，高风险动作 `ask` |
+| 文档解析范围 | 第一阶段只做 PDF / DOCX（文本 + 页码/段落定位）；XLSX / PPTX 后置 |
+| 附件保留 | 默认保留 30 天，全局容量水位 5 GB；超期/超限清理并写审计 |
+| 网络档位边界 | 宿主自身出站（飞书、LLM、agent-rag）不受工具档位影响；档位只作用于任务子进程的工具出站，默认 `off` |
+
+### 7.2 owner 追加条目
+
+> 在此按 `ID | 事项 | 现状 | 建议 | 优先级 | 验收` 追加。
+
+---
+
+## 八、变更记录
+
+| 日期 | 变更 |
+|---|---|
+| 2026-12-02 | 草案建立：完成 A–E 五类差距与优先级初稿 |
+| 2026-12-02 | 补充九项总览与 F/G/H：浏览器、沙箱边界、图片文件上传解析存储 |
+| 2026-12-02 | B-1 落地：执行器写后验证 + 一次修复回灌；⑥ `projects.verify_cmd` 迁移与 CLI |
+| 2026-12-02 | A-1 落地：`prompt-assets` 注册表 + manifest 门禁；决策审计记录 `frontdesk.decision@N:hash12` |
+| 2026-12-02 | A-2 落地：AGENTS.md 127 KB → 9.4 KB，历史迁 docs/26，交付流程拆 `slice-delivery` skill |
+| 2026-12-02 | G-1 落地：任务子进程工具出网档位 `off`/`allowlist`/`ask`（默认 off）+ 私网拦截 + `audit_log` 出站审计；`verify-network` 26 例 |
+| 2026-12-02 | C-1 落地：executor 采集缓存读写；telemetry `002` 增列 + `session_ref` 提升；`trace.mjs` 展示用量与命中率、`query --session`；缓存不进入预算 |
+| 2026-12-02 | F-1/F-2 落地：`plugins/svcops/src/browser`（CDP，无新依赖）提供导航/快照/动作三工具与审批；profile 持久化 + 单任务锁 + 站点白名单 + 私网拦截；`verify-browser` 14 例 |

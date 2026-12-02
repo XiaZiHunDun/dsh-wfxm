@@ -14,6 +14,7 @@ import type {
   MemoryFeedbackResult,
   MemoryHit,
   MemoryProvider,
+  MemoryProviderHealth,
   MemoryRecallInput,
   MemoryRememberInput,
   MemoryRememberResult,
@@ -86,21 +87,31 @@ export function createAgentRagProvider(
     name: 'agent-rag',
 
     async context(input = {}): Promise<MemoryContextBlock> {
-      const payload = await call('/v1/context', {
-        ...input.goal === undefined || input.goal.trim() === '' ? {} : { goal: input.goal },
-        ...input.projectId === null || input.projectId === undefined
-          ? {}
-          : { projectId: input.projectId },
-        maxChars: input.maxChars ?? config.maxChars,
-      })
-      const text = typeof payload.text === 'string' && payload.text.trim() !== ''
-        ? payload.text.trim()
-        : null
-      const recordIds = [
-        ...hitsOf(payload.userHits),
-        ...hitsOf(payload.projectHits),
-      ].map((hit) => hit.id)
-      return { text, recordIds }
+      try {
+        const payload = await call('/v1/context', {
+          ...input.goal === undefined || input.goal.trim() === '' ? {} : { goal: input.goal },
+          ...input.projectId === null || input.projectId === undefined
+            ? {}
+            : { projectId: input.projectId },
+          maxChars: input.maxChars ?? config.maxChars,
+        })
+        const text = typeof payload.text === 'string' && payload.text.trim() !== ''
+          ? payload.text.trim()
+          : null
+        const recordIds = [
+          ...hitsOf(payload.userHits),
+          ...hitsOf(payload.projectHits),
+        ].map((hit) => hit.id)
+        return { text, recordIds, degradedReason: null }
+      } catch (error) {
+        // docs/25 D-4: an unavailable provider is reported, not rendered as
+        // "this owner has no memory".
+        return {
+          text: null,
+          recordIds: [],
+          degradedReason: `memory provider agent-rag unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        }
+      }
     },
 
     async recall(input: MemoryRecallInput): Promise<MemoryHit[]> {
@@ -130,6 +141,27 @@ export function createAgentRagProvider(
       const record = asRecord(payload.record)
       const recordId = record !== null && typeof record.id === 'string' ? record.id : null
       return { written: recordId !== null, recordId, reason: 'stored in agent-rag' }
+    },
+
+    async health(): Promise<MemoryProviderHealth> {
+      try {
+        const response = await fetchImpl(`${config.url}/health`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${config.token}` },
+          signal: AbortSignal.timeout(config.timeoutMs),
+        })
+        if (!response.ok) {
+          return { provider: 'agent-rag', ok: false, reason: `HTTP ${response.status}`, degraded: true }
+        }
+        return { provider: 'agent-rag', ok: true, reason: 'reachable', degraded: false }
+      } catch (error) {
+        return {
+          provider: 'agent-rag',
+          ok: false,
+          reason: error instanceof Error ? error.message : String(error),
+          degraded: true,
+        }
+      }
     },
 
     async feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult> {

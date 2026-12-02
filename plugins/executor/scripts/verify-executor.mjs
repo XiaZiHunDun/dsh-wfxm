@@ -46,7 +46,12 @@ if (stale) {
   const tsc = join(pkgRoot, '..', 'governance', 'node_modules', '.bin', 'tsc')
   execFileSync(tsc, ['-p', join(pkgRoot, 'tsconfig.json')], { stdio: 'inherit' })
 }
-const { createDshExecutor } = await import('../lib/index.js')
+const {
+  createDshExecutor,
+  renderCompactionPatch,
+  resolveTaskCompaction,
+  spillToolResult,
+} = await import('../lib/index.js')
 
 let pass = 0
 let fail = 0
@@ -534,6 +539,11 @@ await check('BK usage: step_end tokens are summed and priced', () => {
     && usageOutcome.usage?.costUsd === 0.0042
 })
 
+await check('C1 usage: cache read/write tokens are summed without touching the budget', () => {
+  return usageOutcome.usage?.cacheReadTokens === 1_200
+    && usageOutcome.usage?.cacheWriteTokens === 300
+})
+
 // ---- Slice CC (M8): budget hard limits ---------------------------------------
 
 const budgetExecutor = createDshExecutor({
@@ -912,6 +922,144 @@ await check('L1 a store error in the worker keep-alive does not crash the run', 
   return report.taskId === task.id
     && report.outcome === 'failed'
     && report.failure === 'conflict'
+})
+
+// ---- docs/25 B-1: post-write verification ------------------------------------------------
+
+function makeVerifyRepo(name, checkSource) {
+  const root = join(dir, name)
+  mkdirSync(root, { recursive: true })
+  execFileSync('git', ['init'], { cwd: root, stdio: 'ignore' })
+  writeFileSync(join(root, 'README.md'), '# verify\n')
+  execFileSync('git', ['add', 'README.md'], { cwd: root })
+  execFileSync(
+    'git',
+    ['-c', 'user.name=verify', '-c', 'user.email=verify@example.com', 'commit', '-m', 'init'],
+    { cwd: root, stdio: 'ignore' },
+  )
+  // Untracked before the run, so the snapshot baseline already contains it.
+  writeFileSync(join(root, 'check.mjs'), checkSource)
+  return root
+}
+
+const verifyPassRepo = makeVerifyRepo('verify-pass', 'process.exit(0)\n')
+
+await check('B-1: a code edit runs verifyCmd and says so in the receipt', async () => {
+  const task = store.createTask({ intent: 'write a code file', riskLevel: 'R1', maxAttempts: 1 })
+  const report = await makeWorker(
+    { STUB_MODE: 'verify-fail' },
+    {
+      defaultWorkdir: verifyPassRepo,
+      postWriteVerify: { command: 'node check.mjs', timeoutMs: 10_000 },
+    },
+  ).runOnce()
+  const receipt = store.listReceipts(task.id)[0]
+  const checkpoints = store.listCheckpoints(task.id)
+  return report.outcome === 'succeeded'
+    && store.getTask(task.id)?.status === 'succeeded'
+    && receipt.summary.includes('写后验证：通过（verifyCmd）')
+    && checkpoints.length === 1
+    && checkpoints[0].status === 'committed'
+})
+
+const verifyRepairRepo = makeVerifyRepo(
+  'verify-repair',
+  "import { existsSync } from 'node:fs'\nprocess.exit(existsSync('bad.ts') ? 1 : 0)\n",
+)
+const promptLog = join(dir, 'repair-prompts.log')
+
+await check('B-1: one failed check feeds back and a successful repair passes', async () => {
+  const task = store.createTask({ intent: 'write then fix', riskLevel: 'R1', maxAttempts: 1 })
+  const report = await makeWorker(
+    { STUB_MODE: 'verify-repair', STUB_PROMPT_LOG: promptLog },
+    {
+      defaultWorkdir: verifyRepairRepo,
+      postWriteVerify: { command: 'node check.mjs', timeoutMs: 10_000 },
+    },
+  ).runOnce()
+  const receipt = store.listReceipts(task.id)[0]
+  const spawned = readFileSync(promptLog, 'utf8').trim().split('\n')
+  return report.outcome === 'succeeded'
+    && receipt.summary.includes('自动修复后通过')
+    && existsSync(join(verifyRepairRepo, 'good.ts'))
+    && !existsSync(join(verifyRepairRepo, 'bad.ts'))
+    && spawned.length === 2
+    && spawned[0] === 'first'
+    && spawned[1] === 'repair'
+    && store.listCheckpoints(task.id).every((checkpoint) => checkpoint.status === 'committed')
+})
+
+const verifyFailRepo = makeVerifyRepo(
+  'verify-fail',
+  "console.error('typecheck: boom')\nprocess.exit(2)\n",
+)
+
+await check('B-1: a second failed check is terminal with the command output in the receipt', async () => {
+  const task = store.createTask({ intent: 'never fixes', riskLevel: 'R1', maxAttempts: 2 })
+  const report = await makeWorker(
+    { STUB_MODE: 'verify-fail' },
+    {
+      defaultWorkdir: verifyFailRepo,
+      postWriteVerify: { command: 'node check.mjs', timeoutMs: 10_000 },
+    },
+  ).runOnce()
+  const receipt = store.listReceipts(task.id)[0]
+  const checkpoints = store.listCheckpoints(task.id)
+  return report.outcome === 'failed'
+    && store.getTask(task.id)?.status === 'failed'
+    && receipt.summary.includes('写后验证失败')
+    && receipt.summary.includes('退出码 2')
+    && receipt.summary.includes('typecheck: boom')
+    && checkpoints.length === 1
+    && checkpoints[0].status === 'aborted'
+})
+
+await check('B-1: no code change in the workspace means no check command runs', async () => {
+  const cleanRepo = makeVerifyRepo('verify-clean', 'process.exit(3)\n')
+  const task = store.createTask({ intent: 'only talk', riskLevel: 'R1', maxAttempts: 1 })
+  const report = await makeWorker(
+    { STUB_MODE: 'ok', STUB_OUTFILE: join(cleanRepo, 'note.txt') },
+    {
+      defaultWorkdir: cleanRepo,
+      postWriteVerify: { command: 'node check.mjs', timeoutMs: 10_000 },
+    },
+  ).runOnce()
+  const receipt = store.listReceipts(task.id)[0]
+  return report.outcome === 'succeeded'
+    && !receipt.summary.includes('写后验证')
+})
+
+// ---- docs/25 C-2 / C-3 ---------------------------------------------------------------
+
+await check('C2: over-long tool output spills to a file with a path:line locator', async () => {
+  const spillDir = join(dir, 'tool-spill')
+  const payload = `${'x'.repeat(9_000)}\nsecond line`
+  const locator = spillToolResult(spillDir, 'call/1 unsafe', payload, 8_192)
+  assert.match(locator, /tool-call_1_unsafe\.txt:1-2$/)
+  const file = locator.slice(0, locator.lastIndexOf(':1-2'))
+  assert.equal(readFileSync(file, 'utf8'), payload)
+  assert.equal(spillToolResult(spillDir, 'call-2', 'short', 8_192), null)
+  return true
+})
+
+await check('C3: compaction overlay renders a patch-list and env overrides options', async () => {
+  const patch = renderCompactionPatch({ thresholdRatio: 0.7, retainRatio: 0.1 })
+  assert.match(patch, /^- id: compaction-basic\n  config:\n    thresholdRatio: 0\.7\n    retainRatio: 0\.1\n$/)
+  const merged = resolveTaskCompaction(
+    { thresholdRatio: 0.6, maxTokens: 1_000 },
+    {
+      DSH_WFXM_TASK_COMPACT_THRESHOLD_RATIO: '0.75',
+      DSH_WFXM_TASK_COMPACT_AUTO: '0',
+      DSH_WFXM_TASK_COMPACT_MAX_TOKENS: '2048',
+    },
+  )
+  assert.equal(merged.thresholdRatio, 0.75)
+  assert.equal(merged.auto, false)
+  assert.equal(merged.maxTokens, 2048)
+  assert.equal(resolveTaskCompaction(null, {}), null)
+  // Invalid ratios are ignored rather than forwarded to dsh.
+  assert.equal(resolveTaskCompaction(null, { DSH_WFXM_TASK_COMPACT_THRESHOLD_RATIO: '2' }), null)
+  return true
 })
 
 // ---- teardown ---------------------------------------------------------------------------

@@ -90,6 +90,9 @@ export const telemetryEventSchema = z
         name: z.string().trim().max(MAX_SHORT_CHARS).optional(),
         inputTokens: z.number().int().nonnegative().optional(),
         outputTokens: z.number().int().nonnegative().optional(),
+        // docs/25 C-1: provider cache reads/writes, disjoint from inputTokens.
+        cacheReadTokens: z.number().int().nonnegative().optional(),
+        cacheWriteTokens: z.number().int().nonnegative().optional(),
         costUsd: z.number().nonnegative().optional(),
       })
       .optional(),
@@ -126,6 +129,10 @@ export interface NormalizedModel {
   name: string | null
   inputTokens: number | null
   outputTokens: number | null
+  /** docs/25 C-1: prompt tokens served from the provider cache. */
+  cacheReadTokens: number | null
+  /** docs/25 C-1: prompt tokens written into the provider cache. */
+  cacheWriteTokens: number | null
   costUsd: number | null
 }
 
@@ -244,6 +251,8 @@ export function normalizeTelemetryEvent(
           name: optionalText(event.model.name),
           inputTokens: optionalNumber(event.model.inputTokens),
           outputTokens: optionalNumber(event.model.outputTokens),
+          cacheReadTokens: optionalNumber(event.model.cacheReadTokens),
+          cacheWriteTokens: optionalNumber(event.model.cacheWriteTokens),
           costUsd: optionalNumber(event.model.costUsd),
         }
   const tool: NormalizedTool | null =

@@ -183,17 +183,26 @@
 | **主机** | `svc_list` / `svc_status` / `svc_logs` / `svc_inspect` / `svc_report` | C6 / G2 / G3 | SvcOps | R0 | `chat` `task` |
 | | `svc_start` / `svc_stop` / `svc_restart` | C6 | SvcOps | **R3** | `chat` `task` |
 | **浏览器** | `browser_navigate` / `browser_snapshot` | J7 | Browser | R0 | `chat` `task` |
-| | `browser_act`（点击/填表/提交） | J7 | Browser | R1（只读页）/ R3（提交） | `chat` `task` |
+| | `browser_act`（点击/填表/提交） | J7 | Browser | **R3**（统一审批；见下） | `chat` `task` |
 | **生活** | `mail_search` / `mail_read` | J1/J2 | Mail | R0 | `chat` |
 | | `mail_draft` | J3 | Mail | R2 | `chat` |
 | | `mail_send` | J3 | Mail | **R3** | `chat` |
 | | `cal_list` / `cal_create` / `cal_update` | J4 | Calendar | R0 / R2 | `chat` |
 | **派遣** | `expert_delegate` | O1 | —（ExpertExecutor） | 继承 | `chat` `task` |
 
+> **工具面治理（docs/25 A-3/A-6，2026-12-02）**：本表是设计面；运行期真实清单由
+> `node scripts/tools.mjs` 打印（静态扫描 `defineTool` + `*_TOOL_RISK`），
+> `scripts/verify-tool-manifest.mjs` 作为门禁要求每个工具同时具备 name / description /
+> parameters / risk 基线，且名字全局唯一。设计名与注册名（如 `memory_search` → `mem_recall`、
+> `fs_read` → `read`）以运行清单为准，对账时按能力列匹配。
+>
 > **`task_control` 的"取消"是 R2**：中断别人的工作可逆但影响他人在跑的进度；不做 R3，因为它随时可重跑。
 > **`task_rollback` 是 R1 且必须显式触发**：只还原**本任务写过的文件**（有界、局部、可逆），绝不自动执行；
 > 独立工具而非塞进 `task_control`，因为风险基线按工具声明，混入会把 `stop`/`pause` 一起抬风险。
 > 端口缺失时工具仍注册但使用时**大声失败**（`rollback-failed`，AR13），不静默降级。
+> **浏览器（F-1，2026-12-02）**：`browser_navigate` / `browser_snapshot` 为 R0；
+> `browser_act` 当前无法可靠区分“只读页动作”和“提交”，统一按 **R3** 走审批，
+> 未获 `allowed-once` 不执行。实现见 [16 §12.159](16-部署与运行.md) 与 `plugins/svcops/src/browser`。
 
 ### 4.2 粒度六条规则
 
@@ -282,6 +291,11 @@ bundle 内置 skills/                          内置（随版本发布）
 | `log-forensics` | 日志定位 | 时间窗 → 关键字 → 关联 `correlation_id` → 落附件 |
 | `change-rollback` | 变更回滚 | 找 `changes` 记录 → 定位 `snapshots` → 演练还原 |
 | `mail-triage` | 邮件处理 | 搜索 → 摘要 → 草稿 → **发送前回显收件人/主题/正文** |
+
+> **落点（docs/25 A-4/B-2，2026-12-02）**：`release` / `service-triage` / `log-forensics` /
+> `code-review` 已落在项目级 `.agents/skills/<name>/SKILL.md`，由 dsh `skill-filesystem` 的
+> `project-agents` 根发现；`scripts/verify-skills.mjs` 校验 frontmatter、固定段落与工具名登记。
+> `project-onboarding` / `change-rollback` / `mail-triage` 仍未落地。
 
 ### 5.4 skill 的治理
 

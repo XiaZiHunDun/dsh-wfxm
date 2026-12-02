@@ -1,0 +1,20 @@
+{
+  "note": "docs/25 A-1 prompt assets. Code-declared assets: bump the version constant, then run --update. agent.instructions: run --update, which bumps its version.",
+  "assets": [
+    {
+      "id": "agent.instructions",
+      "version": 4,
+      "hash": "4894d02478b8bfc36333a0233e47b5a61a1270b56ca2bd384909b63c5a579c52"
+    },
+    {
+      "id": "frontdesk.decision",
+      "version": 1,
+      "hash": "131dbbd5818e16eb6621aca92e94d203d34805ea05122b7ad4e122ab01b43ecf"
+    },
+    {
+      "id": "frontdesk.persona",
+      "version": 1,
+      "hash": "63ab21388310a77b1330b0d8ca4ac7275498b9744c7349be68064f434136c11f"
+    }
+  ]
+}

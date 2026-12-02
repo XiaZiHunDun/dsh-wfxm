@@ -95,6 +95,7 @@ function byName(name) {
 await check('add a git repo → vcs=git, merge_mode=manual, absolute root', () => {
   const result = run([
     'add', '--name', 'alpha', '--root', gitRepo, '--prepare-cmd', 'pnpm install',
+    '--verify-cmd', 'pnpm verify',
   ])
   assert.equal(result.status, 0, result.stderr)
   const project = byName('alpha')
@@ -102,6 +103,7 @@ await check('add a git repo → vcs=git, merge_mode=manual, absolute root', () =
   assert.equal(project.vcs, 'git')
   assert.equal(project.mergeMode, 'manual')
   assert.equal(project.prepareCmd, 'pnpm install')
+  assert.equal(project.verifyCmd, 'pnpm verify')
   assert.equal(project.worktreeRoot, null)
   assert.equal(project.rootPath, gitRepo)
   return true
@@ -165,17 +167,22 @@ await check('duplicate name / duplicate root rejected, existing row untouched', 
   return true
 })
 
-await check('update changes fields; empty value clears prepare and worktree_root', () => {
-  const updated = run(['update', 'alpha', '--prepare-cmd', 'pnpm run build', '--worktree-root', 'wt'])
+await check('update changes fields; empty value clears prepare, verify and worktree_root', () => {
+  const updated = run([
+    'update', 'alpha', '--prepare-cmd', 'pnpm run build', '--verify-cmd', 'node scripts/check.mjs',
+    '--worktree-root', 'wt',
+  ])
   assert.equal(updated.status, 0, updated.stderr)
   let alpha = byName('alpha')
   assert.equal(alpha.prepareCmd, 'pnpm run build')
+  assert.equal(alpha.verifyCmd, 'node scripts/check.mjs')
   assert.equal(alpha.worktreeRoot, join(gitRepo, 'wt'))
 
-  const cleared = run(['update', 'alpha', '--prepare-cmd', '', '--worktree-root', ''])
+  const cleared = run(['update', 'alpha', '--prepare-cmd', '', '--verify-cmd', '', '--worktree-root', ''])
   assert.equal(cleared.status, 0, cleared.stderr)
   alpha = byName('alpha')
   assert.equal(alpha.prepareCmd, null)
+  assert.equal(alpha.verifyCmd, null)
   assert.equal(alpha.worktreeRoot, null)
   assert.equal(alpha.mergeMode, 'manual')
   return true
@@ -274,12 +281,12 @@ await check('B2: an explicit rulesDoc must be an existing file inside the root',
   return true
 })
 
-await check('projects table stays at migration v4 after CLI writes', () => {
+await check('projects table stays at migration v6 after CLI writes', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   const version = db.prepare('SELECT MAX(version) AS version FROM schema_migrations WHERE module = ?').get('memory')
   const rows = db.prepare('SELECT COUNT(*) AS total FROM projects').get()
   db.close()
-  assert.equal(version.version, 4)
+  assert.equal(version.version, 6)
   assert.ok(rows.total >= 3, `projects rows: ${rows.total}`)
   return true
 })

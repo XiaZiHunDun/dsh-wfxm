@@ -186,6 +186,12 @@ export function parseServeConfig(env = process.env) {
     feishuConfigPath: readString(env, 'DSH_WFXM_FEISHU_CONFIG', null),
     credentialsPath: readString(env, 'DSH_WFXM_CREDENTIALS', null),
     executorTimeoutMs: readInt(env, 'DSH_WFXM_EXECUTOR_TIMEOUT_MS', 600_000, problems, [1_000, 3_600_000]),
+    // docs/25 B-1: after a successful code-writing task, run the project's own
+    // checks (verifyCmd, else package.json lint/typecheck/test) and give the
+    // model one repair round. On by default; `0` keeps the pre-B-1 behaviour.
+    postWriteVerify: readFlag(env, 'DSH_WFXM_POST_WRITE_VERIFY', true),
+    verifyCmd: readString(env, 'DSH_WFXM_VERIFY_CMD', null),
+    verifyTimeoutMs: readInt(env, 'DSH_WFXM_VERIFY_TIMEOUT_MS', 120_000, problems, [1_000, 1_800_000]),
     decideTimeoutMs: readInt(env, 'DSH_WFXM_DECIDE_TIMEOUT_MS', 60_000, problems, [1_000, 300_000]),
     workerIntervalMs: readInt(env, 'DSH_WFXM_WORKER_INTERVAL_MS', 1_000, problems, [100, 60_000]),
     pumpIntervalMs: readInt(env, 'DSH_WFXM_PUMP_INTERVAL_MS', 1_000, problems, [100, 60_000]),

@@ -2,10 +2,10 @@
 /**
  * Manual project registry ops (Slice W, 11 §14.7 / 15 §10.3).
  *
- *   node scripts/projects.mjs add --name <name> --root <path> [--prepare-cmd <cmd>]
+ *   node scripts/projects.mjs add --name <name> --root <path> [--prepare-cmd <cmd>] [--verify-cmd <cmd>]
  *                                 [--worktree-root <path>] [--merge-mode manual|pr] [--vcs git|none]
  *   node scripts/projects.mjs list [--all] [--json]
- *   node scripts/projects.mjs update <id|name> [--root <path>] [--prepare-cmd <cmd>]
+ *   node scripts/projects.mjs update <id|name> [--root <path>] [--prepare-cmd <cmd>] [--verify-cmd <cmd>]
  *                                 [--worktree-root <path>] [--merge-mode manual|pr] [--vcs git|none]
  *   node scripts/projects.mjs remove <id|name>
  *
@@ -28,17 +28,17 @@ const VCS_KINDS = ['git', 'none']
 function usage() {
   return [
     'usage:',
-    '  projects.mjs add --name <name> --root <path> [--prepare-cmd <cmd>] [--rules-doc <path>]',
+    '  projects.mjs add --name <name> --root <path> [--prepare-cmd <cmd>] [--verify-cmd <cmd>] [--rules-doc <path>]',
     '                   [--worktree-root <path>] [--merge-mode manual|pr] [--vcs git|none]',
     '                   [--default-expert dsh]',
     '  projects.mjs list [--all] [--json]',
-    '  projects.mjs update <id|name> [--root <path>] [--prepare-cmd <cmd>] [--rules-doc <path>]',
+    '  projects.mjs update <id|name> [--root <path>] [--prepare-cmd <cmd>] [--verify-cmd <cmd>] [--rules-doc <path>]',
     '                   [--worktree-root <path>] [--merge-mode manual|pr] [--vcs git|none]',
     '                   [--default-expert dsh]',
     '  projects.mjs remove <id|name>',
     '',
     `values: --default-expert is one of ${BUILTIN_EXPERTS.join(', ')}; "" clears it;`,
-    '        --prepare-cmd "" clears prepare, --rules-doc "" clears the doc;',
+    '        --prepare-cmd "" clears prepare, --verify-cmd "" clears verify, --rules-doc "" clears the doc;',
     '        omitted values are auto-detected from lockfiles / AGENTS.md / README;',
     '        --worktree-root "" restores the default (<root>/.agents/worktrees);',
     '        project name is identity and cannot be renamed.',
@@ -180,7 +180,7 @@ function printProject(project) {
 
 function addProject(memory, rest) {
   const options = parseOptions(rest, {
-    values: ['name', 'root', 'prepare-cmd', 'rules-doc', 'worktree-root', 'merge-mode', 'vcs', 'default-expert'],
+    values: ['name', 'root', 'prepare-cmd', 'verify-cmd', 'rules-doc', 'worktree-root', 'merge-mode', 'vcs', 'default-expert'],
   })
   if (options.name === undefined) throw new Error('add needs --name')
   if (options.root === undefined) throw new Error('add needs --root')
@@ -209,6 +209,9 @@ function addProject(memory, rest) {
     rootPath,
     vcs,
     prepareCmd: resolvePrepareCmd(rootPath, options['prepare-cmd']),
+    verifyCmd: options['verify-cmd'] === undefined || options['verify-cmd'] === ''
+      ? null
+      : options['verify-cmd'],
     rulesDoc: resolveRulesDoc(rootPath, options['rules-doc']),
     defaultExpert: checkExpert(options['default-expert'], null),
     worktreeRoot,
@@ -235,7 +238,7 @@ function updateProject(memory, rest) {
   const [ref, ...optionArgs] = rest
   if (ref === undefined) throw new Error('update needs a project id or name')
   const options = parseOptions(optionArgs, {
-    values: ['root', 'prepare-cmd', 'rules-doc', 'worktree-root', 'merge-mode', 'vcs', 'default-expert'],
+    values: ['root', 'prepare-cmd', 'verify-cmd', 'rules-doc', 'worktree-root', 'merge-mode', 'vcs', 'default-expert'],
   })
   const project = findProject(memory, ref)
   if (project === null) throw new Error(`project not found: ${ref}`)
@@ -269,6 +272,11 @@ function updateProject(memory, rest) {
       : options['prepare-cmd'] === ''
         ? null
         : options['prepare-cmd'],
+    verifyCmd: options['verify-cmd'] === undefined
+      ? project.verifyCmd
+      : options['verify-cmd'] === ''
+        ? null
+        : options['verify-cmd'],
     worktreeRoot,
     mergeMode,
   })

@@ -71,11 +71,12 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals } from '@dsh-wfxm/knowledge'
+import { checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 import {
   createDecisionRunner,
   createOrchestratorForeground,
+  listPromptAssets,
   summarizeConversationSemantics,
 } from '@dsh-wfxm/orchestrator'
 import {
@@ -177,6 +178,8 @@ async function main() {
   }
   log('[startup] 1/8 config ok')
   log('config', { dataDir: config.dataDir, db: config.dbPath, channel: config.channel, foreground: config.foreground })
+  // docs/25 A-1: the exact natural-language assets this process runs with.
+  log('prompt-assets', listPromptAssets().map((asset) => asset.stamp).join(' '))
   // Slice BT: one flag for the whole outbound presentation layer.
   log('presentation', { enabled: config.presentation })
 
@@ -317,6 +320,22 @@ async function main() {
             beginCheckpoint: (input) => stores.tasks.beginCheckpoint(input),
             closeCheckpoint: (id, status) => stores.tasks.closeCheckpoint(id, status),
           },
+          // docs/25 B-1: project verifyCmd wins, then the operator override;
+          // the executor falls back to package.json lint/typecheck/test.
+          postWriteVerify: {
+            enabled: config.postWriteVerify,
+            command: config.verifyCmd,
+            commandFor: (task) => {
+              const record = stores.tasks?.getTask(task.id) ?? null
+              if (record === null || record.projectId === null) return null
+              return stores.memory.getProject(record.projectId)?.verifyCmd ?? null
+            },
+            timeoutMs: config.verifyTimeoutMs,
+          },
+          // docs/25 C-2: archive over-long tool results next to outbox files.
+          toolSpillDir: join(config.outboxFilesDir, 'tool-results'),
+          // docs/25 C-3: the overlay itself comes from DSH_WFXM_TASK_COMPACT_*.
+          taskCompaction: null,
         })
         // Slice CH (O1): project default comes from ⑥'s public API at the
         // composition root; the executor never reads another module's table.
@@ -605,6 +624,10 @@ async function main() {
           spill: config.spillChars === 0
             ? null
             : { dir: config.outboxFilesDir, thresholdChars: config.spillChars },
+          // docs/25 D-1: opt-in transcript index; best-effort inside the host.
+          sessionIndex: process.env.DSH_WFXM_SESSION_INDEX === '1' && stores?.memory != null
+            ? { indexTurn: (turn) => indexSessionTurn(stores.memory, turn) }
+            : null,
           // Slice R: time-only progress notices; `progress: null` disables them.
           progress: config.taskProgress
             ? {
@@ -738,6 +761,7 @@ async function main() {
           // Slice AS (A8): images/files/voice land under the data directory and
           // their paths are appended to the message text.
           attachments: {
+            // docs/25 H-2: swept by `scripts/attachments.mjs sweep --apply`.
             dir: config.attachmentDir,
             resource: client.im.v1.messageResource,
             ...(transcriber === null ? {} : { transcribe: transcriber }),

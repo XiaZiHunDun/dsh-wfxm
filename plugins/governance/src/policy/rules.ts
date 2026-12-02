@@ -9,8 +9,12 @@ export interface PolicyVerdict {
 }
 
 const WRITE_TOOLS = new Set(['write', 'edit', 'str_replace_editor'])
-const READ_TOOLS = new Set(['read'])
+// docs/25 G-2: reading is not only `read`; image reads and search tools also
+// take a path and can reach outside the workspace when given an absolute one.
+const READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep'])
 const SHELL_TOOLS = new Set(['bash', 'pwsh'])
+/** Tools a missing sandbox must refuse to run (docs/25 G-3). */
+const SANDBOX_GATED_TOOLS = new Set(['write', 'edit', 'str_replace_editor', 'bash', 'pwsh'])
 
 function isUnder(root: string, target: string): boolean {
   const path = resolve(target)
@@ -68,6 +72,21 @@ export function evaluate(
 ): PolicyVerdict {
   if (existsSync(policy.killSwitchPath)) {
     return { verdict: 'deny', rule: 'kill-switch', reason: '全局 kill switch 已启用' }
+  }
+
+  // docs/25 G-3: an unavailable sandbox must fail closed instead of silently
+  // degrading to an unsandboxed write. `DSH_WFXM_SANDBOX_AVAILABLE=1` is set by
+  // the host only after the sandbox service is confirmed mounted.
+  if (
+    policy.sandbox.required
+    && SANDBOX_GATED_TOOLS.has(toolName)
+    && process.env.DSH_WFXM_SANDBOX_AVAILABLE !== '1'
+  ) {
+    return {
+      verdict: 'deny',
+      rule: 'sandbox-unavailable',
+      reason: '沙箱不可用；按策略拒绝执行写操作 / 命令（fail-closed）',
+    }
   }
 
   if (policy.projectTools !== null && projectId !== undefined && projectId !== null && projectId !== '') {

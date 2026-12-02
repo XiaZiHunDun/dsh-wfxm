@@ -15,6 +15,9 @@ import { createPathProbe } from './probes.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
 import { createMemoryStore, type MemoryStore } from './store.js'
 import { DEFAULT_ENVIRONMENT_PREDICATES, gateFact, type FactProbe } from './verify.js'
+import { readContextBudget } from './budget.js'
+import { FileRefError, readFileSnippet } from './file-ref.js'
+import { searchSessions } from './session-search.js'
 import {
   DEFAULT_MEMORY_CHARS,
   createLocalMemoryProvider,
@@ -48,6 +51,9 @@ export const MEMORY_TOOL_RISK = {
   mem_proposals: 'R0',
   mem_resolve: 'R1',
   mem_health: 'R0',
+  mem_provider_health: 'R0',
+  file_ref: 'R0',
+  session_search: 'R0',
 } as const satisfies Record<string, 'R0' | 'R1'>
 
 export const MEMORY_TOOL_PORT = 'Memory'
@@ -277,6 +283,55 @@ const RECALL_SCHEMA = {
   },
 } as const
 
+const FILE_REF_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', required: true },
+    absolutePath: { type: 'string', required: true },
+    startLine: { type: 'integer', required: true },
+    endLine: { type: 'integer', required: true },
+    totalLines: { type: 'integer', required: true },
+    locator: { type: 'string', required: true },
+    truncated: { type: 'boolean', required: true },
+    text: { type: 'string', required: true },
+  },
+} as const
+
+const SESSION_HIT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    sessionId: { type: 'string', required: true },
+    turnId: { type: 'string', required: true },
+    role: { type: 'string', required: true },
+    projectId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    createdAt: { type: 'string', required: true },
+    snippet: { type: 'string', required: true },
+    locator: { type: 'string', required: true },
+  },
+} as const
+
+const SESSION_SEARCH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    total: { type: 'integer', required: true },
+    hits: { type: 'array', required: true, items: SESSION_HIT_SCHEMA },
+  },
+} as const
+
+const PROVIDER_HEALTH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    provider: { type: 'string', required: true },
+    ok: { type: 'boolean', required: true },
+    reason: { type: 'string', required: true },
+    degraded: { type: 'boolean', required: true },
+  },
+} as const
+
 const FEEDBACK_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -366,6 +421,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     registry.register(tool)
   }
   const now = deps.now ?? (() => new Date())
+  const budget = readContextBudget(deps.env ?? process.env)
   const provider: MemoryProvider = deps.provider ?? createLocalMemoryProvider({
     store: deps.store,
     ...deps.probe === undefined ? {} : { probe: deps.probe },
@@ -558,7 +614,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       const hits = await provider.recall({
         text: args.query ?? '',
         projectId,
-        ...args.limit === undefined ? {} : { limit: args.limit },
+        limit: Math.min(50, Math.max(1, args.limit ?? budget.factCount)),
       })
       return { provider: providerName, total: hits.length, hits }
     },
@@ -871,6 +927,84 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       })
     },
   }))
+
+  register(defineTool({
+    name: 'file_ref',
+    description: 'Read one bounded file snippet and return a stable `path:start-end` locator (docs/25 D-2). Use this instead of reading a whole large file: the snippet is capped by the context budget, and the locator can be quoted back and re-read later. Read-only.',
+    parameters: {
+      path: { type: 'string', required: true, description: 'File path (absolute or relative to the task workspace).' },
+      startLine: { type: 'integer', description: '1-based first line; defaults to 1.' },
+      lines: { type: 'integer', description: 'Requested line count; capped by the context budget.' },
+    },
+    output: {
+      schema: FILE_REF_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: `${value.locator} (${value.endLine - value.startLine + 1}/${value.totalLines} line(s)${value.truncated ? ', truncated' : ''})\n${value.text}`,
+      }],
+    },
+    async execute(args) {
+      try {
+        return readFileSnippet({
+          path: args.path,
+          ...args.startLine === undefined ? {} : { startLine: args.startLine },
+          ...args.lines === undefined ? {} : { lines: args.lines },
+          budget,
+        })
+      } catch (error) {
+        if (error instanceof FileRefError) throw new MemoryError('not-found', error.message)
+        throw error
+      }
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_provider_health',
+    description: 'Report the active memory provider health (docs/25 D-4). When it is degraded, tell the owner that this turn has no long-term memory instead of treating silence as "no memory". Read-only.',
+    parameters: {},
+    output: {
+      schema: PROVIDER_HEALTH_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.ok
+          ? `memory provider ${value.provider}: ok (${value.reason})`
+          : `memory provider ${value.provider}: DEGRADED — ${value.reason}; this turn has no long-term memory`,
+      }],
+    },
+    async execute() {
+      return provider.health()
+    },
+  }))
+
+  register(defineTool({
+    name: 'session_search',
+    description: 'Search past session turns (docs/25 D-1) with SQLite FTS5. Returns session/turn locators so a decision can be recalled and quoted. Project facts stay isolated: pass projectId to stay inside one project, omit it to search across sessions. Read-only.',
+    parameters: {
+      query: { type: 'string', required: true, description: 'Keywords; Chinese and English substrings are supported (queries under 3 characters use a LIKE fallback).' },
+      projectId: { type: 'string', description: 'Restrict to one project; defaults to the task project when the host passed one.' },
+      limit: { type: 'integer', description: 'Max hits, 1-50. Defaults to 10.' },
+    },
+    output: {
+      schema: SESSION_SEARCH_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.total === 0
+          ? 'no matching session turns'
+          : value.hits
+            .map((hit) => `- ${hit.locator} (${hit.createdAt}): ${hit.snippet}`)
+            .join('\n'),
+      }],
+    },
+    async execute(args) {
+      const projectId = args.projectId ?? deps.env?.DSH_WFXM_MEMORY_PROJECT_ID ?? null
+      const hits = searchSessions(deps.store, {
+        query: args.query,
+        projectId,
+        ...args.limit === undefined ? {} : { limit: args.limit },
+      }, budget)
+      return { total: hits.length, hits }
+    },
+  }))
 }
 
 interface MemoryContextOptions {
@@ -878,6 +1012,8 @@ interface MemoryContextOptions {
   env: NodeJS.ProcessEnv
   providerName: MemoryProviderName
   maxChars?: number
+  /** docs/25 D-3: fact rows are capped before rendering. */
+  factCount?: number
 }
 
 /**
@@ -894,7 +1030,9 @@ function registerMemoryContext(systemPrompt: SystemPromptLike, options: MemoryCo
       .filter((item) => item !== ''),
   )
   const projectId = options.env.DSH_WFXM_MEMORY_PROJECT_ID?.trim()
-  const maxChars = options.maxChars ?? DEFAULT_MEMORY_CHARS
+  const budget = readContextBudget(options.env)
+  const maxChars = options.maxChars ?? budget.factsChars
+  const factCount = options.factCount ?? budget.factCount
   systemPrompt.context({
     name: 'dsh-wfxm:memory',
     order: 8000,
@@ -905,7 +1043,7 @@ function registerMemoryContext(systemPrompt: SystemPromptLike, options: MemoryCo
         : options.store.liveFacts({ forProject: projectId })
       const visible = facts.filter((fact) =>
         (options.providerName === 'local' || fact.kind === 'environment')
-        && !injected.has(fact.id))
+        && !injected.has(fact.id)).slice(0, factCount)
       return renderMemoryFacts(visible, maxChars).text ?? ''
     },
   })

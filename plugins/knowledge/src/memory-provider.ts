@@ -38,6 +38,16 @@ export interface MemoryContextBlock {
   text: string | null
   /** Record ids included in `text`, used for cross-process de-duplication. */
   recordIds: string[]
+  /** docs/25 D-4: set when the provider was unavailable; the turn must say so. */
+  degradedReason?: string | null
+}
+
+/** docs/25 D-4: health is reported, never silently treated as "no memory". */
+export interface MemoryProviderHealth {
+  provider: MemoryProviderName
+  ok: boolean
+  reason: string
+  degraded: boolean
 }
 
 export interface MemoryHit {
@@ -89,6 +99,7 @@ export interface MemoryProvider {
   recall(input: MemoryRecallInput): Promise<MemoryHit[]>
   remember(input: MemoryRememberInput): Promise<MemoryRememberResult>
   feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult>
+  health(): Promise<MemoryProviderHealth>
 }
 
 export interface AgentRagMemoryConfig {
@@ -299,6 +310,15 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
 
     async feedback() {
       return { accepted: 0, reason: 'local provider has no recall scoring' }
+    },
+
+    async health() {
+      return {
+        provider: 'local',
+        ok: true,
+        reason: 'local fact cards are served from ops.sqlite',
+        degraded: false,
+      }
     },
   }
 }

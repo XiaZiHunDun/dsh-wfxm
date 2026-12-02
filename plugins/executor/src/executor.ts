@@ -31,9 +31,19 @@
  */
 
 import { spawn } from 'node:child_process'
-import { realpathSync, statSync } from 'node:fs'
-import { basename, isAbsolute, resolve, sep } from 'node:path'
+import { mkdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+
+import {
+  buildRepairPrompt,
+  changedCodeFiles,
+  resolveVerifyPlan,
+  runVerifyPlan,
+  snapshotWorkspaceChanges,
+  type VerifyCommandFailure,
+} from './post-write.js'
 
 /** Structural twin of ⑤'s `FailureKind` (AR32: this module imports no ⑤ code). */
 export type FailureKind =
@@ -57,6 +67,10 @@ export interface ExecAttachment {
 export interface ExecutorUsage {
   inputTokens: number
   outputTokens: number
+  /** docs/25 C-1: prompt tokens served from the provider cache (not billed as input). */
+  cacheReadTokens?: number
+  /** docs/25 C-1: prompt tokens written into the provider cache. */
+  cacheWriteTokens?: number
   /** USD, computed from the host-supplied price; 0 when no price is set. */
   costUsd: number
 }
@@ -184,6 +198,103 @@ export interface DshExecutorOptions {
    * reported and never block execution: a memory outage must not fail the task.
    */
   memoryContext?: (task: ExecutorTaskRef) => Promise<ExecutorMemoryContext>
+  /**
+   * docs/25 B-1: after a successful run that changed code files in a git
+   * workspace, run the project's own checks and feed one failure summary back
+   * into a single repair run. `false` disables the whole step.
+   */
+  postWriteVerify?: false | PostWriteVerifyOptions
+  /**
+   * docs/25 C-3: per-task compaction config, applied to the child through a
+   * `dsh --patch` overlay. Absent/null leaves the profile default. Env
+   * `DSH_WFXM_TASK_COMPACT_*` can supply the same values.
+   */
+  taskCompaction?: TaskCompactionConfig | null
+  /**
+   * docs/25 C-2: over-long `tool_result` payloads are written here and the
+   * telemetry event gets a `path:1-N` locator. Absent/null disables spill.
+   */
+  toolSpillDir?: string | null
+  /** Tool-result spill threshold; default 8192 (matches the dsh pruner). */
+  toolSpillThresholdChars?: number
+}
+
+/** Subset of `@deepseek-ai/dsh-compaction-basic` config we let a task override. */
+export interface TaskCompactionConfig {
+  thresholdRatio?: number
+  retainRatio?: number
+  retainTokens?: number
+  headroomTokens?: number
+  maxTokens?: number
+  auto?: boolean
+}
+
+/** Render the patch-list overlay that `dsh --patch <path>` consumes. */
+export function renderCompactionPatch(config: TaskCompactionConfig): string {
+  const lines = ['- id: compaction-basic', '  config:']
+  for (const key of ['thresholdRatio', 'retainRatio', 'retainTokens', 'headroomTokens', 'maxTokens', 'auto'] as const) {
+    const value = config[key]
+    if (value !== undefined) lines.push(`    ${key}: ${String(value)}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function finiteNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : undefined
+}
+
+/** Merge explicit options with `DSH_WFXM_TASK_COMPACT_*`; null = use the profile. */
+export function resolveTaskCompaction(
+  base: TaskCompactionConfig | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): TaskCompactionConfig | null {
+  const merged: TaskCompactionConfig = {}
+  const thresholdRatio = finiteNumber(env.DSH_WFXM_TASK_COMPACT_THRESHOLD_RATIO) ?? base?.thresholdRatio
+  if (thresholdRatio !== undefined && thresholdRatio > 0 && thresholdRatio <= 1) merged.thresholdRatio = thresholdRatio
+  const retainRatio = finiteNumber(env.DSH_WFXM_TASK_COMPACT_RETAIN_RATIO) ?? base?.retainRatio
+  if (retainRatio !== undefined && retainRatio > 0 && retainRatio <= 1) merged.retainRatio = retainRatio
+  for (const key of ['retainTokens', 'headroomTokens', 'maxTokens'] as const) {
+    const value = finiteNumber(env[`DSH_WFXM_TASK_COMPACT_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`]) ?? base?.[key]
+    if (value !== undefined && Number.isInteger(value) && value > 0) merged[key] = value
+  }
+  const autoRaw = env.DSH_WFXM_TASK_COMPACT_AUTO
+  if (autoRaw !== undefined && autoRaw.trim() !== '') merged.auto = autoRaw === '1' || autoRaw.toLowerCase() === 'true'
+  else if (base?.auto !== undefined) merged.auto = base.auto
+  return Object.keys(merged).length === 0 ? null : merged
+}
+
+/**
+ * docs/25 C-2: write an over-long tool result to disk and return a
+ * `path:1-N` locator. Returns null below the threshold. The dsh pruner still
+ * bounds what the child sees; this keeps the full payload retrievable.
+ */
+export function spillToolResult(
+  dir: string | null | undefined,
+  callId: string,
+  text: string,
+  threshold = 8192,
+): string | null {
+  if (dir === null || dir === undefined || dir === '' || text.length <= threshold) return null
+  mkdirSync(dir, { recursive: true })
+  const safe = callId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'result'
+  const file = join(dir, `tool-${safe}.txt`)
+  writeFileSync(file, text)
+  return `${file}:1-${text.split('\n').length}`
+}
+
+export interface PostWriteVerifyOptions {
+  /** Default true; `false` keeps the pre-B-1 behaviour. */
+  enabled?: boolean
+  /** Static override (operator env); a project `verifyCmd` still wins via `commandFor`. */
+  command?: string | null
+  /** Resolves the project's explicit command for this task; null falls back to package scripts. */
+  commandFor?: (task: ExecutorTaskRef) => string | null | Promise<string | null>
+  /** Per-command budget. Default 120s. */
+  timeoutMs?: number
+  /** Tail of the check output kept for the receipt. Default 4000 chars. */
+  maxOutputChars?: number
 }
 
 export interface ExecutorMemoryBlock {
@@ -198,6 +309,9 @@ export const DEFAULT_TIMEOUT_MS = 600_000
 export const DEFAULT_KILL_GRACE_MS = 5_000
 export const DEFAULT_HEARTBEAT_MS = 15_000
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000
+export const DEFAULT_VERIFY_TIMEOUT_MS = 120_000
+export const DEFAULT_VERIFY_OUTPUT_CHARS = 4_000
+const DEFAULT_SNAPSHOT_TIMEOUT_MS = 10_000
 
 /**
  * Slice AR: the protocol between this executor and the task worker. The child
@@ -388,7 +502,15 @@ interface RunEvent {
   input?: unknown
   ok?: unknown
   durationMs?: unknown
-  usage?: { inputTokens?: unknown; outputTokens?: unknown }
+  /** `tool_result` payload (headless stream uses `callId` + `result`). */
+  callId?: unknown
+  result?: unknown
+  usage?: {
+    inputTokens?: unknown
+    outputTokens?: unknown
+    cacheReadTokens?: unknown
+    cacheWriteTokens?: unknown
+  }
 }
 
 export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecutorFn {
@@ -538,20 +660,165 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       cwd = options.defaultWorkdir ?? process.cwd()
     }
 
-    return new Promise<ExecOutcome>((resolve) => {
-      // Slice BK (I5): sum step_end usage even when the run ends in a failure.
-      let inputTokens = 0
-      let outputTokens = 0
-      const usageOf = (): ExecutorUsage | undefined => {
-        if (inputTokens === 0 && outputTokens === 0) return undefined
-        const costUsd = pricing === null
-          ? 0
-          : Number((
-              (inputTokens / 1_000_000) * pricing.inputPerMTok
-              + (outputTokens / 1_000_000) * pricing.outputPerMTok
-            ).toFixed(6))
-        return { inputTokens, outputTokens, costUsd }
+    // docs/25 B-1: verification options are resolved once per attempt. A
+    // snapshot is taken before the child runs so pre-existing dirt is not
+    // mistaken for this task's edits.
+    const verifyOptions = options.postWriteVerify === false
+      ? null
+      : {
+          enabled: options.postWriteVerify?.enabled !== false,
+          command: options.postWriteVerify?.command ?? null,
+          commandFor: options.postWriteVerify?.commandFor,
+          timeoutMs: options.postWriteVerify?.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
+          maxOutputChars: options.postWriteVerify?.maxOutputChars ?? DEFAULT_VERIFY_OUTPUT_CHARS,
+        }
+    const verifyEnabled = verifyOptions !== null && verifyOptions.enabled
+    let beforeChanges: ReadonlySet<string> | null = null
+    if (verifyEnabled) {
+      try {
+        beforeChanges = await snapshotWorkspaceChanges(cwd, DEFAULT_SNAPSHOT_TIMEOUT_MS)
+      } catch (error) {
+        options.onError?.(error)
+        beforeChanges = null
       }
+    }
+
+    // One attempt = one checkpoint. Loud on begin: without the boundary the
+    // attempt's writes could not be attributed to a rollback step. The repair
+    // round (post-write verify) reuses the same checkpoint: it is still the
+    // same attempt, not a new one.
+    let checkpointId: string | null = null
+    if (checkpoints !== null) {
+      try {
+        checkpointId = checkpoints.beginCheckpoint({
+          taskId: task.id,
+          label: `attempt ${hooks.attempt}`,
+        }).id
+      } catch (error) {
+        const summary = `checkpoint begin failed: ${error instanceof Error ? error.message : String(error)}`
+        finish('failed', { code: 'checkpoint-failed', message: summary })
+        return {
+          status: 'failed',
+          failure: 'unknown',
+          errorCode: 'checkpoint-failed',
+          summary: truncate(summary, maxSummary),
+        }
+      }
+    }
+
+    let checkpointClosed = false
+    const closeCheckpoint = (status: 'committed' | 'aborted'): void => {
+      if (checkpointClosed) return
+      checkpointClosed = true
+      if (checkpoints === null || checkpointId === null) return
+      try {
+        checkpoints.closeCheckpoint(checkpointId, status)
+      } catch (error) {
+        options.onError?.(error)
+      }
+    }
+
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      ...(options.env ?? {}),
+      DSH_WFXM_TASK_ID: task.id,
+      DSH_WFXM_ATTEMPT: String(hooks.attempt),
+    }
+    // 服务进程的 `NODE_ENV=production` 描述的是宿主部署，不是用户仓库。让它
+    // 传进任务命令会让 `pnpm install`/`npm ci` 跳过 devDependencies
+    // （2026-11-27：worktree 里 tsc 缺失）。显式 options.env 仍可覆盖。
+    if (options.env?.NODE_ENV === undefined) delete env.NODE_ENV
+    // Attribution keys only ever describe THIS attempt: a nested host could
+    // leave stale values in `process.env`, and inheriting them would stamp the
+    // child's pre-images onto the wrong checkpoint / project.
+    if (checkpointId !== null) env.DSH_WFXM_CHECKPOINT_ID = checkpointId
+    else delete env.DSH_WFXM_CHECKPOINT_ID
+    // E3: ③'s project allowlist reads this in the child (no ambient project).
+    if (typeof task.projectId === 'string' && task.projectId !== '') {
+      env.DSH_WFXM_PROJECT_ID = task.projectId
+    } else {
+      delete env.DSH_WFXM_PROJECT_ID
+    }
+    // Slice BR: the child's always-on memory context skips records already
+    // injected into this task's prompt; the project id scopes that context.
+    if (memoryRecordIds.length > 0) {
+      env.DSH_WFXM_MEMORY_INJECTED_IDS = memoryRecordIds.join(',')
+    } else {
+      delete env.DSH_WFXM_MEMORY_INJECTED_IDS
+    }
+    if (typeof task.projectId === 'string' && task.projectId !== '') {
+      env.DSH_WFXM_MEMORY_PROJECT_ID = task.projectId
+    } else {
+      delete env.DSH_WFXM_MEMORY_PROJECT_ID
+    }
+    // ③ gate hand-off: only an explicit human grant that matches this task's
+    // risk may let the child answer tool-level approvals. Risk level alone
+    // is not approval — an R2/R3 task without a grant asks per tool.
+    const granted = task.approvedLevel ?? null
+    if ((granted === 'R2' || granted === 'R3') && granted === task.riskLevel) {
+      env.DSH_WFXM_APPROVED_LEVEL = granted
+    } else {
+      delete env.DSH_WFXM_APPROVED_LEVEL
+    }
+
+    // docs/25 C-3: per-task compaction overlay. The values are also exposed to
+    // the child for observability; the real effect is the `--patch` overlay.
+    const compaction = resolveTaskCompaction(options.taskCompaction ?? null, process.env)
+    if (compaction === null) {
+      delete env.DSH_WFXM_TASK_COMPACT_APPLIED
+    } else {
+      env.DSH_WFXM_TASK_COMPACT_APPLIED = '1'
+      for (const [key, value] of Object.entries(compaction)) {
+        env[`DSH_WFXM_TASK_COMPACT_${key.replace(/[A-Z]/g, (character) => `_${character}`).toUpperCase()}`] = String(value)
+      }
+    }
+
+    note({
+      event: 'executor.started',
+      level: 'info',
+      phase: 'execute',
+      traceId: traceId as string,
+      spanId: attemptSpan,
+      parentSpanId: taskSpan,
+      taskId: task.id,
+      attempt: hooks.attempt,
+      status: 'running',
+      attrs: { provider: 'dsh' },
+    })
+
+    // Slice BK (I5): sum step_end usage even when the run ends in a failure.
+    // Counters live outside the child run so the repair round adds to the same
+    // attempt total instead of replacing it.
+    let inputTokens = 0
+    let outputTokens = 0
+    // docs/25 C-1: cache counters are observation-only; the budget below keeps
+    // counting input+output so enabling observation cannot change behaviour.
+    let cacheReadTokens = 0
+    let cacheWriteTokens = 0
+    const usageOf = (): ExecutorUsage | undefined => {
+      if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) {
+        return undefined
+      }
+      const costUsd = pricing === null
+        ? 0
+        : Number((
+            (inputTokens / 1_000_000) * pricing.inputPerMTok
+            + (outputTokens / 1_000_000) * pricing.outputPerMTok
+          ).toFixed(6))
+      return {
+        inputTokens,
+        outputTokens,
+        costUsd,
+        ...cacheReadTokens === 0 ? {} : { cacheReadTokens },
+        ...cacheWriteTokens === 0 ? {} : { cacheWriteTokens },
+      }
+    }
+
+    /**
+     * Spawn one child and settle its process into an outcome. The caller keeps
+     * the checkpoint open across the optional repair run.
+     */
+    const runAttempt = (runPrompt: string): Promise<ExecOutcome> => new Promise<ExecOutcome>((resolve) => {
 
       const fail = (failure: FailureKind, summary: string, code?: string): void => {
         const usage = usageOf()
@@ -566,89 +833,21 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         })
       }
 
-      // One attempt = one checkpoint. Loud on begin: without the boundary the
-      // attempt's writes could not be attributed to a rollback step.
-      let checkpointId: string | null = null
-      if (checkpoints !== null) {
-        try {
-          checkpointId = checkpoints.beginCheckpoint({
-            taskId: task.id,
-            label: `attempt ${hooks.attempt}`,
-          }).id
-        } catch (error) {
-          fail('unknown', `checkpoint begin failed: ${error instanceof Error ? error.message : String(error)}`, 'checkpoint-failed')
-          return
-        }
-      }
-
-      const closeCheckpoint = (status: 'committed' | 'aborted'): void => {
-        if (checkpoints === null || checkpointId === null) return
-        try {
-          checkpoints.closeCheckpoint(checkpointId, status)
-        } catch (error) {
-          options.onError?.(error)
-        }
-      }
-
-      const env: Record<string, string> = {
-        ...(process.env as Record<string, string>),
-        ...(options.env ?? {}),
-        DSH_WFXM_TASK_ID: task.id,
-        DSH_WFXM_ATTEMPT: String(hooks.attempt),
-      }
-      // 服务进程的 `NODE_ENV=production` 描述的是宿主部署，不是用户仓库。让它
-      // 传进任务命令会让 `pnpm install`/`npm ci` 跳过 devDependencies
-      // （2026-11-27：worktree 里 tsc 缺失）。显式 options.env 仍可覆盖。
-      if (options.env?.NODE_ENV === undefined) delete env.NODE_ENV
-      // Attribution keys only ever describe THIS attempt: a nested host could
-      // leave stale values in `process.env`, and inheriting them would stamp the
-      // child's pre-images onto the wrong checkpoint / project.
-      if (checkpointId !== null) env.DSH_WFXM_CHECKPOINT_ID = checkpointId
-      else delete env.DSH_WFXM_CHECKPOINT_ID
-      // E3: ③'s project allowlist reads this in the child (no ambient project).
-      if (typeof task.projectId === 'string' && task.projectId !== '') {
-        env.DSH_WFXM_PROJECT_ID = task.projectId
-      } else {
-        delete env.DSH_WFXM_PROJECT_ID
-      }
-      // Slice BR: the child's always-on memory context skips records already
-      // injected into this task's prompt; the project id scopes that context.
-      if (memoryRecordIds.length > 0) {
-        env.DSH_WFXM_MEMORY_INJECTED_IDS = memoryRecordIds.join(',')
-      } else {
-        delete env.DSH_WFXM_MEMORY_INJECTED_IDS
-      }
-      if (typeof task.projectId === 'string' && task.projectId !== '') {
-        env.DSH_WFXM_MEMORY_PROJECT_ID = task.projectId
-      } else {
-        delete env.DSH_WFXM_MEMORY_PROJECT_ID
-      }
-      // ③ gate hand-off: only an explicit human grant that matches this task's
-      // risk may let the child answer tool-level approvals. Risk level alone
-      // is not approval — an R2/R3 task without a grant asks per tool.
-      const granted = task.approvedLevel ?? null
-      if ((granted === 'R2' || granted === 'R3') && granted === task.riskLevel) {
-        env.DSH_WFXM_APPROVED_LEVEL = granted
-      } else {
-        delete env.DSH_WFXM_APPROVED_LEVEL
-      }
-
-      note({
-        event: 'executor.started',
-        level: 'info',
-        phase: 'execute',
-        traceId: traceId as string,
-        spanId: attemptSpan,
-        parentSpanId: taskSpan,
-        taskId: task.id,
-        attempt: hooks.attempt,
-        status: 'running',
-        attrs: { provider: 'dsh' },
-      })
-
       let child
       try {
-        child = spawn(dshBin, ['--profile', profile, '--json', '-'], {
+        const dshArgs = ['--profile', profile, '--json']
+        if (compaction !== null) {
+          // One deterministic path per attempt; the child reads it at bootstrap.
+          const patchPath = join(tmpdir(), `dsh-wfxm-compact-${task.id}-${hooks.attempt}.yml`)
+          try {
+            writeFileSync(patchPath, renderCompactionPatch(compaction))
+            dshArgs.push('--patch', patchPath)
+          } catch (error) {
+            options.onError?.(error)
+          }
+        }
+        dshArgs.push('-')
+        child = spawn(dshBin, dshArgs, {
           cwd,
           env,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -771,6 +970,20 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
           const step = currentStep ?? { seq: Math.max(stepSeq, 1), span: attemptSpan }
+          const callId = typeof event.id === 'string'
+            ? event.id
+            : typeof event.callId === 'string' ? event.callId : `${task.id}-${stepSeq}`
+          let spill: string | null = null
+          try {
+            spill = spillToolResult(
+              options.toolSpillDir ?? null,
+              callId,
+              typeof event.result === 'string' ? event.result : '',
+              options.toolSpillThresholdChars ?? 8192,
+            )
+          } catch (error) {
+            options.onError?.(error)
+          }
           note({
             event: 'tool.result',
             level: 'debug',
@@ -786,14 +999,25 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               ...typeof event.ok === 'boolean' ? { exitCode: event.ok ? 0 : 1 } : {},
               ...typeof event.durationMs === 'number' ? { durationMs: event.durationMs } : {},
             },
-            ...typeof event.id === 'string' ? { attrs: { tool_call_id: event.id } } : {},
+            ...(typeof event.id === 'string' || spill !== null)
+              ? {
+                  attrs: {
+                    ...typeof event.id === 'string' ? { tool_call_id: event.id } : {},
+                    ...spill === null ? {} : { tool_spill: spill },
+                  },
+                }
+              : {},
           })
           lastToolSpan = null
         } else if (event.type === 'status' && event.phase === 'step_end') {
           const inputDelta = Number(event.usage?.inputTokens) || 0
           const outputDelta = Number(event.usage?.outputTokens) || 0
+          const cacheReadDelta = Number(event.usage?.cacheReadTokens) || 0
+          const cacheWriteDelta = Number(event.usage?.cacheWriteTokens) || 0
           inputTokens += inputDelta
           outputTokens += outputDelta
+          cacheReadTokens += cacheReadDelta
+          cacheWriteTokens += cacheWriteDelta
           const step = ensureStep()
           note({
             event: 'executor.step',
@@ -809,7 +1033,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               step: step.seq,
               ...sessionId === null ? {} : { session_ref: sessionId },
             },
-            ...inputDelta === 0 && outputDelta === 0 ? {} : {
+            ...inputDelta === 0 && outputDelta === 0
+              && cacheReadDelta === 0 && cacheWriteDelta === 0 ? {} : {
               model: {
                 inputTokens: inputDelta,
                 outputTokens: outputDelta,
@@ -819,6 +1044,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
                       (inputDelta / 1_000_000) * pricing.inputPerMTok
                       + (outputDelta / 1_000_000) * pricing.outputPerMTok
                     ).toFixed(6)),
+                ...cacheReadDelta === 0 ? {} : { cacheReadTokens: cacheReadDelta },
+                ...cacheWriteDelta === 0 ? {} : { cacheWriteTokens: cacheWriteDelta },
               },
             },
           })
@@ -866,7 +1093,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       child.stdin?.on('error', () => {
         // EPIPE: the child died before reading the prompt; `close` settles it.
       })
-      child.stdin?.write(`${prompt}\n`)
+      child.stdin?.write(`${runPrompt}\n`)
       child.stdin?.end()
 
       child.on('close', (code, signal) => {
@@ -954,7 +1181,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             return
           }
         }
-        closeCheckpoint('committed')
+        // The checkpoint stays open: post-write verification may trigger one
+        // repair run before the attempt settles as committed.
         // Slice AS: strip the marker lines from the receipt and attach the
         // files that survived the workspace/size checks. Rejected entries stay
         // visible in the summary instead of disappearing silently.
@@ -964,7 +1192,6 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           ? `\n附件忽略：${parsed.ignored.join('；')}`
           : ''
         const usage = usageOf()
-        finish('succeeded')
         resolve({
           status: 'succeeded',
           summary: truncate(`${body}${notes}`, maxSummary),
@@ -976,5 +1203,138 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         })
       })
     })
+
+    const firstOutcome = await runAttempt(prompt)
+    if (firstOutcome.status !== 'succeeded') return firstOutcome
+
+    let success: ExecSuccess = firstOutcome
+    if (verifyOptions === null || !verifyOptions.enabled) {
+      finish('succeeded')
+      closeCheckpoint('committed')
+      return success
+    }
+
+    // Detect this task's code edits. A non-git workspace has no trustworthy
+    // baseline, so only an explicit verifyCmd can authorise a check there.
+    let afterChanges: ReadonlySet<string> | null = null
+    try {
+      afterChanges = await snapshotWorkspaceChanges(cwd, DEFAULT_SNAPSHOT_TIMEOUT_MS)
+    } catch (error) {
+      options.onError?.(error)
+    }
+    const codeFiles = beforeChanges !== null && afterChanges !== null
+      ? changedCodeFiles(beforeChanges, afterChanges)
+      : []
+
+    let explicitCommand: string | null = null
+    if (verifyOptions.commandFor !== undefined) {
+      try {
+        const resolved = await verifyOptions.commandFor(task)
+        if (typeof resolved === 'string' && resolved.trim() !== '') explicitCommand = resolved.trim()
+      } catch (error) {
+        options.onError?.(error)
+      }
+    }
+    if (explicitCommand === null && verifyOptions.command !== null) {
+      const trimmed = verifyOptions.command.trim()
+      if (trimmed !== '') explicitCommand = trimmed
+    }
+    const plan = resolveVerifyPlan({ cwd, explicitCommand })
+    const detectionUnavailable = beforeChanges === null || afterChanges === null
+    const shouldVerify = plan.commands.length > 0
+      && (codeFiles.length > 0 || (detectionUnavailable && explicitCommand !== null))
+    if (!shouldVerify) {
+      finish('succeeded')
+      closeCheckpoint('committed')
+      return success
+    }
+
+    const verifySpan = `verify.post-write:${task.id}:${hooks.attempt}`
+    const verifyEvent = (
+      status: 'running' | 'succeeded' | 'failed',
+      extra: Record<string, unknown> = {},
+    ): void => {
+      note({
+        event: `verify.post_write.${status === 'running' ? 'started' : status}`,
+        level: status === 'failed' ? 'warn' : 'info',
+        phase: 'verify',
+        traceId: traceId as string,
+        spanId: verifySpan,
+        parentSpanId: attemptSpan,
+        taskId: task.id,
+        attempt: hooks.attempt,
+        status,
+        attrs: {
+          files: codeFiles.join(','),
+          commands: plan.commands.map((command) => command.label).join(','),
+          source: plan.source,
+        },
+        ...extra,
+      })
+    }
+    const runChecks = (): ReturnType<typeof runVerifyPlan> => runVerifyPlan({
+      cwd,
+      plan,
+      env,
+      timeoutMs: verifyOptions.timeoutMs,
+      maxOutputChars: verifyOptions.maxOutputChars,
+    })
+
+    verifyEvent('running')
+    let checkResult = await runChecks()
+    let noteText = ''
+
+    if (checkResult.ok) {
+      noteText = `\n写后验证：通过（${checkResult.ran.join(', ')}）`
+      verifyEvent('succeeded')
+    } else {
+      const firstFailure: VerifyCommandFailure | null = checkResult.failure
+      if (firstFailure !== null) {
+        verifyEvent('failed', {
+          error: {
+            code: 'post-write-verify',
+            message: `${firstFailure.command} exited ${firstFailure.exitCode ?? 'unknown'}`,
+          },
+        })
+        // One bounded repair round: the failure summary goes back to the model.
+        const repaired = await runAttempt(buildRepairPrompt(prompt, firstFailure))
+        if (repaired.status !== 'succeeded') {
+          closeCheckpoint('aborted')
+          return repaired
+        }
+        success = repaired
+        checkResult = await runChecks()
+        if (checkResult.ok) {
+          noteText = `\n写后验证：首次失败（${firstFailure.label}），自动修复后通过`
+          verifyEvent('succeeded')
+        } else {
+          const failure = checkResult.failure ?? firstFailure
+          const code = failure.timedOut ? 'post-write-verify-timeout' : 'post-write-verify-failed'
+          const summary = truncate(
+            `${repaired.summary}\n\n写后验证失败（已自动尝试修复 1 次）：${failure.command} `
+              + `退出码 ${failure.exitCode ?? 'unknown'}${failure.timedOut ? '（超时）' : ''}\n${failure.output}`,
+            maxSummary,
+          )
+          verifyEvent('failed', { error: { code, message: summary } })
+          closeCheckpoint('aborted')
+          finish('failed', { code, message: summary })
+          const usage = usageOf()
+          return {
+            status: 'failed',
+            failure: 'unknown',
+            errorCode: code,
+            summary,
+            ...(usage === undefined ? {} : { usage }),
+          }
+        }
+      }
+    }
+
+    closeCheckpoint('committed')
+    finish('succeeded')
+    return {
+      ...success,
+      summary: truncate(`${success.summary}${noteText}`, maxSummary),
+    }
   }
 }

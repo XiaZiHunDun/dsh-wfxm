@@ -41,6 +41,8 @@ export interface Project {
   vcs: 'git' | 'none'
   /** Runs once per worktree after checkout (install deps, write .env, …). */
   prepareCmd: string | null
+  /** docs/25 B-1: explicit post-write check; null falls back to package scripts. */
+  verifyCmd: string | null
   /** Empty = `<rootPath>/.agents/worktrees`. */
   worktreeRoot: string | null
   mergeMode: 'manual' | 'pr'
@@ -55,6 +57,7 @@ export interface UpsertProjectInput {
   defaultExpert?: string | null
   vcs?: 'git' | 'none'
   prepareCmd?: string | null
+  verifyCmd?: string | null
   worktreeRoot?: string | null
   mergeMode?: 'manual' | 'pr'
 }
@@ -63,6 +66,33 @@ export interface ProjectAlias {
   alias: string
   projectId: string
   createdAt: string
+}
+
+/** docs/25 D-1: one indexed session turn. */
+export type SessionTurnRole = 'user' | 'assistant' | 'system'
+
+export interface SessionTurnInput {
+  sessionId: string
+  turnId: string
+  role: SessionTurnRole
+  text: string
+  projectId?: string | null
+  createdAt?: string
+}
+
+export interface SessionTurnHit {
+  sessionId: string
+  turnId: string
+  role: SessionTurnRole
+  projectId: string | null
+  createdAt: string
+  snippet: string
+}
+
+export interface SessionSearchInput {
+  query: string
+  projectId?: string | null
+  limit?: number
 }
 
 export interface MemoryEdge {
@@ -121,6 +151,12 @@ export interface MemoryStore {
   ): boolean
   addEdge(input: { fromFactId: string; relation: string; toFactId: string }): MemoryEdge
   edgesOf(factId: string): MemoryEdge[]
+  /** docs/25 D-1: idempotent transcript indexing. */
+  indexSessionTurn(turn: SessionTurnInput): boolean
+  /** FTS5 search (LIKE fallback for queries shorter than three characters). */
+  searchSessionTurns(input: SessionSearchInput): SessionTurnHit[]
+  /** Delete turns created before `before` (ISO timestamp). */
+  pruneSessionTurns(before: string): number
   close(): void
 }
 
@@ -132,6 +168,7 @@ interface ProjectRow {
   default_expert: string | null
   vcs: 'git' | 'none'
   prepare_cmd: string | null
+  verify_cmd: string | null
   worktree_root: string | null
   merge_mode: 'manual' | 'pr'
   created_at: string
@@ -168,6 +205,15 @@ interface EdgeRow {
   to_fact_id: string
 }
 
+interface SessionTurnRow {
+  session_id: string
+  turn_id: string
+  role: SessionTurnRole
+  project_id: string | null
+  created_at: string
+  snippet: string
+}
+
 interface ProposalRow {
   id: string
   scope: FactScope
@@ -198,6 +244,7 @@ function toProject(row: ProjectRow): Project {
     defaultExpert: row.default_expert,
     vcs: row.vcs,
     prepareCmd: row.prepare_cmd,
+    verifyCmd: row.verify_cmd,
     worktreeRoot: row.worktree_root,
     mergeMode: row.merge_mode,
     createdAt: row.created_at,
@@ -258,6 +305,17 @@ function toProposal(row: ProposalRow): MemoryProposal {
   }
 }
 
+function toSessionHit(row: SessionTurnRow): SessionTurnHit {
+  return {
+    sessionId: row.session_id,
+    turnId: row.turn_id,
+    role: row.role,
+    projectId: row.project_id,
+    createdAt: row.created_at,
+    snippet: row.snippet,
+  }
+}
+
 function migrate(db: Database): void {
   const { applied } = runMigrations(db, { module: MIGRATION_MODULE, dir: MIGRATIONS_DIR })
   if (!applied.includes(3)) return
@@ -280,14 +338,14 @@ export function createMemoryStore(dbPath: string): MemoryStore {
 
   const insertProject = db.prepare(`
     INSERT INTO projects(
-      id, name, root_path, rules_doc, default_expert, vcs, prepare_cmd, worktree_root,
-      merge_mode, created_at, archived_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      id, name, root_path, rules_doc, default_expert, vcs, prepare_cmd, verify_cmd,
+      worktree_root, merge_mode, created_at, archived_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
   `)
   const updateProject = db.prepare(`
     UPDATE projects
        SET root_path = ?, rules_doc = ?, default_expert = ?, vcs = ?, prepare_cmd = ?,
-           worktree_root = ?, merge_mode = ?, archived_at = NULL
+           verify_cmd = ?, worktree_root = ?, merge_mode = ?, archived_at = NULL
      WHERE id = ?
   `)
   const selectProject = db.prepare('SELECT * FROM projects WHERE id = ?')
@@ -357,6 +415,35 @@ export function createMemoryStore(dbPath: string): MemoryStore {
       WHERE id = ? AND status = 'pending'`,
   )
 
+  // docs/25 D-1: transcript index. The FTS table is kept in sync by triggers.
+  const upsertSessionTurnStmt = db.prepare(`
+    INSERT INTO session_turns(session_id, turn_id, role, text, project_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(session_id, turn_id, role) DO UPDATE SET
+      text = excluded.text,
+      project_id = excluded.project_id,
+      created_at = excluded.created_at
+  `)
+  const sessionSelect = `
+    SELECT t.session_id, t.turn_id, t.role, t.project_id, t.created_at,
+           substr(t.text, 1, 400) AS snippet
+      FROM session_turns_fts
+      JOIN session_turns t ON t.rowid = session_turns_fts.rowid
+     WHERE session_turns_fts MATCH ?
+  `
+  const sessionSelectProject = `${sessionSelect} AND t.project_id = ?`
+  const sessionSelectLike = `
+    SELECT session_id, turn_id, role, project_id, created_at, substr(text, 1, 400) AS snippet
+      FROM session_turns
+     WHERE text LIKE ?
+  `
+  const sessionSelectLikeProject = `${sessionSelectLike} AND project_id = ?`
+  const searchSessionFts = db.prepare(`${sessionSelect} ORDER BY bm25(session_turns_fts) LIMIT ?`)
+  const searchSessionFtsProject = db.prepare(`${sessionSelectProject} ORDER BY bm25(session_turns_fts) LIMIT ?`)
+  const searchSessionLike = db.prepare(`${sessionSelectLike} ORDER BY created_at DESC LIMIT ?`)
+  const searchSessionLikeProject = db.prepare(`${sessionSelectLikeProject} ORDER BY created_at DESC LIMIT ?`)
+  const pruneSessionsStmt = db.prepare('DELETE FROM session_turns WHERE created_at < ?')
+
   return {
     upsertProject(input) {
       const existing = selectProjectByName.get(input.name) as ProjectRow | undefined
@@ -374,6 +461,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
           default_expert: input.defaultExpert ?? null,
           vcs: detectedVcs,
           prepare_cmd: input.prepareCmd ?? null,
+          verify_cmd: input.verifyCmd ?? null,
           worktree_root: input.worktreeRoot ?? null,
           merge_mode: input.mergeMode ?? 'manual',
           created_at: new Date().toISOString(),
@@ -387,6 +475,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
           row.default_expert,
           row.vcs,
           row.prepare_cmd,
+          row.verify_cmd,
           row.worktree_root,
           row.merge_mode,
           row.created_at,
@@ -399,6 +488,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         input.defaultExpert === undefined ? existing.default_expert : input.defaultExpert,
         input.vcs ?? existing.vcs,
         input.prepareCmd === undefined ? existing.prepare_cmd : input.prepareCmd,
+        input.verifyCmd === undefined ? existing.verify_cmd : input.verifyCmd,
         input.worktreeRoot === undefined ? existing.worktree_root : input.worktreeRoot,
         input.mergeMode ?? existing.merge_mode,
         existing.id,
@@ -617,6 +707,46 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     },
     edgesOf(factId) {
       return (edgesOfStmt.all(factId) as EdgeRow[]).map(toEdge)
+    },
+    indexSessionTurn(turn) {
+      const text = turn.text.trim()
+      if (text === '') return false
+      const createdAt = turn.createdAt ?? new Date().toISOString()
+      const result = upsertSessionTurnStmt.run(
+        turn.sessionId,
+        turn.turnId,
+        turn.role,
+        text,
+        turn.projectId ?? null,
+        createdAt,
+      )
+      return result.changes > 0
+    },
+    searchSessionTurns(input) {
+      const query = input.query.trim()
+      if (query === '') return []
+      const limit = Math.min(50, Math.max(1, input.limit ?? 10))
+      const projectId = input.projectId ?? null
+      // trigram needs at least three characters; short queries use LIKE.
+      if ([...query].length < 3) {
+        const pattern = `%${query}%`
+        const rows = projectId === null
+          ? searchSessionLike.all(pattern, limit)
+          : searchSessionLikeProject.all(pattern, projectId, limit)
+        return (rows as SessionTurnRow[]).map(toSessionHit)
+      }
+      const match = query
+        .split(/\s+/)
+        .filter((token) => token !== '')
+        .map((token) => `"${token.replace(/"/g, '""')}"`)
+        .join(' AND ')
+      const rows = projectId === null
+        ? searchSessionFts.all(match, limit)
+        : searchSessionFtsProject.all(match, projectId, limit)
+      return (rows as SessionTurnRow[]).map(toSessionHit)
+    },
+    pruneSessionTurns(before) {
+      return pruneSessionsStmt.run(before).changes
     },
     close() {
       db.close()

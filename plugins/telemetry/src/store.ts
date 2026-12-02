@@ -92,6 +92,8 @@ export interface FlushResult {
 export interface TraceQueryInput {
   taskId?: string
   traceId?: string
+  /** docs/25 C-1: session aggregation; promoted from `attrs.session_ref`. */
+  sessionRef?: string
   errorCode?: string
   level?: TelemetryLevel
   /** Inclusive ISO lower bound on `ts`. */
@@ -116,6 +118,10 @@ export interface TraceModelRecord {
   name: string | null
   inputTokens: number | null
   outputTokens: number | null
+  /** docs/25 C-1: prompt tokens served from the provider cache. */
+  cacheReadTokens: number | null
+  /** docs/25 C-1: prompt tokens written into the provider cache. */
+  cacheWriteTokens: number | null
   costUsd: number | null
 }
 
@@ -134,6 +140,8 @@ export interface TraceEventRecord {
   traceId: string
   spanId: string
   parentSpanId: string | null
+  /** Promoted from `attrs.session_ref` so reports can group by session. */
+  sessionRef: string | null
   threadId: string | null
   messageId: string | null
   projectId: string | null
@@ -177,6 +185,9 @@ export interface FinishAttemptInput {
   model?: string
   inputTokens?: number
   outputTokens?: number
+  /** docs/25 C-1: cache observation, disjoint from `inputTokens`. */
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
   costUsd?: number
 }
 
@@ -206,6 +217,8 @@ export interface TaskAttempt {
   traceRef: string | null
   inputTokens: number | null
   outputTokens: number | null
+  cacheReadTokens: number | null
+  cacheWriteTokens: number | null
   costUsd: number | null
   createdAt: string
   updatedAt: string
@@ -254,6 +267,7 @@ interface TraceRow {
   trace_id: string
   span_id: string
   parent_span_id: string | null
+  session_ref: string | null
   thread_id: string | null
   message_id: string | null
   project_id: string | null
@@ -274,6 +288,8 @@ interface TraceRow {
   model_name: string | null
   input_tokens: number | null
   output_tokens: number | null
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
   cost_usd: number | null
   tool_name: string | null
   tool_args_digest: string | null
@@ -301,6 +317,8 @@ interface AttemptRow {
   trace_ref: string | null
   input_tokens: number | null
   output_tokens: number | null
+  cache_read_tokens: number | null
+  cache_write_tokens: number | null
   cost_usd: number | null
   created_at: string
   updated_at: string
@@ -358,6 +376,7 @@ function estimateBytes(row: Omit<TraceRow, 'bytes'>): number {
     row.trace_id,
     row.span_id,
     row.parent_span_id,
+    row.session_ref,
     row.thread_id,
     row.message_id,
     row.project_id,
@@ -378,6 +397,8 @@ function estimateBytes(row: Omit<TraceRow, 'bytes'>): number {
     row.model_name,
     row.input_tokens,
     row.output_tokens,
+    row.cache_read_tokens,
+    row.cache_write_tokens,
     row.cost_usd,
     row.tool_name,
     row.tool_args_digest,
@@ -404,6 +425,7 @@ function buildTraceRow(
       : null
   const attrsJson =
     full && event.attrs !== null ? JSON.stringify(redactAttrsForStorage(event.attrs)) : null
+  const sessionRef = event.attrs?.session_ref
 
   const base: Omit<TraceRow, 'bytes'> = {
     id: uuidv7(ingestedAt.getTime()),
@@ -413,6 +435,7 @@ function buildTraceRow(
     trace_id: event.traceId,
     span_id: event.spanId,
     parent_span_id: event.parentSpanId,
+    session_ref: typeof sessionRef === 'string' && sessionRef !== '' ? sessionRef : null,
     thread_id: event.threadId,
     message_id: event.messageId,
     project_id: event.projectId,
@@ -438,6 +461,8 @@ function buildTraceRow(
     model_name: event.model?.name ?? null,
     input_tokens: event.model?.inputTokens ?? null,
     output_tokens: event.model?.outputTokens ?? null,
+    cache_read_tokens: event.model?.cacheReadTokens ?? null,
+    cache_write_tokens: event.model?.cacheWriteTokens ?? null,
     cost_usd: event.model?.costUsd ?? null,
     tool_name: event.tool?.name ?? null,
     tool_args_digest: event.tool?.argsDigest ?? null,
@@ -474,6 +499,8 @@ function toTraceRecord(row: TraceRow): TraceEventRecord {
     row.model_name !== null ||
     row.input_tokens !== null ||
     row.output_tokens !== null ||
+    row.cache_read_tokens !== null ||
+    row.cache_write_tokens !== null ||
     row.cost_usd !== null
   const hasTool =
     row.tool_name !== null ||
@@ -488,6 +515,7 @@ function toTraceRecord(row: TraceRow): TraceEventRecord {
     traceId: row.trace_id,
     spanId: row.span_id,
     parentSpanId: row.parent_span_id,
+    sessionRef: row.session_ref,
     threadId: row.thread_id,
     messageId: row.message_id,
     projectId: row.project_id,
@@ -514,6 +542,8 @@ function toTraceRecord(row: TraceRow): TraceEventRecord {
           name: row.model_name,
           inputTokens: row.input_tokens,
           outputTokens: row.output_tokens,
+          cacheReadTokens: row.cache_read_tokens,
+          cacheWriteTokens: row.cache_write_tokens,
           costUsd: row.cost_usd,
         }
       : null,
@@ -549,6 +579,8 @@ function toAttempt(row: AttemptRow): TaskAttempt {
     traceRef: row.trace_ref,
     inputTokens: row.input_tokens,
     outputTokens: row.output_tokens,
+    cacheReadTokens: row.cache_read_tokens,
+    cacheWriteTokens: row.cache_write_tokens,
     costUsd: row.cost_usd,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -582,16 +614,18 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
 
   const insertEvent = db.prepare(`
     INSERT INTO trace_events (
-      id, ts, level, event, trace_id, span_id, parent_span_id, thread_id, message_id,
+      id, ts, level, event, trace_id, span_id, parent_span_id, session_ref, thread_id, message_id,
       project_id, task_id, task_ref, round, attempt, phase, status, duration_ms,
       error_code, error_kind, error_message_digest, error_stack_digest, error_retryable,
-      error_message, error_stack, model_name, input_tokens, output_tokens, cost_usd,
+      error_message, error_stack, model_name, input_tokens, output_tokens,
+      cache_read_tokens, cache_write_tokens, cost_usd,
       tool_name, tool_args_digest, tool_exit_code, tool_duration_ms, attrs_json, bytes, created_at
     ) VALUES (
-      @id, @ts, @level, @event, @trace_id, @span_id, @parent_span_id, @thread_id, @message_id,
+      @id, @ts, @level, @event, @trace_id, @span_id, @parent_span_id, @session_ref, @thread_id, @message_id,
       @project_id, @task_id, @task_ref, @round, @attempt, @phase, @status, @duration_ms,
       @error_code, @error_kind, @error_message_digest, @error_stack_digest, @error_retryable,
-      @error_message, @error_stack, @model_name, @input_tokens, @output_tokens, @cost_usd,
+      @error_message, @error_stack, @model_name, @input_tokens, @output_tokens,
+      @cache_read_tokens, @cache_write_tokens, @cost_usd,
       @tool_name, @tool_args_digest, @tool_exit_code, @tool_duration_ms, @attrs_json, @bytes, @created_at
     )
   `)
@@ -648,6 +682,8 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
       model = COALESCE(@model, model),
       input_tokens = COALESCE(@input_tokens, input_tokens),
       output_tokens = COALESCE(@output_tokens, output_tokens),
+      cache_read_tokens = COALESCE(@cache_read_tokens, cache_read_tokens),
+      cache_write_tokens = COALESCE(@cache_write_tokens, cache_write_tokens),
       cost_usd = COALESCE(@cost_usd, cost_usd),
       updated_at = @updated_at
     WHERE task_id = @task_id AND attempt = @attempt AND outcome = 'running'
@@ -881,6 +917,8 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
       model: input.model ?? null,
       input_tokens: input.inputTokens ?? null,
       output_tokens: input.outputTokens ?? null,
+      cache_read_tokens: input.cacheReadTokens ?? null,
+      cache_write_tokens: input.cacheWriteTokens ?? null,
       cost_usd: input.costUsd ?? null,
       updated_at: now().toISOString(),
     })
@@ -916,6 +954,10 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
     if (input.traceId !== undefined) {
       clauses.push('trace_id = @traceId')
       params.traceId = input.traceId
+    }
+    if (input.sessionRef !== undefined) {
+      clauses.push('session_ref = @sessionRef')
+      params.sessionRef = input.sessionRef
     }
     if (input.errorCode !== undefined) {
       clauses.push('error_code = @errorCode')

@@ -37,6 +37,16 @@ export interface TraceMetrics {
   diagnosable: number
   /** `diagnosable / failedAttempts`; null when nothing failed. */
   diagnosableRate: number | null
+  /** docs/25 C-1: uncached prompt input across the window. */
+  inputTokens: number
+  outputTokens: number
+  /** Prompt tokens served from the provider cache. */
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  /** input + cacheRead + cacheWrite (all prompt tokens, per dsh `TokenUsage`). */
+  promptTokens: number
+  /** `cacheReadTokens / promptTokens`; null when no prompt tokens were seen. */
+  cacheHitRate: number | null
 }
 
 export const PHASE_LABELS: Record<string, string> = {
@@ -82,6 +92,52 @@ function ranked(counts: Map<string, number>): Array<{ key: string; count: number
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
 }
 
+interface TokenFields {
+  inputTokens: number | null
+  outputTokens: number | null
+  cacheReadTokens: number | null
+  cacheWriteTokens: number | null
+}
+
+interface TokenTotals {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  promptTokens: number
+  cacheHitRate: number | null
+}
+
+function positive(value: number | null): number {
+  return value === null || !Number.isFinite(value) || value <= 0 ? 0 : Math.floor(value)
+}
+
+/**
+ * dsh reports uncached input, cache reads and cache writes as disjoint counters,
+ * so the cache hit rate is `cacheRead / (input + cacheRead + cacheWrite)`.
+ */
+function tokenTotals(rows: TokenFields[]): TokenTotals {
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let cacheWriteTokens = 0
+  for (const row of rows) {
+    inputTokens += positive(row.inputTokens)
+    outputTokens += positive(row.outputTokens)
+    cacheReadTokens += positive(row.cacheReadTokens)
+    cacheWriteTokens += positive(row.cacheWriteTokens)
+  }
+  const promptTokens = inputTokens + cacheReadTokens + cacheWriteTokens
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    promptTokens,
+    cacheHitRate: promptTokens === 0 ? null : cacheReadTokens / promptTokens,
+  }
+}
+
 export function computeTraceMetrics(input: {
   events: TraceEventRecord[]
   attempts?: TaskAttempt[]
@@ -121,6 +177,18 @@ export function computeTraceMetrics(input: {
     (attempt) => attempt.errorCode !== null && attempt.traceId.trim() !== '',
   ).length
 
+  // Attempts are the per-task aggregate; fall back to step events when the
+  // attempt rows were pruned or telemetry only kept the event timeline.
+  const attemptHasTokens = attempts.some(
+    (attempt) => attempt.inputTokens !== null || attempt.outputTokens !== null
+      || attempt.cacheReadTokens !== null || attempt.cacheWriteTokens !== null,
+  )
+  const tokens = tokenTotals(
+    attemptHasTokens
+      ? attempts
+      : events.flatMap((event) => (event.model === null ? [] : [event.model])),
+  )
+
   return {
     events: events.length,
     errorEvents: errorEvents.length,
@@ -136,7 +204,15 @@ export function computeTraceMetrics(input: {
     executorFailures,
     diagnosable,
     diagnosableRate: failed.length === 0 ? null : diagnosable / failed.length,
+    ...tokens,
   }
+}
+
+/** `1.2k` / `3.4M`; keeps the weekly line compact. */
+export function formatTokens(value: number): string {
+  if (value < 1_000) return String(value)
+  if (value < 1_000_000) return `${(value / 1_000).toFixed(value < 10_000 ? 1 : 0)}k`
+  return `${(value / 1_000_000).toFixed(1)}M`
 }
 
 export function formatDurationMs(value: number | null): string {
@@ -172,10 +248,14 @@ export function formatTraceWeekly(metrics: TraceMetrics): string | null {
     phases === '' ? '' : `阶段：${phases}`,
   ].filter((part) => part !== '').join('；')
 
+  const cache = metrics.cacheHitRate === null
+    ? '缓存命中 -'
+    : `缓存命中 ${Math.round(metrics.cacheHitRate * 100)}%（读 ${formatTokens(metrics.cacheReadTokens)}）`
   const latency = [
     `时延 p50 ${formatDurationMs(metrics.durationP50Ms)} · p95 ${formatDurationMs(metrics.durationP95Ms)}`,
     `工具失败 ${metrics.toolFailures}/${metrics.toolCalls}`,
     `执行失败 ${metrics.executorFailures}/${metrics.executorRuns}`,
+    cache,
   ].join(' · ')
 
   return [head, failure, latency].filter((line) => line !== '').join('\n')

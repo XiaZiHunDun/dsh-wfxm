@@ -41,6 +41,9 @@ export interface ExecAttachment {
 export interface ExecUsage {
   inputTokens: number
   outputTokens: number
+  /** docs/25 C-1: observation-only cache counters. */
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
   costUsd: number
 }
 
@@ -377,6 +380,8 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         ...input.usage === undefined ? {} : {
           inputTokens: input.usage.inputTokens,
           outputTokens: input.usage.outputTokens,
+          ...input.usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: input.usage.cacheReadTokens },
+          ...input.usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: input.usage.cacheWriteTokens },
           costUsd: input.usage.costUsd,
         },
       })

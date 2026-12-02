@@ -100,7 +100,8 @@ try {
   telemetry.emit({
     ts: at(200), level: 'debug', event: 'executor.step', phase: 'execute', traceId: 'trace-cli',
     taskId: task.id, attempt: 1, status: 'succeeded',
-    model: { inputTokens: 10, outputTokens: 5, costUsd: 0 },
+    model: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, cacheWriteTokens: 2, costUsd: 0 },
+    attrs: { session_ref: 'sess-cli' },
   })
   telemetry.emit({
     ts: at(1200), level: 'error', event: 'executor.finished', phase: 'execute', traceId: 'trace-cli',
@@ -125,6 +126,7 @@ try {
   })
   telemetry.finishAttempt(task.id, 2, {
     outcome: 'succeeded', summary: '已完成读取', finishedAt: at(2600),
+    inputTokens: 10, outputTokens: 5, cacheReadTokens: 30, cacheWriteTokens: 2,
   })
 
   telemetry.emit({
@@ -167,6 +169,43 @@ try {
     assert.match(text, /可诊断 1\/2（50%）/)
     assert.match(text, /timeout 2/)
     assert.match(text, /时延 p50 600ms · p95 1\.2s/)
+  })
+
+  check('C1 cache: step and attempt rows keep cache counters + session_ref', () => {
+    const step = telemetry.query({ taskId: task.id, limit: 50 }).rows
+      .find((row) => row.event === 'executor.step')
+    assert.equal(step.model.cacheReadTokens, 30)
+    assert.equal(step.model.cacheWriteTokens, 2)
+    assert.equal(step.sessionRef, 'sess-cli')
+    const attempt = telemetry.getAttempt(task.id, 2)
+    assert.equal(attempt.cacheReadTokens, 30)
+    assert.equal(attempt.cacheWriteTokens, 2)
+  })
+
+  check('C1 cache: metrics aggregate prompt tokens and the hit rate', () => {
+    const metrics = computeTraceMetrics({
+      events: telemetry.query({ from: at(-1), to: at(86_400_000), limit: 5_000 }).rows,
+      attempts: telemetry.attempts(task.id),
+    })
+    assert.equal(metrics.inputTokens, 10)
+    assert.equal(metrics.cacheReadTokens, 30)
+    assert.equal(metrics.cacheWriteTokens, 2)
+    assert.equal(metrics.promptTokens, 42)
+    assert.ok(Math.abs((metrics.cacheHitRate ?? 0) - 30 / 42) < 1e-9)
+    assert.match(formatTraceWeekly(metrics), /缓存命中 71%/)
+  })
+
+  check('C1 cache: query --session and show expose the new counters', () => {
+    const bySession = runCli(env, ['query', '--session', 'sess-cli', '--json'])
+    assert.equal(bySession.status, 0, bySession.stderr)
+    const parsed = JSON.parse(bySession.stdout)
+    assert.equal(parsed.count, 1)
+    assert.equal(parsed.rows[0].sessionRef, 'sess-cli')
+    const shown = runCli(env, ['show', task.taskRef])
+    assert.equal(shown.status, 0, shown.stderr)
+    assert.match(shown.stdout, /缓存读/)
+    // The per-step timeline row carries its own tokens too ("每轮").
+    assert.match(shown.stdout, /tokens 10\/5/)
   })
 
   check('attemptsSince filters the window', () => {

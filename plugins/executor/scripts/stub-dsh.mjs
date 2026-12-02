@@ -4,7 +4,7 @@
  * Behaviour is selected with STUB_MODE; the prompt arrives on stdin and every
  * branch emits the same NDJSON event shapes the real binary does.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 
 const mode = process.env.STUB_MODE ?? 'ok'
 const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
@@ -22,8 +22,19 @@ process.stdin.on('end', () => {
       writeFileSync(process.env.STUB_OUTFILE, `stub wrote: ${input.trim()}\n`)
       emit({ type: 'text', text: 'file written' })
       // Slice BK (I5): two steps so the executor must sum, not overwrite.
-      emit({ type: 'status', phase: 'step_end', turn: 1, usage: { inputTokens: 1000, outputTokens: 200 } })
-      emit({ type: 'status', phase: 'step_end', turn: 2, usage: { inputTokens: 2000, outputTokens: 400 } })
+      // docs/25 C-1: cache counters are disjoint and summed the same way.
+      emit({
+        type: 'status',
+        phase: 'step_end',
+        turn: 1,
+        usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 400, cacheWriteTokens: 100 },
+      })
+      emit({
+        type: 'status',
+        phase: 'step_end',
+        turn: 2,
+        usage: { inputTokens: 2000, outputTokens: 400, cacheReadTokens: 800, cacheWriteTokens: 200 },
+      })
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: 'stub completed the task' })
       break
@@ -103,6 +114,30 @@ process.stdin.on('end', () => {
       setTimeout(() => {
         emit({ type: 'final', text: 'late' })
       }, 60_000)
+      break
+    case 'verify-repair': {
+      // docs/25 B-1: the first run writes a code file that fails the check; the
+      // repair run (its prompt carries the failure summary) fixes it.
+      const repaired = input.includes('写后验证失败')
+      if (process.env.STUB_PROMPT_LOG) {
+        appendFileSync(process.env.STUB_PROMPT_LOG, `${repaired ? 'repair' : 'first'}\n`)
+      }
+      if (repaired) {
+        rmSync('bad.ts', { force: true })
+        writeFileSync('good.ts', 'export const ok = true\n')
+      } else {
+        writeFileSync('bad.ts', 'export const ok = false\n')
+      }
+      emit({ type: 'status', phase: 'step_end', turn: 1, usage: { inputTokens: 100, outputTokens: 10 } })
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: repaired ? 'fixed the check failure' : 'wrote bad.ts' })
+      break
+    }
+    case 'verify-fail':
+      writeFileSync('bad.ts', 'export const ok = false\n')
+      emit({ type: 'status', phase: 'step_end', turn: 1, usage: { inputTokens: 100, outputTokens: 10 } })
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: 'wrote bad.ts' })
       break
     default:
       process.stderr.write(`unknown mode ${mode}\n`)

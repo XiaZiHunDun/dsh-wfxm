@@ -820,6 +820,26 @@ await check('CD: a reply carries evidenceRefs into route_decisions and the outbo
     && sayRow.payload.evidenceRefs.join(',') === evidenceRefs.join(',')
 })
 
+await check('A1: a foreground outcome promptVersion lands in route_decisions', async () => {
+  const promptVersion = 'frontdesk.decision@1:0123456789ab'
+  const { host } = makeHost({
+    options: {
+      foreground: (input) => ({
+        action: 'reply',
+        text: '好的',
+        threadId: input.result.thread.id,
+        promptVersion,
+        note: 'decision:answer',
+      }),
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '在吗')
+  const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+  host.close()
+  return decisions.length === 1 && decisions[0].promptVersion === promptVersion
+})
+
 await check('CE: a turn that does nothing still records one disposition', async () => {
   const { host } = makeHost({
     options: { foreground: () => ({ action: 'none', reason: 'no-action' }) },

@@ -2,9 +2,9 @@
 /**
  * P6-3 trace query/export CLI (docs/15 §十五).
  *
- *   node scripts/trace.mjs query [--task <id|ref>] [--trace <id>] [--error <code>]
- *                                [--level <debug|info|warn|error>] [--since <iso|24h>]
- *                                [--until <iso|1h>] [--limit N] [--json]
+ *   node scripts/trace.mjs query [--task <id|ref>] [--trace <id>] [--session <id>]
+ *                                [--error <code>] [--level <debug|info|warn|error>]
+ *                                [--since <iso|24h>] [--until <iso|1h>] [--limit N] [--json]
  *   node scripts/trace.mjs show <task|trace> [--limit N]
  *   node scripts/trace.mjs stats [--since <iso|24h>] [--until <iso|1h>] [--json]
  *   node scripts/trace.mjs export <task> [--out eval/trajectory] [--repo-root <dir>]
@@ -24,6 +24,7 @@ import {
   computeTraceMetrics,
   createTelemetryStore,
   formatDurationMs,
+  formatTokens,
   formatTraceWeekly,
 } from '@dsh-wfxm/telemetry'
 import { parseServeConfig } from './lib/startup.mjs'
@@ -35,8 +36,8 @@ const LEVELS = new Set(['debug', 'info', 'warn', 'error'])
 function usage() {
   return [
     'usage:',
-    '  trace.mjs query [--task <id|ref>] [--trace <id>] [--error <code>]',
-    '                  [--level <debug|info|warn|error>] [--since <iso|24h>]',
+    '  trace.mjs query [--task <id|ref>] [--trace <id>] [--session <id>]',
+    '                  [--error <code>] [--level <debug|info|warn|error>] [--since <iso|24h>]',
     '                  [--until <iso|1h>] [--limit N] [--json]',
     '  trace.mjs show <task|trace> [--limit N]',
     '  trace.mjs stats [--since <iso|24h>] [--until <iso|1h>] [--json]',
@@ -92,6 +93,10 @@ function findTask(tasks, ref) {
 function formatRow(row) {
   const status = row.status ?? '-'
   const code = row.error?.code ?? ''
+  const model = row.model === null
+    ? ''
+    : ` · tokens ${formatTokens(row.model.inputTokens ?? 0)}/${formatTokens(row.model.outputTokens ?? 0)}`
+      + ` · 缓存 ${formatTokens(row.model.cacheReadTokens ?? 0)}`
   return [
     row.ts,
     row.level.padEnd(5),
@@ -100,7 +105,7 @@ function formatRow(row) {
     status.padEnd(9),
     formatDurationMs(row.durationMs).padEnd(7),
     code,
-  ].join(' ').trimEnd()
+  ].join(' ').trimEnd() + model
 }
 
 function printTimeline(rows, limit) {
@@ -113,6 +118,16 @@ function printTimeline(rows, limit) {
   for (const row of ordered) console.log(`  ${formatRow(row)}`)
 }
 
+function hitRate(prompt, cacheRead) {
+  return prompt <= 0 ? '-' : `${Math.round((cacheRead / prompt) * 100)}%`
+}
+
+function usageLine(metrics) {
+  return `用量：输入 ${formatTokens(metrics.inputTokens)} · 输出 ${formatTokens(metrics.outputTokens)}`
+    + ` · 缓存读 ${formatTokens(metrics.cacheReadTokens)}`
+    + `（命中 ${hitRate(metrics.promptTokens, metrics.cacheReadTokens)}）`
+}
+
 function printAttempts(attempts) {
   if (attempts.length === 0) return
   console.log('尝试：')
@@ -120,10 +135,14 @@ function printAttempts(attempts) {
     const finished = attempt.finishedAt === null
       ? '-'
       : formatDurationMs(Date.parse(attempt.finishedAt) - Date.parse(attempt.startedAt))
+    const cacheRead = attempt.cacheReadTokens ?? 0
+    const prompt = (attempt.inputTokens ?? 0) + cacheRead + (attempt.cacheWriteTokens ?? 0)
     console.log(
       `  #${attempt.attempt} ${attempt.outcome.padEnd(9)} ${finished.padEnd(7)} `
         + `${attempt.errorCode ?? attempt.failureKind ?? '-'} · ${attempt.executor ?? '-'}`
-        + `${attempt.model === null ? '' : ` / ${attempt.model}`}`,
+        + `${attempt.model === null ? '' : ` / ${attempt.model}`}`
+        + ` · tokens ${formatTokens(attempt.inputTokens ?? 0)}/${formatTokens(attempt.outputTokens ?? 0)}`
+        + ` · 缓存 ${formatTokens(cacheRead)}（命中 ${hitRate(prompt, cacheRead)}）`,
     )
   }
 }
@@ -139,7 +158,10 @@ function queryRows(telemetry, input) {
 }
 
 function commandQuery(telemetry, tasks, argv) {
-  const options = parseOptions(argv, new Set(['task', 'trace', 'error', 'level', 'since', 'until', 'limit', 'json']))
+  const options = parseOptions(
+    argv,
+    new Set(['task', 'trace', 'session', 'error', 'level', 'since', 'until', 'limit', 'json']),
+  )
   const limit = Math.min(5_000, Math.max(1, Number(options.limit ?? '100') || 100))
   let taskId = options.task
   if (taskId !== undefined) {
@@ -155,6 +177,7 @@ function commandQuery(telemetry, tasks, argv) {
   const input = {
     ...taskId === undefined ? {} : { taskId },
     ...options.trace === undefined ? {} : { traceId: options.trace },
+    ...options.session === undefined ? {} : { sessionRef: options.session },
     ...options.error === undefined ? {} : { errorCode: options.error },
     ...options.level === undefined ? {} : { level: options.level },
     ...from === undefined ? {} : { from },
@@ -184,6 +207,7 @@ function commandShow(telemetry, tasks, argv) {
     console.log(`追踪：${traceId ?? '-'}`)
     printAttempts(attempts)
     const { rows } = queryRows(telemetry, { taskId: task.id, limit })
+    console.log(usageLine(computeTraceMetrics({ events: rows, attempts })))
     printTimeline(rows, limit)
     return 0
   }
@@ -210,6 +234,7 @@ function commandStats(telemetry, argv) {
   }
   console.log(`窗口：${from} ~ ${to ?? 'now'}`)
   console.log(formatTraceWeekly(metrics) ?? '轨迹：窗口内没有事件。')
+  console.log(usageLine(metrics))
   console.log(
     `遥测：${stats.mode}${stats.degraded ? '（降级）' : ''} · 丢弃 ${Object.values(stats.dropped).reduce((sum, n) => sum + n, 0)}`,
   )

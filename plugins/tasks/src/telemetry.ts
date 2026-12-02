@@ -28,6 +28,9 @@ export interface TaskTelemetryPort {
     model?: string
     inputTokens?: number
     outputTokens?: number
+    /** docs/25 C-1: cache observation, disjoint from `inputTokens`. */
+    cacheReadTokens?: number
+    cacheWriteTokens?: number
     costUsd?: number
   }): boolean
 }

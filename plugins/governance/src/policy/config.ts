@@ -3,6 +3,19 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { z } from 'zod'
+import {
+  DEFAULT_NETWORK_POLICY,
+  NETWORK_MODES,
+  type NetworkMode,
+  type NetworkPolicy,
+} from './network.js'
+
+const NetworkSchema = z.object({
+  /** AR18 / docs/25 G-1: task-tool egress tier. Default `off`. */
+  mode: z.enum(['off', 'allowlist', 'ask']).default('off'),
+  /** Exact hosts or `*.example.com`; ignored when mode is `off`. */
+  allowlist: z.array(z.string()).default([]),
+}).default(DEFAULT_NETWORK_POLICY)
 
 const PolicySchema = z.object({
   version: z.number().int().positive(),
@@ -25,6 +38,13 @@ const PolicySchema = z.object({
       conflictLimit: z.number().int().positive().default(3),
     })
     .default({ writeSerialization: true, conflictLimit: 3 }),
+  network: NetworkSchema,
+  /** docs/25 G-3: refuse write/shell tools when the sandbox is not mounted. */
+  sandbox: z
+    .object({
+      required: z.boolean().default(false),
+    })
+    .default({ required: false }),
   preimages: z
     .object({
       /** Capture the previous bytes of every file a write tool is about to touch. */
@@ -93,6 +113,44 @@ export function loadProjectTools(path: string): ProjectToolPolicy | null {
 }
 
 /**
+ * Env override for the egress tier (`DSH_WFXM_NETWORK_MODE`). An unknown value
+ * aborts mounting: silently falling back to `off` would hide a deployment typo,
+ * and falling back to `allow` would open the boundary.
+ */
+export function parseNetworkMode(value: string): NetworkMode {
+  const mode = value.trim().toLowerCase()
+  if (!(NETWORK_MODES as readonly string[]).includes(mode)) {
+    throw new Error(
+      `governance policy: DSH_WFXM_NETWORK_MODE must be ${NETWORK_MODES.join(' / ')} (got "${value}")`,
+    )
+  }
+  return mode as NetworkMode
+}
+
+/**
+ * `DSH_WFXM_SANDBOX_REQUIRED` overrides the file: `1`/`true` requires the
+ * sandbox, `0`/`false` disables the requirement, empty keeps the file.
+ */
+function sandboxPolicy(parsed: { required: boolean }): { required: boolean } {
+  const raw = process.env.DSH_WFXM_SANDBOX_REQUIRED?.trim().toLowerCase()
+  if (raw === undefined || raw === '') return parsed
+  return { required: raw === '1' || raw === 'true' }
+}
+
+/** `off,allowlist,ask` env wins over the file; an empty value keeps the file. */
+function networkPolicy(parsed: NetworkPolicy): NetworkPolicy {
+  const modeRaw = process.env.DSH_WFXM_NETWORK_MODE
+  const mode = modeRaw === undefined || modeRaw.trim() === ''
+    ? parsed.mode
+    : parseNetworkMode(modeRaw)
+  const allowRaw = process.env.DSH_WFXM_NETWORK_ALLOWLIST
+  const allowlist = allowRaw === undefined
+    ? parsed.allowlist
+    : allowRaw.split(',').map((item) => item.trim()).filter((item) => item !== '')
+  return { mode, allowlist }
+}
+
+/**
  * Load the policy file. A missing file disables gating (development
  * convenience); a malformed file is fail-closed and aborts plugin mounting.
  */
@@ -109,6 +167,8 @@ export function loadPolicy(): Policy | null {
     ...parsed,
     writeRoots,
     readRoots: parsed.readRoots.map((item) => resolve(item)),
+    network: networkPolicy(parsed.network),
+    sandbox: sandboxPolicy(parsed.sandbox),
     projectTools: loadProjectTools(projectToolsPath),
     preimages: {
       ...parsed.preimages,

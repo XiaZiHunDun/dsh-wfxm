@@ -85,7 +85,10 @@ check('env 模板与 unit 的环境变量一致（非敏感项）', () => {
   const keys = ['DSH_WFXM_DATA_DIR', 'DSH_WFXM_CHANNEL', 'DSH_WFXM_FOREGROUND', 'DSH_WFXM_DSH_BIN', 'DSH_WFXM_FEISHU_CONFIG', 'DSH_WFXM_CREDENTIALS', 'DSH_WFXM_BACKUP_DIR', 'DSH_WFXM_BACKUP_KEEP']
   const missing = keys.filter((key) => !envExample.includes(`${key}=`))
   assert(missing.length === 0, `env example missing: ${missing.join(', ')}`)
-  assert(!/app_secret|token|password/i.test(envExample), 'env example must not carry secrets')
+  // Only active assignments matter; commented examples may name a key (e.g.
+  // `..._MAX_TOKENS`) without carrying a secret value.
+  const assigned = envExample.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n')
+  assert(!/app_secret|token|password/i.test(assigned), 'env example must not carry secrets')
   return `${keys.length} keys`
 })
 

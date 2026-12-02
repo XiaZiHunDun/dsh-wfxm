@@ -52,14 +52,20 @@ buildIfStale('host')
 
 const {
   DEFAULT_DECISION_RUNNER,
+  DECISION_PROMPT_ASSET_ID,
+  DECISION_PROMPT_STAMP,
   NON_TEXT_REPLY,
   buildDecisionPrompt,
+  buildStablePrefixHash,
+  stablePrefixLines,
+  stablePrefixText,
   createDecisionRunner,
   createDshDecisionRunner,
   createOrchestratorForeground,
   createSdkDecisionRunner,
   defaultPatchPath,
   defaultSdkPatchPath,
+  listPromptAssets,
   matchCalendarViewRequest,
   matchDeskAction,
   matchMailTodoRequest,
@@ -422,6 +428,45 @@ await check('BE trust boundary: owner message is instruction, pasted external te
     && prompt.includes('\n15. 消息里若出现')
 })
 
+await check('C4: the stable prefix is byte-identical across projects, tasks and turns', () => {
+  const prefix = stablePrefixLines(true, true).join('\n')
+  const a = buildDecisionPrompt({
+    text: 'x',
+    projectName: 'p1',
+    liveTask: { id: 't1', status: 'running', intent: 'a' },
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_a',
+  })
+  const b = buildDecisionPrompt({
+    text: 'y',
+    projectName: 'p2',
+    liveTask: { id: 't2', status: 'failed', intent: 'b' },
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_b',
+  })
+  return a.startsWith(prefix) && b.startsWith(prefix)
+    && a.indexOf('项目：') > prefix.length
+    && b.indexOf('项目：') > prefix.length
+})
+await check('C4: the prefix hash is stable and mode-specific', () => {
+  const first = buildStablePrefixHash(true, true)
+  const second = buildStablePrefixHash(true, true)
+  const noTools = buildStablePrefixHash(false, false)
+  return first === second && first !== noTools && /^[0-9a-f]{12}$/.test(first)
+})
+await check('C4: the turn ticket stays in the tail', () => {
+  const prompt = buildDecisionPrompt({
+    text: '暂停',
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_tail',
+  })
+  return prompt.lastIndexOf('本轮回合票据：inbox_tail') > prompt.indexOf('消息：')
+    && !stablePrefixText(true, true).includes('inbox_tail')
+})
+
 await check('a decision turn is scoped to the thread id, never a shared session', async () => {
   const keys = []
   const { host } = makeHost({
@@ -436,6 +481,51 @@ await check('a decision turn is scoped to the thread id, never a shared session'
   const threadId = result.result.thread?.id ?? null
   host.close()
   return threadId !== null && keys.length === 1 && keys[0] === threadId
+})
+
+// ---- docs/25 A-1：自然语言资产的版本与审计 -----------------------------------------
+
+await check('A1: prompt assets expose id/version/hash and a stable stamp', () => {
+  const assets = listPromptAssets()
+  const decision = assets.find((asset) => asset.id === DECISION_PROMPT_ASSET_ID)
+  const persona = assets.find((asset) => asset.id === 'frontdesk.persona')
+  return assets.length === 2
+    && decision !== undefined
+    && persona !== undefined
+    && Number.isInteger(decision.version) && decision.version >= 1
+    && /^[0-9a-f]{64}$/.test(decision.hash)
+    && decision.stamp === `frontdesk.decision@${decision.version}:${decision.hash.slice(0, 12)}`
+    && decision.stamp === DECISION_PROMPT_STAMP
+    && Number.isInteger(persona.version) && persona.version >= 1
+    && /^[0-9a-f]{64}$/.test(persona.hash)
+})
+
+await check('A1: a model decision records the prompt asset stamp in route_decisions', async () => {
+  const { host } = makeHost({ decide: async () => '{"action":"answer","text":"在的"}' })
+  await pair(host)
+  const { result } = await say(host, '在吗')
+  const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.promptVersion === DECISION_PROMPT_STAMP
+    && decisions.length === 1
+    && decisions[0].promptVersion === DECISION_PROMPT_STAMP
+})
+
+await check('A1: a rule-handled turn leaves promptVersion empty', async () => {
+  let decided = 0
+  const { host } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '/expert')
+  host.close()
+  return decided === 0
+    && result.foreground?.action === 'reply'
+    && result.foreground.promptVersion === undefined
 })
 
 // ---- 快问直答：只读问题不跑模型、不建任务 -------------------------------------------

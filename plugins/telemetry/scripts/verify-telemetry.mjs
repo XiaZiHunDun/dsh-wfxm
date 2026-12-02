@@ -19,6 +19,8 @@ import {
   createTelemetryStore,
   dayKey,
   digestText,
+  estimateImageTokens,
+  imageBudget,
   normalizeTelemetryEvent,
   resolveTelemetryMode,
   validateTelemetryEvent,
@@ -368,6 +370,21 @@ await check('emit after close is dropped, not thrown', async () => {
   store.close()
   assert.equal(store.emit(event()), false)
   rmSync(dir, { recursive: true, force: true })
+})
+
+await check('C5: image token budget estimates and counts oldest-first eviction', async () => {
+  assert.equal(estimateImageTokens({ width: 1_000, height: 1_000 }), 1_334)
+  assert.equal(estimateImageTokens({ width: 0, height: 10 }), 0)
+  assert.equal(estimateImageTokens({ width: Number.NaN, height: 10 }), 0)
+  const budget = imageBudget(
+    [{ width: 1_000, height: 1_000 }, { width: 1_000, height: 1_000 }, { width: 1_000, height: 1_000 }, { width: 1_000, height: 1_000 }],
+    3_000,
+  )
+  assert.equal(budget.totalTokens, 5_336)
+  assert.equal(budget.overBudget, true)
+  assert.equal(budget.evictCount, 2)
+  assert.match(budget.advice, /file_ref/)
+  assert.equal(imageBudget([{ width: 100, height: 100 }], 4_000).overBudget, false)
 })
 
 assert.equal(digestText('abc'), createHash('sha256').update('abc').digest('hex'))

@@ -60,6 +60,7 @@ export {
   PHASE_LABELS,
   computeTraceMetrics,
   formatDurationMs,
+  formatTokens,
   formatTraceWeekly,
   percentile,
 } from './report.js'
@@ -70,5 +71,12 @@ export type {
 } from './report.js'
 
 export { dayKey, uuidv7 } from './ids.js'
+
+export {
+  DEFAULT_IMAGE_BUDGET_TOKENS,
+  estimateImageTokens,
+  imageBudget,
+} from './media.js'
+export type { ImageBudgetResult, ImageSize } from './media.js'
 
 export const name = 'dsh-wfxm-telemetry'

@@ -27,6 +27,25 @@ concurrency:
   writeSerialization: true
   conflictLimit: 3
 
+# docs/25 G-1：任务子进程的工具出网档位（AR18）。
+# off = 不允许任何工具出网（默认）；allowlist = 只允许列出的域名；
+# ask = 白名单内放行，其它逐次走审批。宿主自身出站（飞书/模型/agent-rag）
+# 不经 tools/pre-execute，不受此档位影响。可用 DSH_WFXM_NETWORK_MODE /
+# DSH_WFXM_NETWORK_ALLOWLIST 覆盖（仅任务子进程）。
+network:
+  mode: off
+  # 切到 allowlist / ask 时再填（精确域名或 *.example.com）：
+  # allowlist:
+  #   - registry.npmjs.org
+  #   - github.com
+  #   - '*.githubusercontent.com'
+
+# docs/25 G-3：沙箱失败闭锁。required=true 时，宿主未确认沙箱挂载
+# （DSH_WFXM_SANDBOX_AVAILABLE=1）就拒绝 write/edit/bash，而不是降级无沙箱执行。
+# 可用 DSH_WFXM_SANDBOX_REQUIRED=1/0 覆盖。
+sandbox:
+  required: false
+
 # 文件级前镜像（13 §3.4 粒度一）：write/edit 落盘前记录原文，供步级回滚。
 # roots 留空 = 复用 writeRoots；超过 inlineLimit 的内容外置到 contentDir。
 preimages:

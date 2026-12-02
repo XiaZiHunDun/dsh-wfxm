@@ -1,6 +1,7 @@
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createNtfyFromEnv, withQuietWindow, type NotifyPort } from '@dsh-wfxm/notify'
+import { registerBrowserTools } from './browser/tools.js'
 import { hostname } from 'node:os'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -639,4 +640,10 @@ export function apply(ctx: ContextLike): void {
     expectedPorts: inspection.expectedPorts,
     ...deliveryPort === undefined ? {} : { notifier: deliveryPort },
   })
+  // docs/25 F-1/F-2: opt-in browser tools in the same bundle; the profile has
+  // no browser adapter of its own and needs no new dependency.
+  if (process.env.DSH_WFXM_BROWSER === '1') {
+    registerBrowserTools(ctx)
+    ctx.logger?.info?.(`[browser] tools registered (profile=${process.env.DSH_WFXM_BROWSER_PROFILE ?? 'default'})`)
+  }
 }

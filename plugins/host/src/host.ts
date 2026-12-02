@@ -422,6 +422,20 @@ export interface HostTelemetryPort extends DiagTelemetryReader {
   close(): void
 }
 
+/**
+ * docs/25 D-1: optional transcript index. The host stays free of knowledge's
+ * tables; the composition root passes a port backed by the knowledge store.
+ */
+export interface SessionIndexPort {
+  indexTurn(input: {
+    sessionId: string
+    turnId: string
+    role: 'user' | 'assistant' | 'system'
+    text: string
+    projectId?: string | null
+  }): boolean
+}
+
 export interface WfxmHostOptions {
   /** Same `ops.sqlite` for ① and ⑤ (`schema_migrations` keeps them apart). */
   dbPath: string
@@ -482,6 +496,8 @@ export interface WfxmHostOptions {
    * file. Absent/null keeps inline text only.
    */
   spill?: { dir: string; thresholdChars?: number } | null
+  /** docs/25 D-1: best-effort transcript indexing; absent disables it. */
+  sessionIndex?: SessionIndexPort | null
   /** Slice R: long-task notices; `null` disables them, absent uses defaults. */
   progress?: HostProgressOptions | null
   /**
@@ -2228,7 +2244,41 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         ?? (turn.action === 'none' ? `ignored:${turn.reason}` : `decision:${turn.action}`),
       threadId: result.thread?.id ?? null,
       ...(turnEvidence === undefined ? {} : { evidenceRefs: turnEvidence }),
+      // docs/25 A-1: the prompt asset that produced this turn (model paths only).
+      ...(turn.promptVersion === undefined ? {} : { promptVersion: turn.promptVersion }),
     })
+
+    // docs/25 D-1: index the user turn and, when the front desk answered, the
+    // assistant reply. Best-effort: a transcript index failure must not fail the
+    // message or the task.
+    if (options.sessionIndex != null) {
+      const sessionId = result.thread?.id ?? result.inbox.id
+      const userText = textOf(input.content)
+      if (userText !== null && userText.trim() !== '') {
+        try {
+          options.sessionIndex.indexTurn({
+            sessionId,
+            turnId: result.inbox.id,
+            role: 'user',
+            text: userText,
+          })
+        } catch (error) {
+          logger?.warn?.(`session index (user) failed: ${messageOf(error)}`)
+        }
+      }
+      if (turn.action === 'reply' && turn.text.trim() !== '') {
+        try {
+          options.sessionIndex.indexTurn({
+            sessionId,
+            turnId: `${result.inbox.id}:reply`,
+            role: 'assistant',
+            text: turn.text,
+          })
+        } catch (error) {
+          logger?.warn?.(`session index (assistant) failed: ${messageOf(error)}`)
+        }
+      }
+    }
 
     // Deferred wake notice: the foreground answered without starting a task
     // (reply / reminder / none), so the refusal still needs its own line.

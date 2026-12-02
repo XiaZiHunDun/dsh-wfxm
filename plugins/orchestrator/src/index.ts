@@ -32,6 +32,28 @@ export {
 } from './foreground.js'
 export type { ConversationTurn, DecisionContextInput, ReminderPromptItem } from './prompt.js'
 export { buildDecisionPrompt } from './prompt.js'
+export {
+  PROMPT_PREFIX_TURN_PLACEHOLDER,
+  buildStablePrefixHash,
+  stablePrefixLines,
+  stablePrefixText,
+} from './prompt-prefix.js'
+export type { PromptAssetInfo } from './prompt-assets.js'
+export {
+  DECISION_PROMPT_ASSET_ID,
+  DECISION_PROMPT_ASSET_VERSION,
+  DECISION_PROMPT_HASH,
+  DECISION_PROMPT_STAMP,
+  PERSONA_ASSET_ID,
+  PERSONA_ASSET_VERSION,
+  decisionContractLines,
+  decisionPromptAssetText,
+  decisionRuleLines,
+  hashPromptText,
+  listPromptAssets,
+  personaPatchPath,
+  promptAssetStamp,
+} from './prompt-assets.js'
 export type {
   QuickAnswer,
   QuickAnswerOptions,

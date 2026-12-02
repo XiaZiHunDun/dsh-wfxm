@@ -26,6 +26,7 @@ import type { TaskStore, TaskSubmitPort } from '@dsh-wfxm/tasks'
 import { DEFAULT_MAX_INTENT_CHARS, parseDecision, type Decision, type DecisionRepeat } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { buildDecisionPrompt, type ConversationTurn } from './prompt.js'
+import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
 
 /**
@@ -74,7 +75,16 @@ export interface TodoPort {
   done(id: string): TodoView | null
 }
 
-export type ForegroundOutcome =
+/**
+ * docs/25 A-1: the prompt asset that produced a model decision. Present on every
+ * outcome derived from a decision run, including degraded ones; deterministic
+ * paths (quick answer, S1 rules) leave it absent.
+ */
+export interface PromptDecisionMeta {
+  promptVersion?: string
+}
+
+export type ForegroundOutcome = (
   | { action: 'task-created'; taskId: string; note?: string }
   | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
   | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: string }
@@ -103,6 +113,7 @@ export type ForegroundOutcome =
   | { action: 'todo-list'; items: TodoView[]; threadId: string; note?: string }
   | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
   | { action: 'none'; reason: string; note?: string }
+) & PromptDecisionMeta
 
 export interface ForegroundInput {
   result: IngestResult
@@ -329,7 +340,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
 
   function queue(result: IngestResult, taskId: string): ForegroundOutcome {
     const input = tasks.enqueueInput({ taskId, inboxId: result.inbox.id })
-    return { action: 'input-queued', taskId, inputId: input.id }
+    return { action: 'input-queued', taskId, inputId: input.id, promptVersion: DECISION_PROMPT_STAMP }
   }
 
   async function degrade(
@@ -344,7 +355,9 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       throw new Error(note)
     }
     const outcome = await options.fallback(input)
-    return { ...outcome, note }
+    // The rejection came from a decision run, so the version that produced the
+    // unusable output stays traceable even though the action is rule-derived.
+    return { ...outcome, note, promptVersion: DECISION_PROMPT_STAMP }
   }
 
   /** Slice BN: 只读提取，直接回话，不建任务、不写邮箱。 */
@@ -604,6 +617,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         threadId: thread.id,
         ...(decision.evidenceRefs === undefined ? {} : { evidenceRefs: decision.evidenceRefs }),
         note: `decision:${decision.action}`,
+        promptVersion: DECISION_PROMPT_STAMP,
       }
     }
 
@@ -621,21 +635,40 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         action: 'none',
         reason: decision.reason === undefined ? 'ignored' : `ignored:${decision.reason}`,
         note: 'decision:ignore',
+        promptVersion: DECISION_PROMPT_STAMP,
       }
     }
 
     if (decision.action === 'stop') {
       if (live === null) {
-        return { action: 'reply', text: '当前没有进行中的任务，无需停止。', threadId: thread.id, note: 'decision:stop' }
+        return {
+          action: 'reply',
+          text: '当前没有进行中的任务，无需停止。',
+          threadId: thread.id,
+          note: 'decision:stop',
+          promptVersion: DECISION_PROMPT_STAMP,
+        }
       }
       try {
         tasks.transition(live.id, { to: 'cancelled', summary: 'cancelled by owner' })
       } catch (error) {
         logger?.warn?.(`stop failed: ${error instanceof Error ? error.message : String(error)}`)
-        return { action: 'reply', text: '停止任务失败，请稍后再试。', threadId: thread.id, note: 'decision:stop' }
+        return {
+          action: 'reply',
+          text: '停止任务失败，请稍后再试。',
+          threadId: thread.id,
+          note: 'decision:stop',
+          promptVersion: DECISION_PROMPT_STAMP,
+        }
       }
       const intent = live.intent.length > 60 ? `${live.intent.slice(0, 60)}…` : live.intent
-      return { action: 'reply', text: `已停止任务：「${intent}」。`, threadId: thread.id, note: 'decision:stop' }
+      return {
+        action: 'reply',
+        text: `已停止任务：「${intent}」。`,
+        threadId: thread.id,
+        note: 'decision:stop',
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
     }
 
     // accept 是唯一的派单动作：行为与旧的 task 一致。
@@ -659,8 +692,13 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         projectId: result.project?.projectId ?? null,
       })
       return submitted.note === undefined
-        ? { action: 'task-created', taskId: submitted.taskId }
-        : { action: 'task-created', taskId: submitted.taskId, note: submitted.note }
+        ? { action: 'task-created', taskId: submitted.taskId, promptVersion: DECISION_PROMPT_STAMP }
+        : {
+            action: 'task-created',
+            taskId: submitted.taskId,
+            note: submitted.note,
+            promptVersion: DECISION_PROMPT_STAMP,
+          }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       return await degrade(

@@ -8,7 +8,11 @@ export {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
   NEED_INPUT_MARKER,
+  renderCompactionPatch,
+  resolveTaskCompaction,
+  spillToolResult,
 } from './executor.js'
+export type { TaskCompactionConfig } from './executor.js'
 export { BUILTIN_EXPERTS, createExpertExecutor } from './expert.js'
 export type {
   ExpertAdapter,

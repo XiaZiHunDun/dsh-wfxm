@@ -36,6 +36,31 @@ export {
 } from './tools.js'
 export type { SvcToolsDeps } from './tools.js'
 export {
+  BROWSER_TOOL_PORT,
+  BROWSER_TOOL_RISK,
+  BrowserError,
+  browserLockPath,
+  createBrowserService,
+  findChromium,
+  isBrowserLockStale,
+  isPrivateHost,
+  launchChromium,
+  registerBrowserTools,
+} from './browser/index.js'
+export type {
+  ActionInput,
+  ActionResult,
+  BrowserAction,
+  BrowserContextLike,
+  BrowserErrorCode,
+  BrowserService,
+  BrowserServiceOptions,
+  BrowserSession,
+  BrowserToolsDeps,
+  SnapshotOptions,
+  SnapshotResult,
+} from './browser/index.js'
+export {
   DEFAULT_CHECKLIST_ID,
   DEFAULT_THRESHOLDS,
   evaluate,

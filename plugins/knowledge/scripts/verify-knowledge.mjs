@@ -75,8 +75,10 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('memory_edges')
     && names.includes('project_aliases')
     && names.includes('memory_proposals')
+    && names.includes('session_turns')
+    && names.includes('session_turns_fts')
     && names.includes('schema_migrations')
-    && version.version === 4
+    && version.version === 6
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -92,6 +94,7 @@ await check('projects upsert / get / archive', () => {
     name: 'dsh-wfxm',
     rootPath: '/srv/dsh-wfxm',
     defaultExpert: 'ops',
+    verifyCmd: 'pnpm verify',
   })
   const byName = store.getProjectByName('dsh-wfxm')
   const archived = store.archiveProject(created.id)
@@ -100,6 +103,7 @@ await check('projects upsert / get / archive', () => {
   return created.id === updated.id
     && updated.rootPath === '/srv/dsh-wfxm'
     && byName?.defaultExpert === 'ops'
+    && byName?.verifyCmd === 'pnpm verify'
     && archived
     && visible === false
     && all
@@ -359,8 +363,8 @@ const { ctx, registered } = makeCtx()
 registerMemoryTools(ctx, { store, probe: createPathProbe(), now: () => now })
 const tools = new Map(registered.map((tool) => [tool.name, tool]))
 
-await check('registers eight tools with their risk baseline', () => {
-  return registered.length === 8
+await check('registers eleven tools with their risk baseline', () => {
+  return registered.length === 11
     && tools.has('mem_facts')
     && tools.has('mem_recall')
     && tools.has('mem_feedback')
@@ -369,6 +373,9 @@ await check('registers eight tools with their risk baseline', () => {
     && tools.has('mem_proposals')
     && tools.has('mem_resolve')
     && tools.has('mem_health')
+    && tools.has('mem_provider_health')
+    && tools.has('file_ref')
+    && tools.has('session_search')
     && MEMORY_TOOL_RISK.mem_facts === 'R0'
     && MEMORY_TOOL_RISK.mem_recall === 'R0'
     && MEMORY_TOOL_RISK.mem_feedback === 'R0'
@@ -377,6 +384,9 @@ await check('registers eight tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_proposals === 'R0'
     && MEMORY_TOOL_RISK.mem_resolve === 'R1'
     && MEMORY_TOOL_RISK.mem_health === 'R0'
+    && MEMORY_TOOL_RISK.mem_provider_health === 'R0'
+    && MEMORY_TOOL_RISK.file_ref === 'R0'
+    && MEMORY_TOOL_RISK.session_search === 'R0'
 })
 
 await check('local mem_remember accepts kind=preference (dsh owns it without agent-rag)', async () => {
@@ -977,9 +987,10 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 4
+  return version.version === 6
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
+    && upgraded?.verifyCmd === null
     && hit?.id === 'p-zeta'
 })
 

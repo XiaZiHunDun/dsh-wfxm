@@ -1,0 +1,185 @@
+/**
+ * docs/25 D-2 / D-3 / D-4: bounded file references, one injection budget, and
+ * an explicit memory-provider health signal.
+ *
+ * Run: node plugins/knowledge/scripts/verify-knowledge-context.mjs
+ */
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  DEFAULT_CONTEXT_BUDGET,
+  FileRefError,
+  createAgentRagProvider,
+  createLocalMemoryProvider,
+  createMemoryStore,
+  createPathProbe,
+  prepareFact,
+  readContextBudget,
+  readFileSnippet,
+  registerMemoryTools,
+  selectSnippets,
+  snippetKey,
+} from '../lib/index.js'
+
+let pass = 0
+let fail = 0
+async function check(name, fn) {
+  try {
+    const ok = await fn()
+    if (ok) {
+      pass += 1
+      console.log(`PASS  ${name}`)
+    } else {
+      fail += 1
+      console.log(`FAIL  ${name}`)
+    }
+  } catch (error) {
+    fail += 1
+    console.log(`FAIL  ${name} — ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'knowledge-context-'))
+const file = join(dir, 'sample.txt')
+writeFileSync(file, Array.from({ length: 200 }, (_, index) => `line ${index + 1}`).join('\n') + '\n')
+const binary = join(dir, 'blob.bin')
+writeFileSync(binary, Buffer.from([0x61, 0x00, 0x62, 0x63]))
+
+// ---- D-3 budget ----
+await check('default budget matches the owner decision (8 facts / 1200 chars / 3 segments / 80 lines)', () =>
+  DEFAULT_CONTEXT_BUDGET.factCount === 8
+  && DEFAULT_CONTEXT_BUDGET.factsChars === 1200
+  && DEFAULT_CONTEXT_BUDGET.fileSegments === 3
+  && DEFAULT_CONTEXT_BUDGET.fileLines === 80
+  && DEFAULT_CONTEXT_BUDGET.injectChars === 12000)
+await check('budget env overrides are read and validated', () => {
+  const budget = readContextBudget({
+    DSH_WFXM_CONTEXT_FACTS: '4',
+    DSH_WFXM_CONTEXT_FACTS_CHARS: '800',
+    DSH_WFXM_CONTEXT_FILE_SEGMENTS: '2',
+    DSH_WFXM_CONTEXT_FILE_LINES: '40',
+    DSH_WFXM_CONTEXT_INJECT_CHARS: '4000',
+  })
+  return budget.factCount === 4 && budget.factsChars === 800
+    && budget.fileSegments === 2 && budget.fileLines === 40 && budget.injectChars === 4000
+})
+await check('an invalid budget value falls back to the default', () =>
+  readContextBudget({ DSH_WFXM_CONTEXT_FACTS: 'abc' }).factCount === 8)
+
+// ---- D-2 file refs ----
+await check('a default snippet is capped at 80 lines with a path:start-end locator', () => {
+  const snippet = readFileSnippet({ path: file })
+  return snippet.startLine === 1 && snippet.endLine === 80
+    && snippet.totalLines === 200
+    && snippet.truncated === true
+    && snippet.locator === `${file}:1-80`
+    && snippet.text.split('\n').length === 80
+    && snippet.text.startsWith('line 1')
+})
+await check('startLine pages forward', () => {
+  const snippet = readFileSnippet({ path: file, startLine: 100 })
+  return snippet.startLine === 100 && snippet.endLine === 179 && snippet.locator === `${file}:100-179`
+})
+await check('a requested line count above the budget is capped', () => {
+  const snippet = readFileSnippet({ path: file, lines: 500 })
+  return snippet.endLine === 80
+})
+await check('a short read is not marked truncated', () => {
+  const snippet = readFileSnippet({ path: file, startLine: 195 })
+  return snippet.endLine === 200 && snippet.truncated === false
+})
+await check('a missing file is refused', () => {
+  try {
+    readFileSnippet({ path: join(dir, 'nope.txt') })
+    return false
+  } catch (error) {
+    return error instanceof FileRefError && error.code === 'not-found'
+  }
+})
+await check('a binary file is refused', () => {
+  try {
+    readFileSnippet({ path: binary })
+    return false
+  } catch (error) {
+    return error instanceof FileRefError && error.code === 'binary'
+  }
+})
+await check('startLine beyond the file is refused', () => {
+  try {
+    readFileSnippet({ path: file, startLine: 999 })
+    return false
+  } catch (error) {
+    return error instanceof FileRefError && error.code === 'invalid-range'
+  }
+})
+await check('snippetKey de-duplicates the same absolute range', () => {
+  const left = readFileSnippet({ path: file, startLine: 10 })
+  const right = readFileSnippet({ path: file, startLine: 10, lines: 5 })
+  // Different ranges are different keys; identical ranges match.
+  const same = readFileSnippet({ path: file, startLine: 10 })
+  return snippetKey(left) === snippetKey(same) && snippetKey(left) !== snippetKey(right)
+})
+await check('selectSnippets caps at three segments and drops duplicates', () => {
+  const one = readFileSnippet({ path: file, startLine: 1 })
+  const two = readFileSnippet({ path: file, startLine: 100 })
+  const three = readFileSnippet({ path: file, startLine: 130 })
+  const four = readFileSnippet({ path: file, startLine: 160 })
+  const picked = selectSnippets([one, one, two, three, four])
+  return picked.length === 3 && picked.map(snippetKey)[1] === snippetKey(two)
+})
+
+// ---- D-4 provider health ----
+await check('the local provider reports healthy', async () => {
+  const store = createMemoryStore(join(dir, 'local.sqlite'))
+  const provider = createLocalMemoryProvider({ store })
+  const health = await provider.health()
+  store.close()
+  return health.ok === true && health.provider === 'local' && health.degraded === false
+})
+await check('an unreachable agent-rag provider is degraded, not silent', async () => {
+  const provider = createAgentRagProvider(
+    { url: 'http://127.0.0.1:9', token: 't', owner: 'o', maxChars: 100, timeoutMs: 50 },
+    async () => { throw new Error('connect ECONNREFUSED') },
+  )
+  const health = await provider.health()
+  const block = await provider.context({})
+  return health.ok === false && health.degraded === true
+    && block.text === null
+    && typeof block.degradedReason === 'string'
+    && block.degradedReason.includes('unavailable')
+})
+
+// ---- tools ----
+await check('tools cap recall at the fact budget and expose file_ref / provider health', async () => {
+  const store = createMemoryStore(join(dir, 'tools.sqlite'))
+  const now = new Date('2026-12-02T00:00:00.000Z')
+  for (let index = 0; index < 12; index += 1) {
+    store.insertFact(prepareFact({
+      subject: `subject-${index}`,
+      predicate: 'note',
+      value: `value-${index}`,
+      kind: 'environment',
+      source: 'observed',
+      evidence: { probe: 'note', value: `value-${index}` },
+    }, now).fact)
+  }
+  const registered = []
+  registerMemoryTools(
+    { tools: { register: (tool) => registered.push(tool) } },
+    { store, probe: createPathProbe(), now: () => now, env: {} },
+  )
+  const tools = new Map(registered.map((tool) => [tool.name, tool]))
+  const recall = await tools.get('mem_recall').execute({ query: '' })
+  const snippet = await tools.get('file_ref').execute({ path: file, startLine: 5 })
+  const health = await tools.get('mem_provider_health').execute({})
+  store.close()
+  return recall.total === 8
+    && recall.hits.length === 8
+    && snippet.locator === `${file}:5-84`
+    && health.ok === true
+})
+
+rmSync(dir, { recursive: true, force: true })
+console.log(`\n${pass} passed · ${fail} failed`)
+if (fail > 0) process.exit(1)

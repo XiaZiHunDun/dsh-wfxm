@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { redactDeep } from '@dsh-wfxm/redact'
 import { createApprovalStore, type ApprovalStore } from './approval/store.js'
 import { createAuditStore, type AuditStore } from './audit/store.js'
+import { sha256Hex, stableStringify } from './audit/canonical.js'
 import { toAuditFields, type SessionEventLike, type SessionLike } from './audit/events.js'
 import { installConcurrency } from './concurrency/guard.js'
 import { guardPreimages } from './preimage/hook.js'
 import { createEnvTaskContextResolver, setTaskContextResolver } from './preimage/task-context.js'
 import { loadPolicy, policyPath } from './policy/config.js'
+import { evaluateNetwork } from './policy/network.js'
 import { evaluate } from './policy/rules.js'
 import { createDecisionStore } from './policy/store.js'
 import { createGrantStore } from './grants/store.js'
@@ -27,10 +30,17 @@ export const name = 'dsh-wfxm-governance'
  * 卡片只是视图（AR10）；决策与 nonce 一次性消费都在这里。
  */
 export { createApprovalStore } from './approval/store.js'
-export { loadPolicy, policyPath } from './policy/config.js'
+export { loadPolicy, parseNetworkMode, policyPath } from './policy/config.js'
 export type { Policy, ProjectToolPolicy } from './policy/config.js'
 export { evaluate } from './policy/rules.js'
 export type { PolicyVerdict } from './policy/rules.js'
+export { analyzeCommand, evaluateNetwork, isAllowlisted, isPrivateHost } from './policy/network.js'
+export type {
+  CommandNetworkAnalysis,
+  NetworkMode,
+  NetworkPolicy,
+  NetworkVerdict,
+} from './policy/network.js'
 export type {
   AnswerApprovalInput,
   AnswerCode,
@@ -242,18 +252,67 @@ export function apply(ctx: ContextLike): void {
     // E3: the executor stamps the task's project; sessions without one are
     // unaffected (chat / web keep the pre-E3 behaviour).
     const projectId = process.env.DSH_WFXM_PROJECT_ID?.trim() || undefined
+    const inputDigest = createHash('sha256')
+      .update(JSON.stringify(exec.arguments ?? null))
+      .digest('hex')
     const result = evaluate(policy, exec.name, exec.arguments, projectId)
     decisions.record({
       correlationId: exec.callId,
       ruleId: result.rule,
       rulesetVersion: String(policy.version),
-      inputDigest: createHash('sha256').update(JSON.stringify(exec.arguments ?? null)).digest('hex'),
+      inputDigest,
       verdict: result.verdict,
       reason: result.reason,
     })
     if (result.verdict !== 'allow') {
       return { kind: 'deny', reason: result.reason ?? result.rule }
     }
+
+    // docs/25 G-1: the egress tier governs task-child tools only. The host's
+    // own outbound (Feishu / model / agent-rag) never reaches this hook, so it
+    // is not affected by `off`.
+    const taskId = process.env.DSH_WFXM_TASK_ID?.trim() ?? ''
+    if (taskId !== '') {
+      const network = evaluateNetwork(policy.network, exec.name, exec.arguments)
+      if (network !== null && network.verdict !== 'allow') {
+        decisions.record({
+          correlationId: exec.callId,
+          ruleId: network.rule,
+          rulesetVersion: String(policy.version),
+          inputDigest,
+          verdict: network.verdict,
+          reason: network.reason,
+        })
+        // AR15: an egress denial that cannot be audited is not allowed to
+        // proceed. A failed append therefore turns into a deny, never a pass.
+        try {
+          store.append({
+            sessionId: null,
+            sessionSeq: null,
+            time: Date.now(),
+            actorId: 'governance:network',
+            action: network.verdict === 'ask' ? 'network/ask' : 'network/deny',
+            target: network.host === null ? exec.name : `${exec.name}:${network.host}`,
+            correlationId: exec.callId,
+            payloadDigest: sha256Hex(stableStringify(redactDeep({
+              mode: network.mode,
+              tool: exec.name,
+              host: network.host,
+              rule: network.rule,
+              args: exec.arguments,
+            }).value)),
+          })
+        } catch (error) {
+          ctx.logger?.error?.(
+            `[governance] network audit failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          return { kind: 'deny', reason: `${network.reason}（审计写入失败，已拒绝）` }
+        }
+        if (network.verdict === 'ask') return { kind: 'ask', reason: network.reason }
+        return { kind: 'deny', reason: network.reason }
+      }
+    }
+
     if (snapshots !== null) {
       // 13 §3.4 粒度一: previous bytes before the write; failure denies the call.
       const guard = guardPreimages({
