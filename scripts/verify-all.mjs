@@ -109,6 +109,7 @@ const SUITES = [
   { name: 'eval-loop', file: 'scripts/verify-eval-loop.mjs', ci: true },
   { name: 'serve', file: 'scripts/verify-serve.mjs', ci: true },
   { name: 'service', file: 'scripts/verify-service.mjs', ci: true },
+  { name: 'lsp-profile', file: 'scripts/verify-lsp-profile.mjs', ci: true },
   { name: 'web', file: 'scripts/verify-web.mjs', ci: true },
 ]
 

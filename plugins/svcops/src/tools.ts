@@ -628,8 +628,8 @@ export function apply(ctx: ContextLike): void {
   const unitControl = process.env.DSH_WFXM_UNIT_CONTROL?.trim()
   const controlCommand = unitControl === undefined || unitControl === '' ? undefined : unitControl.split(/\s+/)
   ctx.logger?.info?.(controlCommand === undefined
-    ? '[svcops] unit writes call systemctl directly (works only when running as root)'
-    : `[svcops] unit writes via ${controlCommand.join(' ')}`)
+    ? '[svcops] unit writes call systemctl directly (root only); rootless deployments use `node scripts/service.mjs`'
+    : `[svcops] unit writes via ${controlCommand.join(' ')}（helper 未运行时写操作返回 unavailable）`)
   registerSvcTools(ctx, {
     adapters: [
       controlCommand === undefined ? createSystemdAdapter() : createSystemdAdapter({ controlCommand }),

@@ -125,6 +125,11 @@ export function isManagedUnit(unit: string, prefix: string = DEFAULT_UNIT_PREFIX
 
 function classifyFailure(stderr: string): SvcOpsErrorCode {
   const text = stderr.toLowerCase()
+  // Rootless deployments keep managed units disabled, so the helper socket is
+  // the first thing that disappears; report it as unavailable, not upstream.
+  if (text.includes('unit-control') && /enoent|econnrefused|eacces|connect|socket/.test(text)) {
+    return 'unavailable'
+  }
   if (text.includes('not found') || text.includes('could not be found') || text.includes('no such')) {
     return 'not-found'
   }
@@ -136,6 +141,10 @@ function classifyFailure(stderr: string): SvcOpsErrorCode {
   }
   return 'upstream'
 }
+
+/** Rootless deployments have no root-side helper; point at the user supervisor. */
+export const ROOTLESS_CONTROL_HINT =
+  'unit 写操作需要 root 侧 dsh-wfxm-unit-control helper；无 root 部署下不可用，请用 `node scripts/service.mjs status|restart` 管理用户级 supervisor'
 
 function parseUnitLine(line: string): ServiceInfo | null {
   const parts = line.trim().split(/\s+/)
@@ -187,10 +196,10 @@ export function createSystemdAdapter(options: SystemdAdapterOptions = {}): SvcOp
   async function controlUnit(action: SvcAction, unit: string): Promise<void> {
     const result = await runner.run([...control, action, unit], { timeoutMs: actionTimeoutMs })
     if (result.code !== 0) {
-      throw new SvcOpsError(
-        classifyFailure(result.stderr),
-        result.stderr.trim() || `${control.join(' ')} ${action} exited ${result.code}`,
-      )
+      const code = classifyFailure(result.stderr)
+      const detail = result.stderr.trim() || `${control.join(' ')} ${action} exited ${result.code}`
+      const hint = code === 'unavailable' && /unit-control/i.test(result.stderr) ? `；${ROOTLESS_CONTROL_HINT}` : ''
+      throw new SvcOpsError(code, `${detail}${hint}`)
     }
   }
 

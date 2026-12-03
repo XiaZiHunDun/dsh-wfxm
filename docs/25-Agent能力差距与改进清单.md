@@ -61,7 +61,7 @@
 |---|---|---|---|---|---|
 | B-1 | 写后验证 | **已落地（2026-12-02）**：[post-write.ts](../plugins/executor/src/post-write.ts) 在成功且工作区出现代码变更后运行项目 `verifyCmd`（⑥ `projects.verify_cmd`）或 `package.json` 已有的 `lint` / `typecheck` / `test`；失败摘要回灌并自动修复 1 次，仍失败转 failed（owner 回执即 attention），开关 `DSH_WFXM_POST_WRITE_VERIFY` | 已完成 | `verify-executor` 新增 4 条用例（通过 / 修复 / 终止 / 无代码变更不触发） |
 | B-2 | 代码评审流程 | **已落地（2026-12-02）**：`.agents/skills/code-review/SKILL.md` 固定只读 `git diff`/`gh pr diff` 与 `What/Good/Bad/Ugly/Tests` 五段输出；不切分支、不改文件、不提交 | 已完成 | P1（完成） | `verify-skills` 校验五段标题与只读约束 |
-| B-3 | LSP 诊断 | **部分启用（2026-12-03）**：overlay 已合并进 `~/.dsh/profiles/headless/cordis.patch.yml`，`@deepseek-ai/dsh-lsp*@0.2.1-rc.2` + `typescript@5.9.3` 已装；`tool-lsp` 提供 definition/references/implementation/hover，但**没有 diagnostics 操作**，类型错误仍需 `tsc`/`verifyCmd`。executor 的 `--json` 不支持 `--patch`，所以必须走 profile 合并 | 若上游补 diagnostics，再接入写后自动诊断 | P2（部分） | 任务 `01a23a99…` 在合并后正常完成；LSP 四操作可用，TS2322 由 tsc 兜底 |
+| B-3 | LSP 诊断 | **部分启用（2026-12-03）**：overlay 已合并进 `~/.dsh/profiles/headless/cordis.patch.yml`，`@deepseek-ai/dsh-lsp*@0.2.1-rc.2` + `typescript@5.9.3` 已装；`tool-lsp` 提供 definition/references/implementation/hover，但**没有 diagnostics 操作**，类型错误仍需 `tsc`/`verifyCmd`。executor 的 `--json` 不支持 `--patch`，所以必须走 profile 合并。安装已脚本化：`node scripts/install-lsp-profile.mjs [--install]` 固定依赖版本、幂等追加 patch（带 `.bak-lsp-*` 备份）、语言服务器用绝对路径 | 若上游补 diagnostics，再接入写后自动诊断 | P2（部分） | 任务 `01a23a99…` 在合并后正常完成；LSP 四操作可用，TS2322 由 tsc 兜底；`verify-lsp-profile` 7 例 |
 | B-4 | 仓库地图 / 符号索引 | 明确 deferred | 暂不做；等 B-1/B-2 稳定后评估 | P2 | — |
 | B-5 | 外部代码分析 MCP | **决策（2026-12-03）：不引入通用 lint/静态分析 MCP**。现有 `tsc`/项目 `verifyCmd`/写后校验已覆盖交付门禁；新增 MCP 会扩大信任面与常驻进程，收益低于维护成本 | 项目需要时在 `projects` 登记 `verifyCmd`，不接第三方 server | P2（决策完成） | 不新增常驻 MCP；单项目命令可配置 |
 
@@ -170,8 +170,8 @@
 | 3 | `@reboot` 自愈 | 已装用户 crontab `@reboot`，未真重启 | 等条件：下次重启窗口 | 重启后 `service.mjs status` 为 running/ready，无需人工 |
 | 4 | 真机验收清单（[06 §六](06-风险与待验证.md)） | 审批卡片点击、看详情只读、R2/R3、拒绝、日报推送与去重、`/diag`、工具缺失启动提示、Web 审批 | 现在可做（飞书网页/客户端操作） | 逐条点过并记录结果 |
 | 5 | H-4 >1MB 图片 offload 驱逐 | 小图已通过；spill 驱逐未抽测 | 现在可做 | 大图任务仍能读图，轨迹出现 offload/驱逐且正文不被撑爆 |
-| 6 | LSP profile 安装脚本化 | 当前主机为手工合并 `cordis.patch.yml` | 现在可做（纯代码） | 新机执行一个脚本即可复现 B-3 部分启用 |
-| 7 | `svcops` 与无 root 的边界 | 写操作仍走 root helper（systemd 链路），无 root 安装下未验证 | 现在可做（分析 + 文档） | 明确无 root 时哪些 svcops 写操作不可用，并给出提示 |
+| 6 | LSP profile 安装脚本化 | **已完成（2026-12-03）**：`scripts/install-lsp-profile.mjs` 固定三个 LSP 包版本、幂等追加 patch、自动备份、绝对命令路径；`--install` 走 pnpm，`--dry-run` 可预演 | 已收口 | 新机 `node scripts/install-lsp-profile.mjs --install` 即可复现；`verify-lsp-profile` 7 例 |
+| 7 | `svcops` 与无 root 的边界 | **已完成（2026-12-03）**：写操作在 helper socket 不存在时返回 `unavailable`，并提示用 `node scripts/service.mjs status/restart` 管理用户级 supervisor；读操作仍可用 systemd/docker | 已收口 | 无 root 下写操作有明确提示；`verify-svcops` 25 例（新增 1 例） |
 
 ---
 
@@ -257,3 +257,5 @@
 | 2026-12-03 | B-3 部分启用：overlay 合并进 headless profile（`@deepseek-ai/dsh-lsp*@0.2.1-rc.2` + `typescript@5.9.3`）；`tool-lsp` 无 diagnostics，仅 definition/references/implementation/hover，类型错误仍走 tsc |
 | 2026-12-03 | H-4 真机通过：任务 `01a23a8a-a43c…` 用 `read_image` 准确描述苹果/香蕉/白盘/木桌；发现直接读 `attachments/` 被允许根拦截，模型自动复制+缩放后读取 |
 | 2026-12-03 | 决策收口：A-5 前台不装配六块；B-5 不引入通用代码分析 MCP；I-4 admin profile 保持 opt-in 不应用 |
+| 2026-12-03 | B-3 安装脚本化：`scripts/install-lsp-profile.mjs`（幂等接线 + 备份 + `--dry-run`/`--install`）；`verify-lsp-profile` 7 例，`verify-all` 77 套件 |
+| 2026-12-03 | `svcops` 无 root 边界：helper socket 缺失映射 `unavailable` 并提示 `scripts/service.mjs`；启动日志标注边界；`verify-svcops` 25 例 |

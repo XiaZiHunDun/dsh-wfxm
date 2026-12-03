@@ -170,6 +170,25 @@ await check('写操作走 controlCommand，读操作仍走 systemctl', async () 
     && seen.some((key) => key.startsWith('systemctl show dsh-wfxm-managed-api.service'))
 })
 
+await check('control helper 不在时写操作返回 unavailable，并提示 service.mjs', async () => {
+  const rootless = createSystemdAdapter({
+    runner: {
+      async run() {
+        return { code: 1, stdout: '', stderr: 'unit-control: connect ENOENT /run/dsh-wfxm/unit-control.sock' }
+      },
+    },
+    controlCommand: ['/usr/local/libexec/dsh-wfxm-unit-client'],
+  })
+  try {
+    await rootless.restart('dsh-wfxm-managed-api.service')
+    return false
+  } catch (error) {
+    return error instanceof SvcOpsError
+      && error.code === 'unavailable'
+      && error.message.includes('scripts/service.mjs')
+  }
+})
+
 await check('CD suggestions: data integrity first, budget threshold, max 3', () => {
   const candidates = [
     { ruleId: 'disk-pressure', itemId: 'disk', target: 'h', status: 'warn', observed: '91%' },
