@@ -810,6 +810,14 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       let child
       try {
         const dshArgs = ['--profile', profile, '--json']
+        // docs/25 B-3: optional host overlays (e.g. lsp-headless) without
+        // editing the shared headless profile. Colon-separated paths.
+        for (const patchPath of (env.DSH_WFXM_HEADLESS_PATCH ?? '')
+          .split(':')
+          .map((item) => item.trim())
+          .filter((item) => item !== '')) {
+          dshArgs.push('--patch', patchPath)
+        }
         if (compaction !== null) {
           // One deterministic path per attempt; the child reads it at bootstrap.
           const patchPath = join(tmpdir(), `dsh-wfxm-compact-${task.id}-${hooks.attempt}.yml`)

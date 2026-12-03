@@ -1050,6 +1050,25 @@ await check('C3: compaction overlay renders a patch-list and env overrides optio
   return true
 })
 
+// ---- docs/25 B-3: headless overlay patches --------------------------------------------
+
+const argsFile = join(dir, 'dsh-args.json')
+await check('B-3: DSH_WFXM_HEADLESS_PATCH passes --patch overlays', async () => {
+  const task = makeTask()
+  const report = await makeWorker({
+    STUB_MODE: 'ok',
+    STUB_OUTFILE: join(dir, 'args-out.txt'),
+    STUB_ARGS_FILE: argsFile,
+    DSH_WFXM_HEADLESS_PATCH: '/tmp/lsp.yml:/tmp/extra.yml',
+  }).runOnce()
+  const args = JSON.parse(readFileSync(argsFile, 'utf8'))
+  const patches = args.flatMap((item, index) => (item === '--patch' ? [args[index + 1]] : []))
+  return report.outcome === 'succeeded'
+    && store.getTask(task.id)?.status === 'succeeded'
+    && patches.includes('/tmp/lsp.yml')
+    && patches.includes('/tmp/extra.yml')
+})
+
 // ---- teardown ---------------------------------------------------------------------------
 
 store.close()

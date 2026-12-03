@@ -9,6 +9,10 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 const mode = process.env.STUB_MODE ?? 'ok'
 const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
 
+if (process.env.STUB_ARGS_FILE !== undefined) {
+  writeFileSync(process.env.STUB_ARGS_FILE, JSON.stringify(process.argv.slice(2)))
+}
+
 let input = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {
