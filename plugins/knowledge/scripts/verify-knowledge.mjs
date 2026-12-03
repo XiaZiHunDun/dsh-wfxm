@@ -81,7 +81,7 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('capability_audit')
     && names.includes('capability_proposals')
     && names.includes('schema_migrations')
-    && version.version === 8
+    && version.version === 9
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -978,6 +978,9 @@ await check('a v1 memory database upgrades to the latest schema', () => {
     );
     INSERT INTO projects(id, name, root_path, rules_doc, default_expert, created_at, archived_at)
       VALUES ('p-zeta', 'zeta', '/srv/zeta', NULL, NULL, datetime('now'), NULL);
+    -- A real v1 database predates capability_proposals. Dropping it keeps the
+    -- replay honest: 008 recreates the table, then 009 adds its two columns.
+    DROP TABLE capability_proposals;
     DELETE FROM schema_migrations WHERE module = 'memory' AND version > 1;
   `)
   raw.close()
@@ -990,7 +993,7 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 8
+  return version.version === 9
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
     && upgraded?.verifyCmd === null

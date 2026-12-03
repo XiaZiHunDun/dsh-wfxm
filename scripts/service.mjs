@@ -15,14 +15,17 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
+  renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -72,7 +75,9 @@ const lockPath = resolve(env['DSH_WFXM_LOCK'] ?? join(dataDir, 'serve.lock'))
 const readinessPath = resolve(env['DSH_WFXM_READINESS'] ?? join(dataDir, 'readiness'))
 const logPath = resolve(env['DSH_WFXM_SERVICE_LOG'] ?? join(dataDir, 'serve.log'))
 const nodeBin = env['DSH_WFXM_NODE_BIN'] ?? process.execPath
-const serveEntry = join(repoRoot, 'scripts', 'serve.mjs')
+const serveEntry = resolve(env['DSH_WFXM_SERVE_ENTRY'] ?? join(repoRoot, 'scripts', 'serve.mjs'))
+const supervisorPath = resolve(env['DSH_WFXM_SUPERVISOR_STATE'] ?? join(dataDir, 'supervisor.json'))
+const serviceEntry = fileURLToPath(import.meta.url)
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
@@ -92,6 +97,28 @@ function isAlive(pid) {
   } catch (error) {
     return error?.code === 'EPERM'
   }
+}
+
+/** Atomic: `status` must never observe a half-written supervisor state. */
+function writeSupervisor(state) {
+  mkdirSync(dirname(supervisorPath), { recursive: true })
+  const tmp = `${supervisorPath}.${process.pid}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+  renameSync(tmp, supervisorPath)
+}
+
+function readSupervisor() {
+  try {
+    const value = JSON.parse(readFileSync(supervisorPath, 'utf8'))
+    return typeof value?.pid === 'number' ? value : null
+  } catch {
+    return null
+  }
+}
+
+function aliveSupervisor() {
+  const state = readSupervisor()
+  return state !== null && isAlive(state.pid) ? state : null
 }
 
 function readReadiness() {
@@ -137,7 +164,19 @@ function tailLog(lines) {
 }
 
 function status() {
+  const supervisor = aliveSupervisor()
   const holder = readLock()
+  const ready = readReadiness()
+  if (supervisor !== null) {
+    process.stdout.write(
+      `running supervisor ${supervisor.pid} child ${supervisor.childPid ?? 'starting'} ` +
+        `restarts ${supervisor.restarts ?? 0}`,
+    )
+    if (holder !== null && isAlive(holder.pid)) process.stdout.write(` pid ${holder.pid}`)
+    if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
+    process.stdout.write(` (${dataDir})\n`)
+    return 0
+  }
   if (holder === null) {
     process.stdout.write(`not running (${dataDir})\n`)
     return 1
@@ -146,8 +185,7 @@ function status() {
     process.stdout.write(`not running (stale lock pid ${holder.pid})\n`)
     return 1
   }
-  const ready = readReadiness()
-  process.stdout.write(`running pid ${holder.pid}`)
+  process.stdout.write(`running pid ${holder.pid} (direct)`)
   if (holder.startedAt) process.stdout.write(` since ${holder.startedAt}`)
   if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
   process.stdout.write(`\n`)
@@ -163,7 +201,7 @@ async function waitUntil(predicate, timeoutMs, stepMs = 100) {
   return false
 }
 
-async function start() {
+async function startDirect() {
   const timeoutMs = Number(option('timeout', '60000'))
   if (!assertNode24()) return 1
   const holder = readLock()
@@ -208,7 +246,180 @@ async function start() {
   return 0
 }
 
+async function startSupervised() {
+  const timeoutMs = Number(option('timeout', '60000'))
+  if (!assertNode24()) return 1
+  const supervisor = aliveSupervisor()
+  if (supervisor !== null) {
+    process.stdout.write(`already supervised pid ${supervisor.pid}\n`)
+    return 0
+  }
+  const holder = readLock()
+  if (holder !== null && isAlive(holder.pid)) {
+    process.stdout.write(`already running pid ${holder.pid} (direct)\n`)
+    return 0
+  }
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(dirname(logPath), { recursive: true })
+  // A readiness file from an earlier run must not make `start` look ready
+  // before the supervisor's first child passes its own eight startup steps.
+  rmSync(readinessPath, { force: true })
+  rmSync(supervisorPath, { force: true })
+  const child = spawn(nodeBin, [serviceEntry, 'supervise'], {
+    cwd: repoRoot,
+    env,
+    detached: true,
+    stdio: 'ignore',
+  })
+  child.unref()
+  const ready = await waitUntil(() => {
+    const state = readSupervisor()
+    return state?.pid === child.pid && readReadiness() !== null
+  }, timeoutMs)
+  if (!ready) {
+    process.stdout.write(`supervisor did not become ready after ${timeoutMs}ms -> ${logPath}\n`)
+    return 1
+  }
+  const state = readSupervisor()
+  process.stdout.write(
+    `supervised pid ${state?.pid ?? child.pid} child ${state?.childPid ?? 'starting'} (${dataDir})\n`,
+  )
+  return 0
+}
+
+async function start() {
+  return args.includes('--supervise') ? startSupervised() : startDirect()
+}
+
+/**
+ * Supervise `serve.mjs` without systemd: restart on unexpected exit with
+ * exponential backoff, and stop the child gracefully on SIGTERM/SIGINT.
+ * Exit code 3 means another instance already holds `serve.lock`; retrying would
+ * only flap, so the supervisor gives up and reports the same code.
+ */
+async function supervise() {
+  if (!assertNode24()) return 1
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(dirname(logPath), { recursive: true })
+  mkdirSync(dirname(supervisorPath), { recursive: true })
+  const state = {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    childPid: null,
+    restarts: 0,
+    dataDir,
+  }
+  writeSupervisor(state)
+  const logFd = openSync(logPath, 'a')
+  let stopping = false
+  let child = null
+  let exit = null
+
+  const stopChild = async () => {
+    if (child === null || !isAlive(child.pid)) return
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      // The child may exit between the liveness check and the signal.
+    }
+    const deadline = Date.now() + 30_000
+    while (isAlive(child.pid) && Date.now() < deadline) await sleep(100)
+    if (isAlive(child.pid)) {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // Same race as above.
+      }
+    }
+  }
+  const finish = async (code) => {
+    await stopChild()
+    rmSync(supervisorPath, { force: true })
+    closeSync(logFd)
+    return code
+  }
+  const onSignal = () => {
+    stopping = true
+    if (child !== null) {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // The loop observes `stopping` and performs the final wait.
+      }
+    }
+  }
+  process.on('SIGTERM', onSignal)
+  process.on('SIGINT', onSignal)
+
+  const launch = () => {
+    exit = null
+    child = spawn(nodeBin, [serveEntry], {
+      cwd: repoRoot,
+      env,
+      stdio: ['ignore', logFd, logFd],
+    })
+    state.childPid = child.pid ?? null
+    writeSupervisor(state)
+    child.once('exit', (code, signal) => {
+      exit = { code, signal }
+    })
+  }
+
+  launch()
+  while (true) {
+    while (exit === null && !stopping) await sleep(100)
+    if (stopping) return finish(0)
+    const code = exit.code
+    if (code === 3) {
+      appendFileSync(logPath, `${new Date().toISOString()} supervise:already-running\n`)
+      return finish(3)
+    }
+    // The previous child's readiness must not mask the restart window.
+    rmSync(readinessPath, { force: true })
+    state.restarts += 1
+    writeSupervisor(state)
+    const delay = Math.min(1000 * 2 ** (state.restarts - 1), 30_000)
+    appendFileSync(
+      logPath,
+      `${new Date().toISOString()} supervise:restart ${state.restarts} in ${delay}ms ` +
+        `(exit ${code ?? exit.signal})\n`,
+    )
+    const deadline = Date.now() + delay
+    while (!stopping && Date.now() < deadline) await sleep(100)
+    if (stopping) return finish(0)
+    launch()
+  }
+}
+
 async function stop() {
+  const supervisor = aliveSupervisor()
+  if (supervisor !== null) {
+    process.kill(supervisor.pid, 'SIGTERM')
+    const stopped = await waitUntil(() => !isAlive(supervisor.pid), 35_000, 200)
+    if (!stopped) {
+      process.stdout.write(`stop timed out, sending SIGKILL to supervisor ${supervisor.pid}\n`)
+      try {
+        process.kill(supervisor.pid, 'SIGKILL')
+      } catch {
+        // The supervisor may exit between the timeout and the kill.
+      }
+      await waitUntil(() => !isAlive(supervisor.pid), 5_000, 100)
+    }
+    // The supervisor stops its child during the same signal; this is only a
+    // last resort if the child outlived it.
+    const lingering = readLock()
+    if (lingering !== null && isAlive(lingering.pid)) {
+      try {
+        process.kill(lingering.pid, 'SIGKILL')
+      } catch {
+        // Same race as above.
+      }
+      await waitUntil(() => !isAlive(lingering.pid), 5_000, 100)
+    }
+    rmSync(supervisorPath, { force: true })
+    process.stdout.write(`stopped supervisor ${supervisor.pid}\n`)
+    return 0
+  }
   const holder = readLock()
   if (holder === null) {
     process.stdout.write(`not running (${dataDir})\n`)
@@ -263,6 +474,7 @@ function usage() {
     [
       'usage: node scripts/service.mjs <start|stop|restart|status|logs|run> [options]',
       '',
+      '  --supervise        start a supervisor that restarts serve.mjs on exit',
       '  --env-file <path>  KEY=VALUE file (default: .wfxm/serve.env if present)',
       '  --timeout <ms>     start readiness timeout (default 60000)',
       '  --lines <n>        logs tail lines (default 100)',
@@ -279,9 +491,12 @@ function usage() {
 const handlers = {
   start,
   stop,
+  supervise,
   restart: async () => {
+    const useSupervisor = args.includes('--supervise') || aliveSupervisor() !== null
     const code = await stop()
-    return code === 0 ? start() : code
+    if (code !== 0) return code
+    return useSupervisor ? startSupervised() : startDirect()
   },
   status,
   logs,

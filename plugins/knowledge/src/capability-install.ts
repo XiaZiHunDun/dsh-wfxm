@@ -215,6 +215,8 @@ export interface ProposeSkillInstallInput {
   actor?: string
   root?: string
   now?: Date
+  /** docs/25 I-5c: task thread that owns the conversation (for approval cards). */
+  taskId?: string | null
 }
 
 export interface ProposeSkillInstallResult {
@@ -279,6 +281,7 @@ export function proposeSkillInstall(
     actor,
     detail: { files: tree.files.length, bytes: tree.bytes, version, path: sourceDir },
     expiresAt,
+    taskId: input.taskId ?? null,
   })
   store.appendCapabilityAudit({
     action: 'install',
@@ -318,6 +321,85 @@ export function decideCapabilityProposal(
     detail: { phase: status, proposalId },
   })
   return store.getCapabilityProposal(proposalId) as CapabilityProposal
+}
+
+export interface CapabilityApprovalDecisionInput {
+  proposalId: string
+  decision: 'approved' | 'rejected'
+  actor: string
+  root: string
+  policy: CapabilityInstallPolicy
+  now?: Date
+}
+
+export interface CapabilityApprovalDecisionResult {
+  ok: boolean
+  code: 'installed' | 'rejected' | 'not-found' | 'not-pending' | 'install-failed'
+  proposal: CapabilityProposal | null
+  message: string
+}
+
+/**
+ * docs/25 I-5c: the Feishu card's decision, applied on the host.
+ *
+ * `approve` decides then installs; `reject` only decides. A repeated click is
+ * `not-pending` rather than an error. A failed install leaves the proposal in
+ * `approved` so `capability-install.mjs install` can retry it manually.
+ */
+export function applyCapabilityApprovalDecision(
+  store: MemoryStore,
+  input: CapabilityApprovalDecisionInput,
+): CapabilityApprovalDecisionResult {
+  const proposal = store.getCapabilityProposal(input.proposalId)
+  if (proposal === null) {
+    return {
+      ok: false,
+      code: 'not-found',
+      proposal: null,
+      message: `提案不存在：${input.proposalId}`,
+    }
+  }
+  if (proposal.status !== 'pending') {
+    return {
+      ok: false,
+      code: 'not-pending',
+      proposal,
+      message: `提案已处理：${proposal.type} ${proposal.name}（${proposal.status}）`,
+    }
+  }
+  const label = `${proposal.type} ${proposal.name}`
+  const now = input.now === undefined ? {} : { now: input.now }
+  if (input.decision === 'rejected') {
+    decideCapabilityProposal(store, input.proposalId, 'reject', { actor: input.actor, ...now })
+    return {
+      ok: true,
+      code: 'rejected',
+      proposal: store.getCapabilityProposal(input.proposalId),
+      message: `已拒绝 ${label}`,
+    }
+  }
+  decideCapabilityProposal(store, input.proposalId, 'approve', { actor: input.actor, ...now })
+  try {
+    const installed = installCapabilityProposal(store, input.proposalId, {
+      root: input.root,
+      policy: input.policy,
+      actor: input.actor,
+      ...now,
+    })
+    return {
+      ok: true,
+      code: 'installed',
+      proposal: store.getCapabilityProposal(input.proposalId),
+      message: `已安装 ${label} → ${installed.target}`,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'install-failed',
+      proposal: store.getCapabilityProposal(input.proposalId),
+      message: `安装失败 ${label}：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
 }
 
 export interface InstallSkillOptions {
@@ -872,6 +954,7 @@ export interface ProposeMcpInstallInput {
   actor?: string
   root?: string
   now?: Date
+  taskId?: string | null
 }
 
 /** File a proposal for one local MCP server entry (`config/mcp.json` shape). */
@@ -914,6 +997,7 @@ export function proposeMcpInstall(
     actor,
     detail: { mode: entry.url === undefined ? 'stdio' : 'streamable-http', path: file },
     expiresAt: proposalExpiryAt(now),
+    taskId: input.taskId ?? null,
   })
   auditProposal(store, proposal, actor)
   return { proposal, alreadyPending: false, name, checksum, files: 1, bytes: statSync(file).size }
@@ -1038,6 +1122,7 @@ export interface ProposePluginInstallInput {
   actor?: string
   root?: string
   now?: Date
+  taskId?: string | null
 }
 
 interface BundleSource {
@@ -1132,6 +1217,7 @@ export function proposePluginInstall(
       patch: source.patchRef,
     },
     expiresAt: proposalExpiryAt(now),
+    taskId: input.taskId ?? null,
   })
   auditProposal(store, proposal, actor)
   return {
@@ -1310,6 +1396,7 @@ export interface ProposeCapabilityInstallInput {
   actor?: string
   root?: string
   now?: Date
+  taskId?: string | null
 }
 
 /**

@@ -130,7 +130,7 @@ import {
   type DiagTelemetryReader,
   type StuckTask,
 } from './diagnostics.js'
-import { createHostPorts, type HostPorts } from './ports.js'
+import { createHostPorts, type HostPortDeps, type HostPorts } from './ports.js'
 import {
   defaultEvalSnapshotPath,
   formatEvalFindings,
@@ -467,6 +467,8 @@ export interface WfxmHostOptions {
   admission?: AdmissionPort | null
   /** ③'s approval store; without it approval cards cannot be issued or answered. */
   approvals?: ApprovalStore | null
+  /** docs/25 I-5c: best-effort side effect after an approval answer succeeds. */
+  approvalEffect?: HostPortDeps['approvalEffect']
   /** Slice AT (J5): reminders store; absent means the front desk cannot set reminders. */
   reminders?: ReminderStore | null
   /** Slice BD (J2): 每日摘要；null/省略 = 不调度。 */
@@ -659,6 +661,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     grants: options.grants ?? null,
     policyVersion: options.policyVersion ?? null,
     approvals,
+    approvalEffect: options.approvalEffect,
     project: options.project ?? null,
     rollback: options.rollback ?? null,
     // Late-bound: the worker is constructed below, but cancel is only called

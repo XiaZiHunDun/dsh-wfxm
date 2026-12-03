@@ -201,6 +201,8 @@ export interface MemoryStore {
   ): boolean
   /** Lazily expire pending proposals; returns the number transitioned. */
   expireCapabilityProposals(now?: string): number
+  /** docs/25 I-5c: attach the approval card that decides this proposal. */
+  setCapabilityProposalApproval(id: string, approvalId: string | null): CapabilityProposal | null
   close(): void
 }
 
@@ -321,6 +323,8 @@ interface CapabilityProposalRow {
   expires_at: string
   resolved_at: string | null
   installed_at: string | null
+  task_id: string | null
+  approval_id: string | null
 }
 
 function toProject(row: ProjectRow): Project {
@@ -458,6 +462,8 @@ function toCapabilityProposal(row: CapabilityProposalRow): CapabilityProposal {
     expiresAt: row.expires_at,
     resolvedAt: row.resolved_at,
     installedAt: row.installed_at,
+    taskId: row.task_id,
+    approvalId: row.approval_id,
   }
 }
 
@@ -648,10 +654,11 @@ export function createMemoryStore(dbPath: string): MemoryStore {
   const insertCapabilityProposalStmt = db.prepare(`
     INSERT INTO capability_proposals(
       id, type, name, source_kind, source_ref, checksum, reason, status, actor,
-      detail_json, result_json, created_at, expires_at, resolved_at, installed_at
+      detail_json, result_json, created_at, expires_at, resolved_at, installed_at,
+      task_id, approval_id
     ) VALUES (
       @id, @type, @name, @sourceKind, @sourceRef, @checksum, @reason, 'pending', @actor,
-      @detailJson, '{}', @createdAt, @expiresAt, NULL, NULL
+      @detailJson, '{}', @createdAt, @expiresAt, NULL, NULL, @taskId, @approvalId
     )
   `)
   const selectCapabilityProposalStmt = db.prepare(
@@ -675,6 +682,9 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     UPDATE capability_proposals SET status = 'expired', resolved_at = ?
      WHERE status = 'pending' AND expires_at <= ?
   `)
+  const setCapabilityProposalApprovalStmt = db.prepare(
+    'UPDATE capability_proposals SET approval_id = ? WHERE id = ?',
+  )
 
   return {
     upsertProject(input) {
@@ -1130,6 +1140,8 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         detailJson: JSON.stringify(input.detail ?? {}),
         createdAt,
         expiresAt: input.expiresAt,
+        taskId: input.taskId ?? null,
+        approvalId: input.approvalId ?? null,
       })
       return toCapabilityProposal(selectCapabilityProposalStmt.get(id) as CapabilityProposalRow)
     },
@@ -1167,6 +1179,15 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     },
     expireCapabilityProposals(now = new Date().toISOString()) {
       return expireCapabilityProposalsStmt.run(now, now).changes
+    },
+    setCapabilityProposalApproval(id, approvalId) {
+      if (approvalId !== null && approvalId.trim() === '') {
+        throw new CapabilityError('capability proposal approval id must be a non-empty string')
+      }
+      const result = setCapabilityProposalApprovalStmt.run(approvalId, id)
+      if (result.changes === 0) return null
+      const row = selectCapabilityProposalStmt.get(id) as CapabilityProposalRow | undefined
+      return row === undefined ? null : toCapabilityProposal(row)
     },
     close() {
       db.close()

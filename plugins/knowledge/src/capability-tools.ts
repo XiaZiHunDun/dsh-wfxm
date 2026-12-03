@@ -312,6 +312,9 @@ export function registerCapabilityTools(ctx: ContextLike, deps: CapabilityToolsD
           ...args.checksum === undefined ? {} : { expectedChecksum: args.checksum },
           ...deps.root === undefined ? {} : { root: deps.root },
           actor: 'model',
+          // docs/25 I-5c: the host injects the running task so the proposal can
+          // be turned into a Feishu approval card in the originating thread.
+          taskId: (process.env.DSH_WFXM_TASK_ID ?? '').trim() || null,
         })
         return {
           proposalId: result.proposal.id,

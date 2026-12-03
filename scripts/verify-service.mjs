@@ -1,0 +1,224 @@
+/**
+ * Rootless service lifecycle verification (docs/16 §1.1, slice K).
+ *
+ * The real `serve.mjs` needs Feishu/dsh and a full startup; this suite drives
+ * `service.mjs` against `scripts/lib/serve-stub.mjs`, which only implements the
+ * lock/readiness contract. What is being verified is process supervision:
+ * direct start/stop, restart backoff, the "already running" exit code, env-file
+ * precedence, and the user-level directory bootstrap.
+ *
+ *   node scripts/verify-service.mjs
+ */
+
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+const service = join(repoRoot, 'scripts', 'service.mjs')
+const deployUser = join(repoRoot, 'scripts', 'deploy-user.mjs')
+const stub = join(repoRoot, 'scripts', 'lib', 'serve-stub.mjs')
+const roots = []
+let passed = 0
+let failed = 0
+
+function assert(ok, message) {
+  if (!ok) throw new Error(message)
+}
+
+async function check(name, fn) {
+  try {
+    const detail = await fn()
+    passed += 1
+    console.log(`PASS  ${name}${detail === undefined ? '' : `  ${detail}`}`)
+  } catch (error) {
+    failed += 1
+    console.log(`FAIL  ${name}\n        ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+function tempDir(label) {
+  const dir = mkdtempSync(join(tmpdir(), `wfxm-service-${label}-`))
+  roots.push(dir)
+  return dir
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+async function waitFor(predicate, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await sleep(100)
+  }
+  throw new Error(`timed out waiting for ${label}`)
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+const baseEnv = { ...process.env }
+delete baseEnv.LD_LIBRARY_PATH
+
+function run(args, env) {
+  return spawnSync(process.execPath, [service, ...args], {
+    cwd: repoRoot,
+    env,
+    encoding: 'utf8',
+    timeout: 60_000,
+  })
+}
+
+/** One data dir + one env file; the file is the only place DATA_DIR is set. */
+function fixture(label, extraEnv = {}) {
+  const dataDir = tempDir(label)
+  const envFile = join(dataDir, 'serve.env')
+  writeFileSync(
+    envFile,
+    [`DSH_WFXM_DATA_DIR=${dataDir}`, `DSH_WFXM_NODE_BIN=${process.execPath}`, ''].join('\n'),
+  )
+  const env = {
+    ...baseEnv,
+    DSH_WFXM_SERVE_ENTRY: stub,
+    DSH_WFXM_NODE_BIN: process.execPath,
+    ...extraEnv,
+  }
+  return { dataDir, envFile, env }
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+await check('direct start/status/stop', async () => {
+  const { dataDir, envFile, env } = fixture('direct', { STUB_EXIT_SEQUENCE: '0' })
+  const started = run(['start', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(started.status === 0, `start failed: ${started.stdout}${started.stderr}`)
+  const status = run(['status', '--env-file', envFile], env)
+  assert(status.stdout.includes('running pid'), `status: ${status.stdout}`)
+  const lock = readJson(join(dataDir, 'serve.lock'))
+  assert(lock?.pid !== undefined, 'serve.lock missing')
+  const stopped = run(['stop', '--env-file', envFile], env)
+  assert(stopped.status === 0, `stop failed: ${stopped.stdout}${stopped.stderr}`)
+  assert(!existsSync(join(dataDir, 'serve.lock')), 'lock survived stop')
+  return `pid ${lock.pid}`
+})
+
+await check('supervisor restarts then stops cleanly', async () => {
+  const { dataDir, envFile, env } = fixture('supervise', { STUB_EXIT_SEQUENCE: '1,1,0' })
+  const started = run(['start', '--supervise', '--env-file', envFile, '--timeout', '20000'], env)
+  assert(started.status === 0, `supervised start failed: ${started.stdout}${started.stderr}`)
+  await waitFor(
+    () => (readJson(join(dataDir, 'supervisor.json'))?.restarts ?? 0) >= 2,
+    15_000,
+    'restarts >= 2',
+  )
+  const state = readJson(join(dataDir, 'supervisor.json'))
+  assert(state !== null, 'supervisor.json missing')
+  assert(isAlive(state.pid), `supervisor ${state.pid} is not alive`)
+  const status = run(['status', '--env-file', envFile], env)
+  assert(status.stdout.includes('supervisor'), `status: ${status.stdout}`)
+  assert(status.stdout.includes('restarts 2'), `status: ${status.stdout}`)
+  const childPid = state.childPid
+  const stopped = run(['stop', '--env-file', envFile], env)
+  assert(stopped.status === 0, `stop failed: ${stopped.stdout}${stopped.stderr}`)
+  await waitFor(() => !isAlive(state.pid), 10_000, 'supervisor exit')
+  assert(!existsSync(join(dataDir, 'supervisor.json')), 'supervisor.json survived stop')
+  assert(childPid === null || !isAlive(childPid), `child ${childPid} survived stop`)
+  return `restarts ${state.restarts}`
+})
+
+await check('exit code 3 stops retrying', async () => {
+  const { dataDir, envFile, env } = fixture('already-running', { STUB_EXIT_SEQUENCE: '3' })
+  const result = run(['supervise', '--env-file', envFile], env)
+  assert(result.status === 3, `expected 3, got ${result.status}: ${result.stdout}${result.stderr}`)
+  assert(!existsSync(join(dataDir, 'supervisor.json')), 'supervisor.json not cleaned up')
+  return 'exit 3'
+})
+
+await check('env file is overridden by process env', async () => {
+  const fileDir = tempDir('env-file')
+  const processDir = tempDir('env-process')
+  const envFile = join(fileDir, 'serve.env')
+  writeFileSync(envFile, `DSH_WFXM_DATA_DIR=${fileDir}\n`)
+  const env = {
+    ...baseEnv,
+    DSH_WFXM_SERVE_ENTRY: stub,
+    DSH_WFXM_NODE_BIN: process.execPath,
+    DSH_WFXM_DATA_DIR: processDir,
+  }
+  const status = run(['status', '--env-file', envFile], env)
+  assert(status.stdout.includes(`(${processDir})`), `process env did not win: ${status.stdout}`)
+  assert(!status.stdout.includes(`(${fileDir})`), `file env won: ${status.stdout}`)
+  return processDir
+})
+
+await check('stop without a running instance is a no-op', async () => {
+  const { envFile, env } = fixture('noop')
+  const stopped = run(['stop', '--env-file', envFile], env)
+  assert(stopped.status === 0, `stop exited ${stopped.status}: ${stopped.stdout}${stopped.stderr}`)
+  assert(stopped.stdout.includes('not running'), `stop output: ${stopped.stdout}`)
+  return 'not running'
+})
+
+await check('deploy-user creates private dirs and keeps an edited env', async () => {
+  const home = tempDir('home')
+  const first = spawnSync(process.execPath, [deployUser, '--home', home], {
+    cwd: repoRoot,
+    env: baseEnv,
+    encoding: 'utf8',
+  })
+  assert(first.status === 0, `deploy-user failed: ${first.stdout}${first.stderr}`)
+  const configDir = join(home, '.config', 'dsh-wfxm')
+  const envPath = join(configDir, 'serve.env')
+  const dataRoot = join(home, '.local', 'share', 'dsh-wfxm')
+  assert(existsSync(envPath), 'serve.env missing')
+  assert((statSync(configDir).mode & 0o777) === 0o700, 'config dir is not 0700')
+  assert((statSync(envPath).mode & 0o777) === 0o600, 'serve.env is not 0600')
+  assert((statSync(join(dataRoot, 'releases')).mode & 0o777) === 0o700, 'releases is not 0700')
+  writeFileSync(envPath, `${readFileSync(envPath, 'utf8')}# owner edit\n`)
+  const second = spawnSync(process.execPath, [deployUser, '--home', home], {
+    cwd: repoRoot,
+    env: baseEnv,
+    encoding: 'utf8',
+  })
+  assert(second.status === 0, `second deploy-user failed: ${second.stdout}${second.stderr}`)
+  assert(readFileSync(envPath, 'utf8').includes('# owner edit'), 'serve.env was overwritten')
+  return '0700/0600'
+})
+
+await check('deploy-user --dry-run writes nothing', async () => {
+  const home = tempDir('home-dry')
+  const result = spawnSync(process.execPath, [deployUser, '--home', home, '--dry-run'], {
+    cwd: repoRoot,
+    env: baseEnv,
+    encoding: 'utf8',
+  })
+  assert(result.status === 0, `dry-run failed: ${result.stdout}${result.stderr}`)
+  assert(!existsSync(join(home, '.config', 'dsh-wfxm')), 'dry-run created the config dir')
+  return 'no files'
+})
+
+for (const root of roots) rmSync(root, { recursive: true, force: true })
+
+console.log(`\n${passed} passed · ${failed} failed`)
+if (failed > 0) process.exit(1)

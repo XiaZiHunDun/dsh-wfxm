@@ -485,6 +485,9 @@ export interface CapabilityProposalInput {
   actor: string
   detail?: Record<string, unknown>
   expiresAt: string
+  /** docs/25 I-5c: originating task thread and the approval card ticket. */
+  taskId?: string | null
+  approvalId?: string | null
 }
 
 export interface CapabilityProposal {
@@ -503,6 +506,8 @@ export interface CapabilityProposal {
   expiresAt: string
   resolvedAt: string | null
   installedAt: string | null
+  taskId: string | null
+  approvalId: string | null
 }
 
 export interface CapabilityProposalFilter {

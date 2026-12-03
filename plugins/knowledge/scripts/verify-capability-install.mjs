@@ -3,7 +3,7 @@
  * docs/25 I-5a: local skill install pipeline.
  *
  * Deterministic checks only (no dsh boot, no network):
- *  1. migration adds capability_proposals and bumps module ⑥ to v8;
+ *  1. migration adds capability_proposals and bumps module ⑥ to v9;
  *  2. a proposal records the SKILL.md checksum and reuses an identical pending row;
  *  3. invalid sources / names / checksums are rejected;
  *  4. policy: deny default, ask/allow, deny list, sources, allow list, signed;
@@ -90,7 +90,7 @@ const policy = {
   autoEnable: false,
 }
 
-await check('migration creates capability_proposals and bumps memory to v8', () => {
+await check('migration creates capability_proposals and bumps memory to v9', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -101,7 +101,7 @@ await check('migration creates capability_proposals and bumps memory to v8', () 
     .get()
     .version
   db.close()
-  return names.includes('capability_proposals') && version === 8
+  return names.includes('capability_proposals') && version === 9
 })
 
 const source = join(base, 'source', 'demo-skill')

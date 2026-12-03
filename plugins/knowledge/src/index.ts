@@ -136,6 +136,7 @@ export type { CapabilityToolsDeps } from './capability-tools.js'
 export {
   CapabilityInstallError,
   SKILL_INSTALL_TTL_DAYS,
+  applyCapabilityApprovalDecision,
   decideCapabilityProposal,
   disableSkill,
   enableSkill,
@@ -168,6 +169,8 @@ export type {
   CapabilitiesAdminDeps,
 } from './web/capabilities-admin.js'
 export type {
+  CapabilityApprovalDecisionInput,
+  CapabilityApprovalDecisionResult,
   CapabilityInstallPolicy,
   CapabilityInstallRequest,
   DecideProposalOptions,

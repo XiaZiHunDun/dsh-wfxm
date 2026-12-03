@@ -53,7 +53,7 @@ const root = mkdtempSync(join(tmpdir(), 'dsh-wfxm-cap-'))
 const dbPath = join(root, 'cap.sqlite')
 const store = createMemoryStore(dbPath)
 
-await check('migration creates capabilities + capability_audit and bumps memory to v8', () => {
+await check('migration creates capabilities + capability_audit and bumps memory to v9', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -66,7 +66,7 @@ await check('migration creates capabilities + capability_audit and bumps memory 
   db.close()
   return names.includes('capabilities')
     && names.includes('capability_audit')
-    && version === 8
+    && version === 9
 })
 
 const seed = [

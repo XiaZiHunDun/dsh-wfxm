@@ -63,6 +63,7 @@ const SUITES = [
   { name: 'capabilities', file: 'plugins/knowledge/scripts/verify-capabilities.mjs', ci: true },
   { name: 'capability-install', file: 'plugins/knowledge/scripts/verify-capability-install.mjs', ci: true },
   { name: 'capability-adapters', file: 'plugins/knowledge/scripts/verify-capability-adapters.mjs', ci: true },
+  { name: 'capability-approval', file: 'plugins/knowledge/scripts/verify-capability-approval.mjs', ci: true },
   { name: 'capabilities-admin', file: 'plugins/knowledge/scripts/verify-capabilities-admin.mjs', ci: true },
   { name: 'session-search', file: 'plugins/knowledge/scripts/verify-session-search.mjs', ci: true },
   { name: 'mail', file: 'plugins/mail/scripts/verify-mail.mjs', ci: true },
@@ -106,6 +107,7 @@ const SUITES = [
   { name: 'release', file: 'scripts/verify-release.mjs', ci: true },
   { name: 'eval-loop', file: 'scripts/verify-eval-loop.mjs', ci: true },
   { name: 'serve', file: 'scripts/verify-serve.mjs', ci: true },
+  { name: 'service', file: 'scripts/verify-service.mjs', ci: true },
   { name: 'web', file: 'scripts/verify-web.mjs', ci: true },
 ]
 

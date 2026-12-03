@@ -71,7 +71,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 import {
   createDecisionRunner,
@@ -122,6 +122,28 @@ import {
 delete process.env.LD_LIBRARY_PATH
 
 const checkOnly = process.argv.includes('--check')
+const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+/** docs/25 I-5c: how often pending install proposals are turned into cards. */
+const CAPABILITY_APPROVAL_SCAN_MS = 15_000
+/** Fail closed when `policy.yaml` is unreadable: never install by accident. */
+const FALLBACK_CAPABILITY_POLICY = {
+  install: 'deny',
+  sources: ['builtin', 'workspace', 'filesystem'],
+  network: 'off',
+  allow: [],
+  deny: [],
+  skillTrust: 'owner',
+  autoEnable: false,
+}
+
+function currentCapabilityPolicy() {
+  try {
+    return loadPolicy()?.capabilities ?? FALLBACK_CAPABILITY_POLICY
+  } catch (error) {
+    log('capability-approval:warn', `policy unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    return FALLBACK_CAPABILITY_POLICY
+  }
+}
 
 function log(step, detail) {
   const text = detail === undefined ? '' : ` ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`
@@ -194,6 +216,7 @@ async function main() {
   let patrol = null
   let calendarStore = null
   let calendarReminder = null
+  let capabilityApprovalTimer = null
   let stopping = false
   let seq = 0
 
@@ -373,6 +396,38 @@ async function main() {
         // 并把库路径传给 worker，保证工具写入与这里读到的是同一份数据。
         process.env.DSH_WFXM_DB ??= config.dbPath
         calendarStore = createCalendarStore(config.dbPath)
+        // docs/25 I-5c: a capability card is decided by the same `approvals`
+        // store, but its effect is an install, not a task resume. Best-effort:
+        // the approval is already recorded when this runs.
+        const capabilityApprovalEffect = (record, decision, actorId) => {
+          const proposalId = record.impact?.proposalId
+          if (typeof proposalId !== 'string' || proposalId === '') return
+          let result
+          try {
+            result = applyCapabilityApprovalDecision(stores.memory, {
+              proposalId,
+              decision,
+              actor: actorId,
+              root: repoRoot,
+              policy: currentCapabilityPolicy(),
+            })
+          } catch (error) {
+            log('capability-approval:warn', `apply failed: ${error instanceof Error ? error.message : String(error)}`)
+            return
+          }
+          log('capability-approval', { proposalId, code: result.code, message: result.message })
+          const threadId = record.impact?.threadId
+          if (typeof threadId !== 'string' || threadId === '' || host === null) return
+          try {
+            host.stores.gateway.enqueueOutbox({
+              topic: 'say',
+              threadId,
+              payload: { text: result.message },
+            })
+          } catch (error) {
+            log('capability-approval:warn', `reply failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
         host = createWfxmHost({
           dbPath: config.dbPath,
           executor,
@@ -384,6 +439,7 @@ async function main() {
           project: projectPort,
           rollback: createPreimageRollbackPort(stores.snapshot),
           approvals: stores.approvals,
+          approvalEffect: capabilityApprovalEffect,
           grants: stores.grants,
           policyVersion,
           admission,
@@ -814,7 +870,59 @@ async function main() {
   host.start()
   startPatrol()
   startCalendarReminders()
+  startCapabilityApprovalScan()
   log('ready', { pid: process.pid, channel: config.channel })
+
+  /**
+   * docs/25 I-5c: pending install proposals with a task thread become R2
+   * approval cards. Proposals without `taskId` keep the CLI-only path.
+   */
+  function startCapabilityApprovalScan() {
+    const seen = new Set()
+    const scan = () => {
+      if (stopping || host === null) return
+      let proposals = []
+      try {
+        proposals = stores.memory.listCapabilityProposals({ status: 'pending', limit: 500 })
+      } catch (error) {
+        log('capability-approval:warn', `scan failed: ${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+      for (const proposal of proposals) {
+        if (proposal.approvalId !== null || proposal.taskId === null) continue
+        if (seen.has(proposal.id)) continue
+        const task = host.stores.tasks.getTask(proposal.taskId)
+        if (task === null) continue
+        const thread = host.stores.gateway.getThread(task.threadId)
+        if (thread === null) continue
+        try {
+          const approval = host.requestApproval({
+            level: 'R2',
+            summary: `安装能力：${proposal.type} ${proposal.name}`,
+            impact: {
+              proposalId: proposal.id,
+              type: proposal.type,
+              name: proposal.name,
+              checksum: proposal.checksum,
+              sourceRef: proposal.sourceRef,
+              threadId: task.threadId,
+            },
+            threadId: task.threadId,
+            chatId: thread.chatId,
+            channelId: thread.channelId,
+            correlationId: `capability:${proposal.id}`,
+          })
+          stores.memory.setCapabilityProposalApproval(proposal.id, approval.approvalId)
+          seen.add(proposal.id)
+          log('capability-approval', { proposalId: proposal.id, approvalId: approval.approvalId })
+        } catch (error) {
+          log('capability-approval:warn', `proposal ${proposal.id}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+    capabilityApprovalTimer = setInterval(scan, CAPABILITY_APPROVAL_SCAN_MS)
+    capabilityApprovalTimer.unref?.()
+  }
 
   /**
    * Slice BQ: 会前提醒。独立于巡检 patrol，按分钟级扫描本机日程；
@@ -1368,6 +1476,10 @@ async function main() {
   async function shutdown(code, reason) {
     if (stopping) return
     stopping = true
+    if (capabilityApprovalTimer !== null) {
+      clearInterval(capabilityApprovalTimer)
+      capabilityApprovalTimer = null
+    }
     if (reason instanceof StartupError) {
       log('startup:failed', { step: `${reason.step}/8`, name: reason.stepName, message: reason.message })
       if (reason.cause !== undefined) log('startup:cause', reason.cause instanceof Error ? reason.cause.message : String(reason.cause))

@@ -44,6 +44,16 @@ export interface HostPortDeps {
   policyVersion?: string | number | null
   /** Shared host clock; defaults to wall time. Tests pin it. */
   now?: () => Date
+  /**
+   * docs/25 I-5c: best-effort side effect after an approval is answered.
+   * It runs even when `record.taskId` is null (capability proposals). A thrown
+   * error or rejected promise never changes the answer's success.
+   */
+  approvalEffect?: (
+    record: NonNullable<ReturnType<ApprovalStore['get']>>,
+    decision: 'approved' | 'rejected',
+    actorId: string,
+  ) => void | Promise<void>
 }
 
 export interface HostPorts {
@@ -176,8 +186,23 @@ export function createHostPorts(deps: HostPortDeps): HostPorts {
       // Slice I: the card is a view, so the task id comes from ③'s record.
       // L2: the record's level is the only thing that may become a grant.
       const record = approvals.get(input.approvalId)
-      const taskId = record?.taskId ?? null
-      if (record === null || taskId === null) return report
+      if (record === null) return report
+      // The approval is already recorded; the effect is best-effort and may
+      // apply to records with no task (e.g. capability install proposals).
+      if (deps.approvalEffect !== undefined) {
+        try {
+          const pending = deps.approvalEffect(
+            record,
+            input.decision === 'rejected' ? 'rejected' : 'approved',
+            input.actorId,
+          )
+          if (pending !== undefined) void Promise.resolve(pending).catch(() => {})
+        } catch {
+          // A failed side effect must not make the recorded decision look failed.
+        }
+      }
+      const taskId = record.taskId
+      if (taskId === null) return report
 
       if (input.decision !== 'rejected') {
         const resumed = tasks.resumeFromApproval({

@@ -1,226 +1,402 @@
-# Slice I Spec — 统一能力管理 P0（tool / skill / MCP / 插件）
+# Slice K/J Spec — 无 root 部署 + 飞书卡片审批闭环
 
-> 状态：**待批准**（2026-12-02）。上游方案：docs/25 §九 之前的口头方案（本轮沉淀为 docs/25 §三 I）。
-> 历史切片见 [docs/26](docs/26-现状与切片变更记录.md)；本文只描述本次 P0。
-> 约束：不改 `pnpm-lock.yaml`、不跑 `pnpm install`、不新增 npm 依赖、不重启生产、不提交不推送。
+> 状态：**待批准**（2026-12-03）。
+> 上游：[docs/25 §三 I](docs/25-Agent能力差距与改进清单.md)、[docs/16 §1.1](docs/16-部署与运行.md)。
+> 约束：不改 dsh 源码；不新增 npm 依赖；不改 `pnpm-lock.yaml`；不提交/推送/重启生产。
+> 本片拆成两个可独立验收的切片：**K（部署）先做**，**J（审批闭环）后做**。
+
+---
 
 ## 1. 问题与目标
 
-用户希望「通过对话让项目安装 tool / skill / MCP / 插件」，并统一管理策略与权限。
-当前四类能力分散在 dsh 服务、`.agents/skills`、`plugins/` 与 profile 配置里，模型没有
-一个可查询的统一视图，宿主也没有能力清单与审计。
+### 1.1 切片 K：部署不应强制 root / 不依赖 systemctl
 
-**P0 只做「看得见、查得到、有策略骨架」**：
+现状：`scripts/service.mjs` 已能作为普通用户 `start|stop|restart|status|logs|run`，
+但**没有崩溃自动拉起、没有开机自启**；生产文档仍以 `sudo bash deploy/install.sh` +
+systemd 为主路径，用户要求改成默认可用普通用户完成部署与守护。
+
+目标：
 
 | 目标 | 验收 |
 |---|---|
-| 统一能力清单（类型、来源、版本、状态、权限、健康） | `capability_list` / `capability_inspect` 可查，SQLite 有行 |
-| 清单可重建、可审计 | 启动 best-effort 同步，写 `capability_audit` |
-| 策略骨架先落地，不执行安装 | `policy.capabilities` 可解析、启动日志可见；默认 `install: deny` |
-| 控制面入口有示例、worker 无安装权 | `config/capabilities-admin.patch.yml` 只给 admin profile；headless 不启用 |
+| 普通用户可安装运行目录与配置 | `node scripts/deploy-user.mjs` 创建 `~/.config/dsh-wfxm`、`~/.local/share/dsh-wfxm`，权限正确、可重复执行 |
+| 不依赖 systemctl 也能自动拉起 | `node scripts/service.mjs start --supervise` 由 supervisor 守护 `serve.mjs`，异常退出按退避重启 |
+| 停机/状态可观测 | `stop` 能停 supervisor 与子进程；`status` 显示 supervisor pid、child pid、restarts |
+| 保留 systemd 作为可选加固 | 默认路径不跑 systemd；docs/16 仍保留 §三 作为可选生产加固 |
+| 可验证 | 新增 `scripts/verify-service.mjs` 并注册 `verify-all` |
 
-**明确不做（P1+）**：真实安装/卸载、下载与校验、依赖求解、四类 Adapter 执行、
-设置 UI 统一入口、`plugin_manager` 工具暴露给 worker。
+不做：不删除 systemd unit / install.sh；不实现 `systemctl --user` unit；不做守护进程双写锁；
+不改变 `serve.mjs` 的单实例锁与八步自检。
+
+### 1.2 切片 J：飞书卡片审批闭环
+
+现状：`capability_propose_install`（R1）只能提案，owner 通过 CLI `capability-install.mjs approve`
+决策；`host.requestApproval` 已能把卡片投递到飞书，但能力提案没有记录 `taskId/approvalId`，
+卡片点击也不会回写提案。
+
+目标：
+
+| 目标 | 验收 |
+|---|---|
+| 提案记录会话与卡片 | `capability_proposals` 新增 `task_id`、`approval_id`；提案工具从 `DSH_WFXM_TASK_ID` 取会话 |
+| 宿主主动发卡片 | serve 定时扫描 `pending && approval_id IS NULL && task_id IS NOT NULL` 的提案，调用 `host.requestApproval` 发 R2 卡片 |
+| 卡片点击执行决策 | `approvals.answer` 成功后，宿主调用能力安装管线：approve → decide + install；reject → decide |
+| 结果回报会话 | 决策结果以 `topic: 'say'` 消息投递回原会话 |
+| 可验证 | 新增 `plugins/knowledge/scripts/verify-capability-approval.mjs` 并注册 `verify-all` |
+
+不做：不实现无 `taskId` 提案的卡片（继续走 CLI）；不做 MCP 实时健康/自动重启；不自动批准；
+不改 dsh 的卡片回调协议。
+
+---
 
 ## 2. 关键决策
 
 | # | 决策 | 理由 |
 |---|---|---|
-| D1 | 不新增 `plugins/capabilities` 包，代码落 `plugins/knowledge`（模块 ⑥） | 新 workspace 包会要求 lockfile/importer 变更并缺 `node_modules`，违反本片约束；⑥ 已有 sqlite + migrations + tools |
-| D2 | 表归模块 ⑥（`memory` 迁移模块），迁移号 `007` | 与现有单库单模块迁移机制一致；不引入第二写者 |
-| D3 | 策略 schema 归 `plugins/governance`（模块 ②） | ② 拥有 `policy.yaml` 解析；P0 只解析并打印，不改变门禁行为 |
-| D4 | 能力 id = `${type}:${name}` | 稳定、可读、天然去重；四类共用一张表 |
-| D5 | 同步源：`.agents/skills/*/SKILL.md`、`plugins/*`（仅 dsh bundle）、可选 MCP 配置；tool 行走显式 `tools` 入参 | 不复制 A-3 的源码扫描（`scripts/tools.mjs` 是工具面唯一真源） |
-| D6 | 同步只 upsert + 把消失的 filesystem 行标 `unavailable`，不物理删除 | 保留审计痕迹；清单可重建 |
-| D7 | `capability_*` 两工具 R0、只读，注册在 knowledge bundle | 与既有 `session_search` / `file_ref` 同级；worker 可查但不获得安装权 |
-| D8 | MCP 发现只读 `DSH_WFXM_MCP_CONFIG` 或 `config/mcp.json`；无文件 = 0 行 | 不猜 dsh profile 结构；给未来 adapter 留稳定入口 |
+| K1 | 守护逻辑放进 `scripts/service.mjs` 的 `supervise` 子命令，不新建 daemon 包 | 复用现有 env/lock/readiness 解析；单文件可被 verify 直接驱动 |
+| K2 | 默认 `start` 保持“直接拉起 serve”不变，新增 `--supervise` 显式开启 | 不破坏现有 CI/开发行为；文档把 `--supervise` 作为推荐 |
+| K3 | supervisor 状态写 `<dataDir>/supervisor.json`，不写 `serve.lock` | 锁的语义仍是“serve 单实例”；supervisor 只是父进程 |
+| K4 | 子进程退出码 3（已有实例）时 supervisor 停止重试并退出 3 | 否则双实例场景会无限重启刷日志 |
+| K5 | 用户级初始化只建目录/模板，不复制凭据、不发布 release | 凭据必须 owner 自己放；发布仍由 `release.mjs --root` 控制 |
+| K6 | 开机自启给 `crontab @reboot` 命令文本，不自动写 crontab | 用户级初始化脚本不应擅自修改用户的 crontab |
+| J1 | 复用现有 `capability_proposals` 表，只加两列 + 索引 | 不新建表；迁移号 `009`，模块 ⑥ 版本 8→9 |
+| J2 | 卡片决策执行放在宿主 `approvalEffect` 钩子，不侵入 `governance` | ③ 只负责审批记录；能力安装属于 ⑥，跨模块经宿主 |
+| J3 | 只有带 `taskId` 的提案发卡片 | 无会话上下文的提案无法投递结果，保留 CLI 唯一路径 |
+| J4 | `approvalEffect` 失败只记录日志，不影响审批本身的成功返回 | 卡片点击已生效，安装失败应可重试/审计，不应回滚审批 |
+| J5 | 定时器 15s，`unref()`，`shutdown` 清理 | 不阻止进程退出；与现有轮询节奏一致 |
 
-## 3. 数据契约（docs/15 模块 ⑥ 追加）
+---
 
-新迁移 `plugins/knowledge/migrations/007_capabilities.sql`：
+## 3. 切片 K：数据与行为
+
+### 3.1 `scripts/service.mjs`
+
+新增/修改：
+
+```js
+// 状态文件
+const supervisorPath = resolve(env['DSH_WFXM_SUPERVISOR_STATE']
+  ?? join(dataDir, 'supervisor.json'))
+const serveEntry = env['DSH_WFXM_SERVE_ENTRY'] ?? join(repoRoot, 'scripts', 'serve.mjs')
+```
+
+新增内部命令 `supervise`：
+
+- 写 `supervisor.json`：`{ pid, startedAt, childPid: null, restarts: 0, dataDir }`（0600）。
+- `spawn(nodeBin, [serveEntry], { cwd: repoRoot, env, stdio: ['ignore', logFd, logFd] })`。
+- 子进程退出：
+  - `stopping === true` → 清理状态文件，退出 0。
+  - `code === 3` → 记录 `supervise:already-running`，清理状态文件，退出 3。
+  - 其他 → `restarts += 1`，退避 `min(1000 * 2 ** (restarts - 1), 30000)` 后重启；重启前更新 `childPid`。
+- 收到 `SIGTERM`/`SIGINT`：`stopping = true`，向子进程发 `SIGTERM`；30s 未退出则 `SIGKILL`；
+  最迟 35s 清理状态文件并退出 0。
+- `supervisor.json` 的写入使用“临时文件 + rename”，避免 `status` 读到半截 JSON。
+
+`start`：
+
+- 新增 `--supervise`：
+  - 已有活 supervisor → 打印 `already supervised pid <pid>` 并返回 0。
+  - `mkdirSync(dataDir)`，`rmSync(readinessPath)`，以 `detached: true` + `stdio: 'ignore'` 拉起
+    `node scripts/service.mjs supervise`（同一个 env）。
+  - 用 `waitUntil` 等 `supervisor.json.pid === child.pid` 且 `readinessPath` 存在；超时返回 1。
+  - 打印 `supervised pid <supervisor> child <child> (<dataDir>)`。
+- 无 `--supervise`：保持现有行为。
+
+`stop`：
+
+- 先读 `supervisor.json`；若 supervisor 存活 → `SIGTERM` supervisor，等待其退出（35s），再确认
+  serve lock 的 pid 也不再存活；必要时 `SIGKILL` 两者。
+- 无 supervisor 时回退现有 lock 逻辑。
+
+`status`：
+
+- supervisor 存活 → `running supervisor <pid> child <pid|starting> restarts <n>` + readiness。
+- 无 supervisor → 现有输出，并追加 `(direct)`。
+
+`restart`：`stop()` 后按原参数 `start()`；若上次是 supervise 模式，保持 `--supervise`。
+
+`--help` 增加 `--supervise` 与 `DSH_WFXM_SERVE_ENTRY`（测试注入，不写进 docs/16 用户手册）。
+
+### 3.2 `scripts/deploy-user.mjs`（新增）
+
+```bash
+node scripts/deploy-user.mjs [--home <dir>] [--data <dir>] [--config <dir>] [--dry-run]
+```
+
+行为（幂等，非 root 可执行）：
+
+1. 解析 `home = --home ?? os.homedir()`；`configDir = --config ?? join(home, '.config', 'dsh-wfxm')`；
+   `dataRoot = --data ?? join(home, '.local', 'share', 'dsh-wfxm')`。
+2. 创建并 `chmod`：`configDir` 0700、`configDir/credentials` 0700、
+   `dataRoot` 0700、`dataRoot/releases` 0700、`dataRoot/data` 0700。
+3. `configDir/serve.env`：不存在时写入模板（0600），存在时不动；模板内容：
+
+```dotenv
+# dsh-wfxm user-level runtime (generated by scripts/deploy-user.mjs)
+DSH_WFXM_DATA_DIR=<dataRoot>/data
+DSH_WFXM_NODE_BIN=<process.execPath>
+DSH_WFXM_DSH_BIN=<dsh>
+# DSH_WFXM_FEISHU_CONFIG=<configDir>/credentials/feishu.json
+# DSH_WFXM_CREDENTIALS=<configDir>/credentials/credentials.yaml
+```
+
+4. 输出下一步命令（不执行）：
+   - `node scripts/service.mjs start --supervise --env-file <configDir>/serve.env`
+   - `node scripts/release.mjs prepare --root <dataRoot> ...`
+   - `crontab -e` 一行：`@reboot cd <repo> && DSH_WFXM_NODE_BIN=... node scripts/service.mjs start --supervise --env-file ...`
+5. `--dry-run` 只打印将创建/跳过的路径与命令。
+6. 检测 `process.getuid() === 0` 时提示“用户级部署不需要 root；请用目标用户执行”，但仍按参数执行。
+
+### 3.3 `scripts/verify-service.mjs`（新增）
+
+使用 Node 24，临时目录（`mkdtempSync`），不触碰真实数据目录。
+
+1. **stub serve**：`scripts/lib/serve-stub.mjs`（新增测试桩）
+   - 读 `DSH_WFXM_DATA_DIR`，写 `serve.lock`（pid）与 `readiness`；
+   - 读 `STUB_EXIT_SEQUENCE`（如 `1,1,0`）：每次启动从计数文件取第 N 个值，1 = 立即退出 1，0 = 长驻；
+   - 长驻时 `SIGTERM` 退出 0；计数文件 `<dataDir>/stub-runs`。
+2. `start` + `status` + `stop`（direct 模式）PASS。
+3. `start --supervise`，stub 前两次退出 1 → 等待 `supervisor.json.restarts >= 2` 且 child 存活 → `status` 输出含 `restarts`；`stop` 后 supervisor 与 child 均不存活。
+4. 退出码 3：stub 首次退出 3 → supervisor 不再重启，命令退出 3，`supervisor.json` 被清理。
+5. env 文件优先级：文件写 `DSH_WFXM_DATA_DIR=A`，进程环境写 `B` → `status` 输出 `B`。
+6. `deploy-user.mjs` 临时 home：目录存在、`serve.env` 0600、目录 0700；第二次运行不覆盖用户改过的 `serve.env`；`--dry-run` 不落盘。
+
+注册 `verify-all.mjs`：`{ name: 'service', file: 'scripts/verify-service.mjs', ci: true }`。
+
+### 3.4 切片 K 文档
+
+- `docs/16 §1.1` 改写为「**无 root 部署（推荐）**」：
+  - `deploy-user.mjs` → `service.mjs start --supervise` → `status/logs/stop`；
+  - `crontab @reboot` 开机自启；
+  - 说明 supervisor 与 systemd 的差异（无 sandbox、无 journald、无开机自启自动安装）；
+  - systemd 降级为「可选加固」，§三 标题改为「systemd（可选生产加固）」。
+- `docs/26` 追加切片 K 记录。
+- `docs/25` §I 增加 `I-7 无 root 部署与自监督`（状态：已落地），§八 追加记录。
+- `README.md`、`docs/00` 套件数：74 → 75（仅 K 时）。
+
+---
+
+## 4. 切片 J：数据与行为
+
+### 4.1 迁移 `plugins/knowledge/migrations/009_capability_approval.sql`
 
 ```sql
-CREATE TABLE IF NOT EXISTS capabilities (
-  id               TEXT PRIMARY KEY,              -- 'tool:name' / 'skill:name' / ...
-  type             TEXT NOT NULL CHECK (type IN ('tool','skill','mcp','plugin')),
-  name             TEXT NOT NULL,
-  version          TEXT,
-  scope            TEXT NOT NULL CHECK (scope IN ('builtin','user','project','workspace')),
-  source_kind      TEXT NOT NULL CHECK (source_kind IN
-                     ('builtin','workspace','filesystem','npm','git','http','market')),
-  source_ref       TEXT NOT NULL,
-  checksum         TEXT,
-  status           TEXT NOT NULL CHECK (status IN
-                     ('enabled','disabled','unavailable','pending','error')),
-  permissions_json TEXT NOT NULL DEFAULT '{}',
-  health_json      TEXT NOT NULL DEFAULT '{}',
-  detail_json      TEXT NOT NULL DEFAULT '{}',
-  installed_at     TEXT NOT NULL,
-  updated_at       TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_capabilities_type ON capabilities(type, name);
+-- docs/25 I-5c: bind a proposal to the Feishu approval card that decides it.
+ALTER TABLE capability_proposals ADD COLUMN task_id TEXT;
+ALTER TABLE capability_proposals ADD COLUMN approval_id TEXT;
 
-CREATE TABLE IF NOT EXISTS capability_audit (
-  id            TEXT PRIMARY KEY,
-  capability_id TEXT,
-  action        TEXT NOT NULL CHECK (action IN
-                  ('discover','enable','disable','install','remove','inspect','sync')),
-  actor         TEXT NOT NULL,
-  detail_json   TEXT NOT NULL DEFAULT '{}',
-  created_at    TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_capability_audit_cap
-  ON capability_audit(capability_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_capability_proposals_approval
+  ON capability_proposals(approval_id);
 ```
 
-类型（`src/capabilities.ts`，手写校验，不引 zod）：
+- 模块 ⑥ schema 版本 8 → 9。
+- 同步更新 5 处断言：`verify-capabilities.mjs`、`verify-knowledge.mjs`、`verify-projects-cli.mjs`、
+  `verify-capability-install.mjs`、`verify-migrations.mjs`（如汇总里有版本断言）。
+
+### 4.2 `plugins/knowledge/src/capabilities.ts`
 
 ```ts
-type CapabilityType = 'tool' | 'skill' | 'mcp' | 'plugin'
-type CapabilityScope = 'builtin' | 'user' | 'project' | 'workspace'
-type CapabilityStatus = 'enabled' | 'disabled' | 'unavailable' | 'pending' | 'error'
-type CapabilitySourceKind = 'builtin' | 'workspace' | 'filesystem' | 'npm' | 'git' | 'http' | 'market'
-type CapabilityFsAccess = 'none' | 'read' | 'write'
-
-interface CapabilityPermissions { runsCode: boolean; network: boolean; fs: CapabilityFsAccess }
-interface CapabilityHealth { ok: boolean; detail: string | null }
-interface CapabilityInput {
-  type; name; version?: string | null; scope?: CapabilityScope
-  source: { kind: CapabilitySourceKind; ref: string; checksum?: string | null }
-  status?: CapabilityStatus
-  permissions?: CapabilityPermissions
-  health?: CapabilityHealth
-  detail?: Record<string, unknown>
+export interface CapabilityProposalInput {
+  // ...existing
+  taskId?: string | null
+  approvalId?: string | null
 }
-interface CapabilityRecord extends Required<...> { id, installedAt, updatedAt }
+
+export interface CapabilityProposal {
+  // ...existing
+  taskId: string | null
+  approvalId: string | null
+}
 ```
 
-`MemoryStore` 追加：
+### 4.3 `plugins/knowledge/src/store.ts`
+
+- `CapabilityProposalRow` 增加 `task_id: string | null`、`approval_id: string | null`。
+- `insertCapabilityProposalStmt` 增列并写 `input.taskId ?? null`、`input.approvalId ?? null`。
+- `toCapabilityProposal` 映射两字段。
+- 新增方法：
 
 ```ts
-upsertCapability(input: CapabilityInput): { record: CapabilityRecord; created: boolean }
-getCapability(id: string): CapabilityRecord | null
-listCapabilities(filter?: { type?; status?; query?; limit? }): CapabilityRecord[]
-setCapabilityStatus(id: string, status: CapabilityStatus): CapabilityRecord | null
-appendCapabilityAudit(input: { capabilityId?: string | null; action; actor; detail? }): CapabilityAuditRecord
-listCapabilityAudit(capabilityId: string | null, limit?: number): CapabilityAuditRecord[]
+setCapabilityProposalApproval(id: string, approvalId: string | null): CapabilityProposal | null
 ```
 
-## 4. 同步与工具
+  - 空 approvalId 字符串视为非法；id 不存在返回 null；成功返回更新后的提案。
+  - 新预编译语句：`UPDATE capability_proposals SET approval_id = ? WHERE id = ?`。
 
-`plugins/knowledge/src/capabilities.ts`：
+### 4.4 `plugins/knowledge/src/capability-install.ts`
+
+- `ProposeCapabilityInstallInput` 增加 `taskId?: string | null`；`proposeSkillInstall` /
+  `proposeMcpInstall` / `proposePluginInstall` 的落库调用透传 `taskId`。
+- 新增：
 
 ```ts
-discoverCapabilities(options: {
+export interface CapabilityApprovalDecisionInput {
+  proposalId: string
+  decision: 'approved' | 'rejected'
+  actor: string
   root: string
-  tools?: Array<{ name: string; plugin: string; risk?: string | null }>
-  mcpConfig?: string | null
-}): CapabilityInput[]
+  policy: CapabilityInstallPolicy
+  now?: Date
+}
 
-syncCapabilities(store: MemoryStore, options: SyncOptions): {
-  discovered: number; added: number; updated: number; unchanged: number; stale: string[]
+export interface CapabilityApprovalDecisionResult {
+  ok: boolean
+  code: 'installed' | 'rejected' | 'not-found' | 'not-pending' | 'install-failed'
+  proposal: CapabilityProposal | null
+  message: string
 }
 ```
 
-发现规则：
+行为：
 
-| 类型 | 来源 | 状态 | 权限（保守推断） |
-|---|---|---|---|
-| skill | `.agents/skills/*/SKILL.md`，frontmatter `name`/`version`/`description` | enabled | runsCode=false, network=false, fs=none |
-| plugin | `plugins/*/package.json` 且存在 `cordis.patch.yml` 或 `dsh.bundle` | `lib/index.js` 存在→enabled，否则 pending | runsCode=true, network=true, fs=write |
-| mcp | `DSH_WFXM_MCP_CONFIG` / `config/mcp.json` 的 `mcpServers` | enabled | runsCode=true, network=true, fs=write |
-| tool | 调用方显式传入 | enabled | runsCode=true, network=false, fs=none |
+1. `proposal === null` → `{ ok:false, code:'not-found' }`。
+2. `status !== 'pending'` → `{ ok:false, code:'not-pending', proposal }`（重复点击不重复执行）。
+3. `approved`：`decideCapabilityProposal(store, id, 'approve', { actor, now })` →
+   `installCapabilityProposal(store, id, { root, policy, actor, now })`；
+   安装抛错 → 返回 `{ ok:false, code:'install-failed', message }`（提案已是 approved，由运维 `install` 重试）。
+4. `rejected`：`decideCapabilityProposal(store, id, 'reject', { actor, now })` → `{ ok:true, code:'rejected' }`。
+5. 结果文案含能力 `type name` 与目标目录/失败原因，供飞书回执。
 
-- checksum：被读取文件/`package.json` 的 sha256（skill、plugin、mcp 配置）。
-- detail：skill/plugin 的 `description`；tool 的 `risk` + `plugin`；mcp 的 `command`/`url`（不含 args 中的密钥，args 原样保留风险由后续 adapter 处理——P0 只存 `command`/`url`）。
-- 同步结束追加一条 `capability_audit(action='sync', actor='host')`，detail 带计数与 root；
-  不在本次发现集合中的 `source_kind in ('filesystem','workspace')` 行标 `unavailable` 并计入 `stale`。
+### 4.5 `plugins/knowledge/src/capability-tools.ts`
 
-`plugins/knowledge/src/capability-tools.ts`：
+- `capability_propose_install` 的 execute 增加：
+  `taskId: process.env.DSH_WFXM_TASK_ID ?? null`（空串按 null）。
 
-| 工具 | 参数 | 输出 | 风险 |
-|---|---|---|---|
-| `capability_list` | `type?`、`status?`、`query?`、`limit?`(1..200, 默认 50) | `{ counts:{tool,skill,mcp,plugin}, total, capabilities:[{id,type,name,version,scope,status,sourceKind,sourceRef,updatedAt}] }` | R0 |
-| `capability_inspect` | `id`（必填） | `{ found, capability?, audit:[{action,actor,createdAt,detail}] }` | R0 |
+### 4.6 `plugins/host/src/ports.ts` + `plugins/host/src/host.ts`
 
-- 不存在的 id 返回 `{found:false}`，不抛错。
-- `capability_list` 的 render 输出按类型汇总 + 每行 `type name@version [status] (scope)`；
-  空清单提示 `no capabilities registered`。
-
-`apply()`（`plugins/knowledge/src/tools.ts`）在 `createMemoryStore` 后：
+- `HostPortDeps` / `WfxmHostOptions` 增加：
 
 ```ts
-try {
-  const result = syncCapabilities(store, { root: defaultCapabilityRoot() })
-  ctx.logger?.info?.(`[knowledge] capabilities: ${result.added} added, ...`)
-} catch (error) {
-  ctx.logger?.warn?.(`[knowledge] capability sync skipped: ${...}`)
+approvalEffect?: (
+  record: NonNullable<ReturnType<ApprovalStore['get']>>,
+  decision: 'approved' | 'rejected',
+  actorId: string,
+) => void | Promise<void>
+```
+
+- `createHostPorts` 在 `approvalAnswer.answer` 中，**成功返回前**调用：
+  - 仅当 `result.ok`；
+  - `try { await deps.approvalEffect?.(record, input.decision === 'rejected' ? 'rejected' : 'approved', input.actorId) } catch {}`；
+  - 不改变 `report`（失败静默，由宿主日志记录）。
+- `host.ts` 的 `createHostPorts({...})` 透传 `options.approvalEffect`。
+- 导出类型变动同步 `plugins/host/src/index.ts`（若已 `export *` 则无需改）。
+
+### 4.7 `scripts/serve.mjs`
+
+- 新增 `capabilityApprovalEffect`（步骤 3 之后定义，随 host 创建传入）：
+
+```js
+async function capabilityApprovalEffect(record, decision, actorId) {
+  const proposalId = record.impact?.proposalId
+  if (typeof proposalId !== 'string') return
+  const result = applyCapabilityApprovalDecision(stores.memory, {
+    proposalId, decision, actor: actorId,
+    root: repoRoot, policy: currentCapabilityPolicy(),
+  })
+  const threadId = typeof record.impact?.threadId === 'string'
+    ? record.impact.threadId : null
+  if (threadId !== null) {
+    host.stores.gateway.enqueueOutbox({
+      topic: 'say', threadId,
+      payload: { text: formatCapabilityDecision(result) },
+    })
+  }
 }
-registerCapabilityTools(ctx, { store })
 ```
 
-`defaultCapabilityRoot()` = `resolve(dirname(fileURLToPath(import.meta.url)), '../../..')`（lib → knowledge → plugins → repo）。
+  - `currentCapabilityPolicy()` 从现有 policy 载入路径读取 `capabilities`；读取失败用安全默认
+    （`install:'deny'`），并 `log('capability-approval:warn', ...)`；**不要**因此拒绝审批点击。
+  - `formatCapabilityDecision`：`已安装 skill foo → .agents/skills/foo` / `已拒绝...` / `安装失败：<message>`。
+- 定时器（步骤 8 后启动）：
 
-## 5. 策略骨架（governance）
-
-`plugins/governance/src/policy/config.ts` 的 `PolicySchema` 增加：
-
-```ts
-capabilities: {
-  install: 'deny' | 'ask' | 'allow'          // 默认 deny
-  sources: ['builtin','workspace','filesystem']  // 允许的 source kind
-  network: 'off' | 'allowlist' | 'ask'       // 安装期网络档位，默认 off
-  allow: string[]                            // 名称/前缀白名单
-  deny: string[]                             // 名称/前缀黑名单
-  skillTrust: 'owner' | 'signed' | 'any'     // 默认 owner
-  autoEnable: boolean                        // 默认 false
-}
+```js
+const capabilityApprovalTimer = setInterval(() => {
+  void enqueuePendingCapabilityApprovals()
+}, 15_000)
+capabilityApprovalTimer.unref?.()
 ```
 
-- 默认值写全（不依赖 zod 嵌套 default 的展开）。
-- `loadPolicy()` 结果带 `capabilities`，供后续安装管线使用；P0 不改变任何工具门禁。
-- `plugins/governance/src/index.ts` 在 `policy vN active` 日志后追加：
-  `[governance] capabilities: install=deny sources=... autoEnable=false (parse-only)`。
-- `config/policy.yaml` 增加同名字段与注释；`config/capabilities-admin.patch.yml`：
+`enqueuePendingCapabilityApprovals()`：
 
-```yaml
-# 仅控制面 profile 使用；headless worker 保持 tool-plugin-manager 禁用。
-- id: tool-plugin-manager
-  disabled: false
+1. `stores.memory.listCapabilityProposals({ status: 'pending', limit: 500 })`
+2. 过滤 `approvalId === null && taskId !== null`。
+3. `const task = host.stores.tasks.getTask(taskId)`；`task === null` → 跳过。
+4. `threadId = task.threadId`；`gateway.getThread(threadId)` → `chatId`；空则跳过。
+5. `host.requestApproval({ level: 'R2', summary: ...,
+   impact: { proposalId, type, name, checksum, sourceRef, threadId },
+   threadId, chatId, channelId: thread.channelId ?? undefined,
+   correlationId: `capability:${proposalId}` })`。
+6. `stores.memory.setCapabilityProposalApproval(proposalId, approval.id)`。
+7. 任何单条失败：`log('capability-approval:warn', ...)` 并 `continue`，不抛出。
+8. 防止同一轮重复：处理前本地 `Set` 去重；已发卡（approvalId 非空）的下一轮自然跳过。
+
+`shutdown` 中 `clearInterval(capabilityApprovalTimer)`。
+
+> 注意：`requestApproval` 需要 `taskId`? 现有签名允许不传；这里提案的任务即 `taskId`，可传
+> `taskId` 让卡片详情关联任务。`impact.proposalId` 是决策钩子的唯一锚点。
+
+### 4.8 `plugins/knowledge/scripts/verify-capability-approval.mjs`（新增）
+
+1. 迁移后 `capability_proposals` 含 `task_id` / `approval_id`；模块版本 9。
+2. `proposeSkillInstall({ taskId })` → 行内 `taskId` 正确；`setCapabilityProposalApproval` 命中/不存在返回 null。
+3. `applyCapabilityApprovalDecision`：
+   - `approved` → 提案 `installed`，目标 `.agents/skills/<name>` 存在；
+   - `rejected` → 提案 `rejected`，目标不存在；
+   - 重复调用 → `code:'not-pending'`，不重复复制；
+   - 不存在的 proposalId → `code:'not-found'`。
+4. 宿主 effect：用真实 `createApprovalStore` + 最小 `tasks` 桩，`createHostPorts({ approvals, approvalEffect })`；
+   `store.create()` 后调用 `ports.approvalAnswer.answer(...)`，断言 effect 收到 `record/decision/actorId`；
+   effect 抛错时 `answer` 仍返回 `ok:true`。
+5. `capability_propose_install` 读取 `DSH_WFXM_TASK_ID`：临时设置 env，execute 后提案 `taskId` 等于该值。
+6. 注册 `verify-all.mjs`：`{ name: 'capability-approval', file: 'plugins/knowledge/scripts/verify-capability-approval.mjs', ci: true }`。
+
+### 4.9 切片 J 文档
+
+- `docs/15` 模块 ⑥：`capability_proposals` 增 `task_id` / `approval_id` 与索引。
+- `docs/16` 新增 `§12.169 能力提案的飞书审批卡片（I-5c，2026-12-03）`：
+  - 触发条件、15s 扫描、R2 卡片、决策 → 安装、回执、CLI 仍可用；
+  - 无 `taskId` 提案不发卡。
+- `docs/25` I-5 状态追加“I-5c 卡片审批闭环”；§八 记录。
+- `docs/26` 追加切片 J 记录（套件数）。
+- `README.md`、`docs/00`：套件数 75 → 76（J 完成后）。
+
+---
+
+## 5. 验证顺序（全部 Node 24）
+
+```bash
+export PATH=/usr/local/lib/nodejs/v24.11.0/bin:$PATH
+unset LD_LIBRARY_PATH
+node scripts/build.mjs                     # 先产 lib
+node scripts/build.mjs --noEmit
+node scripts/check-style.mjs
+node scripts/verify-docs.mjs
+node scripts/verify-service.mjs            # K
+node plugins/knowledge/scripts/verify-capability-approval.mjs  # J
+node plugins/knowledge/scripts/verify-capabilities.mjs
+node plugins/knowledge/scripts/verify-knowledge.mjs
+node scripts/verify-migrations.mjs
+node scripts/verify-all.mjs                # 记录真实 passed/failed 数字
 ```
 
-## 6. 验证
+- 已知环境性失败：approvals / approval-bridge / audit / policy / backup（root 属主 `/tmp`、`/var/lib`、`/etc`），
+  不计本片回归；汇报时明确。
+- 新套件必须同时跑 `--only=service`、`--only=capability-approval` 的单点验证。
 
-新增 `plugins/knowledge/scripts/verify-capabilities.mjs`（约 16 例）：
+## 6. 风险与边界
 
-1. 迁移建 `capabilities` / `capability_audit`，`memory` 版本 = 7。
-2. 四类 upsert / get / list；同 id 更新不重复（created=false）。
-3. 非法 type / status / source kind / 空 name / 空 ref 抛错。
-4. `listCapabilities` 的 type/status/query/limit 过滤。
-5. audit append + 按 capability 过滤 + 顺序。
-6. `discoverCapabilities` 从临时 root 发现 skill / plugin / mcp，权限与 checksum 正确。
-7. `syncCapabilities` 幂等（第二次 added=0），消失的 skill 标 `unavailable`。
-8. policy：缺省值、覆盖值、非法枚举报错、`config/policy.yaml` 含 `capabilities:`。
-9. `registerCapabilityTools` 注册两工具；`capability_list` counts/render；`capability_inspect`
-   命中与 `{found:false}`；`CAPABILITY_TOOL_RISK` 两值均为 R0。
+- **supervisor 双实例**：supervisor 不抢 `serve.lock`；两个 supervisor 同时启动时，第二个 serve 退出 3，
+  supervisor 按决策 K4 停止重试并退出 3。
+- **退避重启**：连续失败最多每 30s 一次，不设次数上限；日志可定位 `supervise:restart`。
+- **审批卡片的幂等**：同一提案只发一次卡（`approval_id` 非空跳过）；重复点击由
+  `decideCapabilityProposal` 的 `not-pending` 与 `answer` 的 nonce 双重兜底。
+- **安装失败**：提案停在 `approved`，不影响审批审计；owner 用 CLI `install` 重试。
+- **卡片风暴**：每轮最多 500 条 pending；同一轮内去重；无 `taskId` 不处理。
+- **不重启生产**：本片完成后仅本地验证；生产重启由 owner 决定。
 
-同时改 `plugins/knowledge/scripts/verify-knowledge.mjs`：`MAX(version) === 6` → `7`（2 处）。
+## 7. 批准项
 
-门禁：`check-style`、`verify-docs`、`build --noEmit`、`verify-capabilities`、`verify-knowledge`、
-`verify-migrations`、`verify-tool-manifest`、`verify-policy`、全量 `verify-all`。
-套件 70 → 71，同步 README / docs/00。
-
-## 7. 文档
-
-- docs/15：模块 ⑥ 追加 `capabilities` / `capability_audit` 与唯一写者。
-- docs/25：§三 增加 `I. 统一能力管理`（I-1～I-6 状态），§四 增加 P0 行，§八 变更记录。
-- docs/16：新增 `§12.166 能力清单（I-1～I-4，2026-12-02）`，含 `DSH_WFXM_MCP_CONFIG`。
-- docs/26：追加一条切片记录（套件 71）。
-- README / docs/00：套件数 70 → 71。
-
-## 8. 风险与边界
-
-- 同步在插件挂载时运行；失败只 warn，不影响任务。
-- 清单是「元数据 + 审计」，实时状态仍以 dsh 服务为准，不据此做安装决策。
-- `tool-plugin-manager` 只出现在未应用的 admin patch；P0 不调用它。
-- 不在本片引入新 npm 依赖或改 lockfile。
+批准后按 [tasks.md](tasks.md) 执行：
+1. K1 `service.mjs` supervisor + K2 `deploy-user.mjs` + K3 `verify-service.mjs`；
+2. J1 迁移/字段 + J2 安装决策函数 + J3 宿主 effect + J4 serve 扫描；
+3. 文档与门禁，最后汇报真实套件数字。
