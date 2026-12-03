@@ -314,6 +314,31 @@ await check('worker executes the queued task, the Verifier passes it and a recei
     && verified?.payload.overall === 'no-assertions'
 })
 
+await check('worker options: dailyTokenBudget reaches the worker and blocks the claim', async () => {
+  const dbPath = join(dir, 'gate-budget.sqlite')
+  const { host } = makeHost({
+    options: {
+      dbPath,
+      foregroundFactory: ({ tasks }) => createRuleForeground({ tasks, defaultRiskLevel: 'R1' }),
+      worker: { dailyTokenBudget: 1 },
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '执行我')
+  // Today already used more than the configured budget.
+  host.stores.tasks.recordUsage(
+    result.foreground.taskId,
+    { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+    CLOCK,
+  )
+  const report = await host.runWorkerOnce()
+  const task = host.stores.tasks.getTask(result.foreground.taskId)
+  host.close()
+  assert(report.outcome === 'skipped' && report.skipped === 'budget' && task.status === 'queued',
+    `unexpected: ${JSON.stringify({ report, status: task.status })}`)
+  return true
+})
+
 await check('pump announces the receipt and the transport ack closes the loop (#3)', async () => {
   const { host, transport } = makeHost()
   await pair(host)

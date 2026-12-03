@@ -330,6 +330,8 @@ export interface HostWorkerOptions {
   resourceLocks?: boolean
   resourceTtlSec?: number
   resourceRetryMs?: number
+  /** Slice CC (M8): 0/undefined = unlimited; forwarded to the task worker. */
+  dailyTokenBudget?: number
 }
 
 export interface HostDispatcherOptions {
@@ -809,6 +811,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     ...workerOptions.resourceLocks === undefined ? {} : { resourceLocks: workerOptions.resourceLocks },
     ...workerOptions.resourceTtlSec === undefined ? {} : { resourceTtlSec: workerOptions.resourceTtlSec },
     ...workerOptions.resourceRetryMs === undefined ? {} : { resourceRetryMs: workerOptions.resourceRetryMs },
+    // Slice CC (M8): the daily gate only works if serve's config reaches the worker.
+    ...workerOptions.dailyTokenBudget === undefined ? {} : { dailyTokenBudget: workerOptions.dailyTokenBudget },
     ...workerOptions.verify === undefined ? {} : { verify: workerOptions.verify },
     onArtifacts: sendArtifacts,
     onError: (error) => logger?.warn?.(`worker error: ${messageOf(error)}`),

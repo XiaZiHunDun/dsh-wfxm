@@ -1118,7 +1118,8 @@ await check('stop without a live task explains instead of acting', async () => {
     decide: async () => '{"action":"stop"}',
   })
   await pair(host)
-  const { result } = await say(host, '停掉')
+  // 用非控制帧的措辞，确保消息仍到达 orchestrator 做 stop 决策。
+  const { result } = await say(host, '停一下手头的事')
   host.close()
   return result.foreground?.action === 'reply'
     && result.foreground.note === 'decision:stop'

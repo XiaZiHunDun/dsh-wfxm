@@ -115,6 +115,15 @@ const CONTROL_ALIASES: Record<string, string> = {
   恢复: 'resume',
   回滚: 'rollback',
   状态: 'status',
+  // Prompt examples use these phrasings; without aliases they were routed as
+  // supplements to the live task and restarted it instead of stopping it.
+  停止任务: 'stop',
+  停止这个任务: 'stop',
+  取消任务: 'stop',
+  取消这个任务: 'stop',
+  停掉: 'stop',
+  停掉任务: 'stop',
+  停掉这个任务: 'stop',
 }
 
 export type BypassReason =
@@ -297,15 +306,19 @@ function controlCommand(content: Json): string | null {
     // H4: global stop/resume/status is a whole-message phrase, never a prefix,
     // so "停止一下手头的事" still goes to the model.
     const trimmed = text.trim()
-    const global = GLOBAL_ALIASES[trimmed] ?? GLOBAL_ALIASES[trimmed.toLowerCase()]
+    // Owners type sentence punctuation naturally ("停止。" / "stop."). Strip it
+    // before whole-message matching so it stays a control frame instead of being
+    // treated as a supplement to the live task (2026-12-03 真机).
+    const clean = trimmed.replace(/[。．.!！?？,，;；、\s]+$/u, '')
+    const global = GLOBAL_ALIASES[clean] ?? GLOBAL_ALIASES[clean.toLowerCase()]
     if (global !== undefined) return global
     // English may stand alone (`stop`). For Chinese, 停止/暂停/状态 may also stand
     // alone: a whole message of just "停止" is a stop, not a supplement (2026-11-27
     // 实测：它被当成补充指令，任务重跑后还以 succeeded 回执「已按停止终止」).
     // 继续/恢复 stay ref-only — "继续" alone is ordinary chat.
-    const english = /^\s*(stop|pause|resume|rollback|status)(?:\s+[A-Za-z0-9_-]{4,})?\s*$/i.exec(text)
-    const bareChinese = /^\s*(停止|暂停|状态)\s*$/.exec(text)
-    const chinese = /^\s*(停止|暂停|继续|恢复|回滚|状态)\s+[A-Za-z0-9_-]{4,}\s*$/.exec(text)
+    const english = /^\s*(stop|pause|resume|rollback|status)(?:\s+[A-Za-z0-9_-]{4,})?\s*$/i.exec(clean)
+    const bareChinese = /^\s*(停止|暂停|状态|停掉(?:这个)?任务|停掉|停止(?:这个)?任务|取消(?:这个)?任务)\s*$/u.exec(clean)
+    const chinese = /^\s*(停止|暂停|继续|恢复|回滚|状态)\s+[A-Za-z0-9_-]{4,}\s*$/u.exec(clean)
     const token = english?.[1] ?? bareChinese?.[1] ?? chinese?.[1]
     if (token !== undefined) {
       const canonical = CONTROL_ALIASES[token] ?? CONTROL_ALIASES[token.toLowerCase()]
