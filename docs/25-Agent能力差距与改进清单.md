@@ -116,7 +116,7 @@
 | H-1 | 文档解析 | **已落地（2026-12-02）**：[document-extract.ts](../plugins/feishu/src/document-extract.ts) 在飞书 staging 时抽取 PDF/DOCX 文本并随正文注入；DOCX 走 `unzip -p word/document.xml`，PDF 优先 `pdftotext`、回退 python（pypdf/PyPDF2/pdfminer），带页码/段落 locator，超 8000 字截断，解析失败给降级提示；不新增 npm 依赖 | 已完成 | P1（完成） | `verify-document-extract` 7 例；真实文件由 owner 真机复核 |
 | H-2 | 附件生命周期 | **已落地（2026-12-02）**：`scripts/attachments.mjs sweep` 按 30 天 TTL + 5GB 水位清理 `attachments/<msgId>/`，默认 dry-run，`--apply` 删除并写 `attachments-cleanup.log` | 已完成 | P1（完成） | `verify-attachments` 5 例（过期/配额/审计/保留新目录） |
 | H-3 | 附件检索与引用 | **已落地（2026-12-02）**：`scripts/attachments.mjs index` 把文本附件（≤2MB，跳过二进制）写入 `session_turns`，`session_search` 可按内容召回并带 `attachment:<msg>/<file>` 定位符；单文件片段仍走 `file_ref` | 已完成 | P2（完成） | `verify-attachments` 索引/检索用例 |
-| H-4 | 图片理解链路 | **人工验收（2026-12-02）**：`read_image` 已挂载；真实图片的多模态读取不能由单测伪造，验收步骤与证据位见 [06 §六](06-风险与待验证.md) | 待 owner 真机验收 | P1（人工） | 真实图片可被正确描述且不超预算 |
+| H-4 | 图片理解链路 | **已通过（2026-12-03）**：任务 `01a23a8a-a43c…` 用 `read_image` 正确描述红苹果、黄香蕉、白盘与木桌；直接读 `attachments/` 绝对路径被允许根拦截时，模型会把图片复制到工作区并缩放到 768×768 再读，结果仍准确 | >1MB 大图的 `image-offload` 驱逐仍未单独抽测 | P1（完成） | 真实图片描述与内容一致；大图预算另测 |
 
 > 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
 > 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。
@@ -240,4 +240,5 @@
 | 2026-12-03 | I-5c 落地：`capability_proposals` 增 `task_id`/`approval_id`；serve 15s 扫描发 R2 卡片，`approvals.answer` 经宿主 `approvalEffect` 执行 approve→install / reject→decide 并回报会话；`verify-capability-approval` 7 例，`verify-all` 76 套件 |
 | 2026-12-03 | 无 root 收尾：生产切到用户级 supervisor（systemd 全 disabled）；`backup.mjs` 配置目录优先 `~/.config/dsh-wfxm`；approvals/bridge/policy 测试改用临时 DB；全量 `75 passed · 0 failed` |
 | 2026-12-03 | B-3 尝试失败并回退：dsh `--json` 不接受 `--patch`，任务秒失败；已移除 executor/env 改动，待 profile 合并方案 |
+| 2026-12-03 | H-4 真机通过：任务 `01a23a8a-a43c…` 用 `read_image` 准确描述苹果/香蕉/白盘/木桌；发现直接读 `attachments/` 被允许根拦截，模型自动复制+缩放后读取 |
 | 2026-12-03 | 决策收口：A-5 前台不装配六块；B-5 不引入通用代码分析 MCP；I-4 admin profile 保持 opt-in 不应用 |
