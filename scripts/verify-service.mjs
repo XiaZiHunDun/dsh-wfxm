@@ -172,6 +172,26 @@ await check('env file is overridden by process env', async () => {
   return processDir
 })
 
+await check('daemon env drops LD_LIBRARY_PATH and SOCKS all_proxy', async () => {
+  const snapshot = join(tempDir('env-snapshot'), 'env.json')
+  const { envFile, env } = fixture('scrub', { STUB_ENV_FILE: snapshot })
+  const started = run(['start', '--env-file', envFile, '--timeout', '15000'], {
+    ...env,
+    LD_LIBRARY_PATH: '/bad/lib',
+    LD_PRELOAD: '/bad/preload.so',
+    all_proxy: 'socks5://127.0.0.1:1080',
+    https_proxy: 'http://127.0.0.1:8080',
+  })
+  assert(started.status === 0, `start exited ${started.status}: ${started.stdout}${started.stderr}`)
+  const seen = JSON.parse(readFileSync(snapshot, 'utf8'))
+  run(['stop', '--env-file', envFile], env)
+  assert(seen.LD_LIBRARY_PATH === undefined, 'LD_LIBRARY_PATH leaked')
+  assert(seen.LD_PRELOAD === undefined, 'LD_PRELOAD leaked')
+  assert(seen.all_proxy === undefined, 'SOCKS all_proxy leaked')
+  assert(seen.https_proxy === 'http://127.0.0.1:8080', 'https_proxy was not preserved')
+  return 'scrubbed'
+})
+
 await check('stop without a running instance is a no-op', async () => {
   const { envFile, env } = fixture('noop')
   const stopped = run(['stop', '--env-file', envFile], env)

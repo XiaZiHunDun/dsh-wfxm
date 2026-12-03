@@ -18,6 +18,10 @@ const counterPath = join(dataDir, 'stub-runs')
 mkdirSync(dataDir, { recursive: true })
 mkdirSync(dirname(lockPath), { recursive: true })
 
+if (process.env.STUB_ENV_FILE !== undefined) {
+  writeFileSync(process.env.STUB_ENV_FILE, JSON.stringify(process.env))
+}
+
 let runs = 0
 try {
   runs = Number(readFileSync(counterPath, 'utf8')) || 0

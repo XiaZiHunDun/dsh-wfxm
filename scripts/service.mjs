@@ -77,6 +77,10 @@ const env = { ...loadEnvFile(envFile), ...process.env }
 for (const key of ['all_proxy', 'ALL_PROXY']) {
   if (/^socks/i.test(env[key] ?? '')) delete env[key]
 }
+// Native modules (better-sqlite3) must load the system libstdc++; an editor or
+// agent shell may export a private LD_LIBRARY_PATH that breaks them at startup.
+delete env.LD_LIBRARY_PATH
+delete env.LD_PRELOAD
 const dataDir = resolve(env['DSH_WFXM_DATA_DIR'] ?? join(repoRoot, '.wfxm', 'serve'))
 const lockPath = resolve(env['DSH_WFXM_LOCK'] ?? join(dataDir, 'serve.lock'))
 const readinessPath = resolve(env['DSH_WFXM_READINESS'] ?? join(dataDir, 'readiness'))
