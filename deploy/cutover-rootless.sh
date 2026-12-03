@@ -115,7 +115,7 @@ else
     cat >> "${CONF_DIR}/serve.env" <<EOF
 
 # --- rootless cutover (deploy/cutover-rootless.sh) ---
-HOME=${DATA_DIR}/home
+HOME=${USER_HOME}
 DSH_WFXM_DATA_DIR=${DATA_DIR}
 DSH_WFXM_HALT_FILE=${DATA_DIR}/KILL
 DSH_WFXM_AUDIT_DB=${DATA_DIR}/ops.sqlite
@@ -195,9 +195,9 @@ CRON_END="# <<< dsh-wfxm rootless supervisor <<<"
 CRON_BLOCK=$(cat <<EOF
 ${CRON_BEGIN}
 @reboot cd ${REPO_ROOT} && ${NODE_BIN} scripts/service.mjs start --supervise --env-file ${CONF_DIR}/serve.env >> ${DATA_DIR}/supervisor.log 2>&1
-*/2 * * * * cd ${REPO_ROOT} && HOME=${DATA_DIR}/home PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} ${NODE_BIN} scripts/health-alert.mjs >> ${DATA_DIR}/health-cron.log 2>&1
-30 3 * * * cd ${REPO_ROOT} && HOME=${DATA_DIR}/home PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} DSH_WFXM_BACKUP_DIR=${BACKUP_DIR} ${NODE_BIN} scripts/backup.mjs >> ${DATA_DIR}/backup-cron.log 2>&1
-10 4 * * * cd ${REPO_ROOT} && HOME=${DATA_DIR}/home PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} AGENT_EVAL_ROOT=/opt/agent-eval ${NODE_BIN} scripts/eval/nightly.mjs >> ${DATA_DIR}/eval-cron.log 2>&1
+*/2 * * * * cd ${REPO_ROOT} && HOME=${USER_HOME} PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} ${NODE_BIN} scripts/health-alert.mjs >> ${DATA_DIR}/health-cron.log 2>&1
+30 3 * * * cd ${REPO_ROOT} && HOME=${USER_HOME} PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} DSH_WFXM_BACKUP_DIR=${BACKUP_DIR} ${NODE_BIN} scripts/backup.mjs >> ${DATA_DIR}/backup-cron.log 2>&1
+10 4 * * * cd ${REPO_ROOT} && HOME=${USER_HOME} PATH=/usr/local/bin:/usr/bin:/bin DSH_WFXM_DATA_DIR=${DATA_DIR} AGENT_EVAL_ROOT=/opt/agent-eval ${NODE_BIN} scripts/eval/nightly.mjs >> ${DATA_DIR}/eval-cron.log 2>&1
 ${CRON_END}
 EOF
 )

@@ -22,7 +22,6 @@ import { pathToFileURL } from 'node:url'
 import { drainNotifications } from './lib/notify-spool.mjs'
 
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000
-export const DEFAULT_STATE_PATH = '/var/lib/dsh-wfxm/health-alert.state'
 const UNIT = 'dsh-wfxm'
 
 export function buildText(state, target = hostname(), now = new Date()) {
@@ -156,7 +155,7 @@ async function main() {
 
   const result = await runHealthAlert({
     checkService: systemctlIsActive,
-    statePath: process.env.DSH_WFXM_HEALTH_STATE ?? DEFAULT_STATE_PATH,
+    statePath: process.env.DSH_WFXM_HEALTH_STATE ?? join(dataDir, 'health-alert.state'),
     cooldownMs: Number.isFinite(cooldownMinutes) ? cooldownMinutes * 60_000 : DEFAULT_COOLDOWN_MS,
     target: hostname(),
     loadChatId,
