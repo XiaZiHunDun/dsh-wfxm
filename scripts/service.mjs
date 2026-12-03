@@ -72,6 +72,11 @@ function loadEnvFile(path) {
 
 const envFile = option('env-file', defaultEnvFile())
 const env = { ...loadEnvFile(envFile), ...process.env }
+// dsh refuses a SOCKS `all_proxy`; drop it when an interactive shell leaks it
+// into the daemon. HTTP(S)_PROXY remain untouched.
+for (const key of ['all_proxy', 'ALL_PROXY']) {
+  if (/^socks/i.test(env[key] ?? '')) delete env[key]
+}
 const dataDir = resolve(env['DSH_WFXM_DATA_DIR'] ?? join(repoRoot, '.wfxm', 'serve'))
 const lockPath = resolve(env['DSH_WFXM_LOCK'] ?? join(dataDir, 'serve.lock'))
 const readinessPath = resolve(env['DSH_WFXM_READINESS'] ?? join(dataDir, 'readiness'))
