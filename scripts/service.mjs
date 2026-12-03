@@ -32,6 +32,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+// Match the legacy unit's UMask=0077: lock/readiness/db files stay owner-only.
+process.umask(0o077)
 const args = process.argv.slice(2)
 const command = args[0] ?? 'status'
 const option = (name, fallback) => {
