@@ -143,6 +143,42 @@ run rm -f "${DATA_DIR}/serve.lock" "${DATA_DIR}/readiness" "${DATA_DIR}/KILL"
 run chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_ROOT}"
 run install -d -m 0700 -o "${SERVICE_USER}" -g "${SERVICE_USER}" "${DATA_DIR}/workspace" "${BACKUP_DIR}"
 
+# 4b) Rewrite absolute paths stored in the copied ops DB (projects.root_path,
+#     tasks.worktree_path, JSON facts, ...) so they point at the new data root.
+if [ "${DRY_RUN}" = "1" ]; then
+  echo "+ rewrite ${LEGACY_DATA} -> ${DATA_DIR} inside ${DATA_DIR}/ops.sqlite"
+elif [ -f "${DATA_DIR}/ops.sqlite" ]; then
+  ( cd "${REPO_ROOT}" && runuser -u "${SERVICE_USER}" -- "${NODE_BIN}" - \
+      "${DATA_DIR}/ops.sqlite" "${LEGACY_DATA}" "${DATA_DIR}" <<'NODE'
+const [dbPath, oldPrefix, newPrefix] = process.argv.slice(2)
+const { createRequire } = require('node:module')
+const requireFromRepo = createRequire(`${process.cwd()}/plugins/knowledge/package.json`)
+const Database = requireFromRepo('better-sqlite3')
+const db = new Database(dbPath)
+const quote = (name) => `"${String(name).replaceAll('"', '""')}"`
+const tables = db
+  .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+  .all()
+const virtual = new Set(
+  tables.filter((table) => /^CREATE VIRTUAL TABLE/i.test(table.sql ?? '')).map((table) => table.name),
+)
+for (const { name, sql } of tables) {
+  // Virtual tables and their FTS shadow tables are maintained by SQLite.
+  if (virtual.has(name) || [...virtual].some((base) => name.startsWith(`${base}_`))) continue
+  if (/_fts(_|$)/.test(name) || /^CREATE VIRTUAL TABLE/i.test(sql ?? '')) continue
+  for (const column of db.prepare(`PRAGMA table_info(${quote(name)})`).all()) {
+    db.prepare(
+      `UPDATE ${quote(name)} SET ${quote(column.name)} = replace(${quote(column.name)}, ?, ?)
+        WHERE ${quote(column.name)} LIKE ?`,
+    ).run(oldPrefix, newPrefix, `%${oldPrefix}%`)
+  }
+}
+db.close()
+process.stdout.write(`relocated ${oldPrefix} -> ${newPrefix} in ${dbPath}\n`)
+NODE
+  )
+fi
+
 # 5) User crontab replaces the systemd timers and provides boot start.
 CRON_BEGIN="# >>> dsh-wfxm rootless supervisor >>>"
 CRON_END="# <<< dsh-wfxm rootless supervisor <<<"
