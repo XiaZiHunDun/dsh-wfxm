@@ -61,7 +61,7 @@
 |---|---|---|---|---|---|
 | B-1 | 写后验证 | **已落地（2026-12-02）**：[post-write.ts](../plugins/executor/src/post-write.ts) 在成功且工作区出现代码变更后运行项目 `verifyCmd`（⑥ `projects.verify_cmd`）或 `package.json` 已有的 `lint` / `typecheck` / `test`；失败摘要回灌并自动修复 1 次，仍失败转 failed（owner 回执即 attention），开关 `DSH_WFXM_POST_WRITE_VERIFY` | 已完成 | `verify-executor` 新增 4 条用例（通过 / 修复 / 终止 / 无代码变更不触发） |
 | B-2 | 代码评审流程 | **已落地（2026-12-02）**：`.agents/skills/code-review/SKILL.md` 固定只读 `git diff`/`gh pr diff` 与 `What/Good/Bad/Ugly/Tests` 五段输出；不切分支、不改文件、不提交 | 已完成 | P1（完成） | `verify-skills` 校验五段标题与只读约束 |
-| B-3 | LSP 诊断 | **已启用（2026-12-03）**：[config/lsp-headless.patch.yml](../config/lsp-headless.patch.yml) 提供 `lsp` + `lsp-stdio` + `tool-lsp`；executor 读取 `DSH_WFXM_HEADLESS_PATCH`（冒号分隔）追加 `--patch`，生产 `serve.env` 指向该补丁；`typescript-language-server` 安装在 `~/.local/bin` 并在 PATH 中 | 观察任务耗时，必要时按项目关闭 | P2（完成） | `dsh ... --patch ... --dump-config` 含 lsp 三件；`verify-executor` 新增 B-3 用例（50 例） |
+| B-3 | LSP 诊断 | **尝试启用失败（2026-12-03）**：[config/lsp-headless.patch.yml](../config/lsp-headless.patch.yml) 本身可被 `dsh --profile headless --patch ... --dump-config` 加载，但 executor 必须用 `--json`，而当前 dsh 的 `--json` 模式不接受 `--patch`（`{"type":"error","message":"unknown option '--patch'"}`，导致任务秒失败）。已回退 executor/env 改动 | 待 dsh 支持 `--json --patch`，或把 overlay 合并进 headless profile 再启用 | P2（阻塞） | 不能通过 CLI 追加补丁；任务恢复可执行 |
 | B-4 | 仓库地图 / 符号索引 | 明确 deferred | 暂不做；等 B-1/B-2 稳定后评估 | P2 | — |
 | B-5 | 外部代码分析 MCP | **决策（2026-12-03）：不引入通用 lint/静态分析 MCP**。现有 `tsc`/项目 `verifyCmd`/写后校验已覆盖交付门禁；新增 MCP 会扩大信任面与常驻进程，收益低于维护成本 | 项目需要时在 `projects` 登记 `verifyCmd`，不接第三方 server | P2（决策完成） | 不新增常驻 MCP；单项目命令可配置 |
 
@@ -239,5 +239,5 @@
 | 2026-12-03 | I-7 落地：无 root 部署（`deploy-user.mjs`）+ 内置 supervisor（`service.mjs start --supervise`，退避重启/退出码 3 停止/`crontab @reboot`）；systemd 降为可选；`verify-service` 7 例，`verify-all` 75 套件 |
 | 2026-12-03 | I-5c 落地：`capability_proposals` 增 `task_id`/`approval_id`；serve 15s 扫描发 R2 卡片，`approvals.answer` 经宿主 `approvalEffect` 执行 approve→install / reject→decide 并回报会话；`verify-capability-approval` 7 例，`verify-all` 76 套件 |
 | 2026-12-03 | 无 root 收尾：生产切到用户级 supervisor（systemd 全 disabled）；`backup.mjs` 配置目录优先 `~/.config/dsh-wfxm`；approvals/bridge/policy 测试改用临时 DB；全量 `75 passed · 0 failed` |
-| 2026-12-03 | B-3 启用：`typescript-language-server` 装入 `~/.local`，executor 支持 `DSH_WFXM_HEADLESS_PATCH` 多 `--patch`，生产 `serve.env` 已指向 lsp 补丁；`verify-executor` 50 例 |
+| 2026-12-03 | B-3 尝试失败并回退：dsh `--json` 不接受 `--patch`，任务秒失败；已移除 executor/env 改动，待 profile 合并方案 |
 | 2026-12-03 | 决策收口：A-5 前台不装配六块；B-5 不引入通用代码分析 MCP；I-4 admin profile 保持 opt-in 不应用 |
