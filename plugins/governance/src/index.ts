@@ -31,7 +31,7 @@ export const name = 'dsh-wfxm-governance'
  */
 export { createApprovalStore } from './approval/store.js'
 export { loadPolicy, parseNetworkMode, policyPath } from './policy/config.js'
-export type { Policy, ProjectToolPolicy } from './policy/config.js'
+export type { CapabilityPolicy, Policy, ProjectToolPolicy } from './policy/config.js'
 export { evaluate } from './policy/rules.js'
 export type { PolicyVerdict } from './policy/rules.js'
 export { analyzeCommand, evaluateNetwork, isAllowlisted, isPrivateHost } from './policy/network.js'
@@ -237,6 +237,11 @@ export function apply(ctx: ContextLike): void {
 
   const decisions = createDecisionStore(dbPath)
   ctx.logger?.info?.(`[governance] policy v${policy.version} active (kill switch: ${policy.killSwitchPath})`)
+  ctx.logger?.info?.(
+    `[governance] capabilities: install=${policy.capabilities.install} `
+    + `sources=${policy.capabilities.sources.join(',')} `
+    + `autoEnable=${String(policy.capabilities.autoEnable)} (parse-only)`,
+  )
 
   const snapshots = policy.preimages.enabled ? createSnapshotStore(dbPath) : null
   if (snapshots === null) {

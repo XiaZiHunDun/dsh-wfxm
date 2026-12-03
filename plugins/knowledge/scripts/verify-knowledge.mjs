@@ -77,8 +77,11 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('memory_proposals')
     && names.includes('session_turns')
     && names.includes('session_turns_fts')
+    && names.includes('capabilities')
+    && names.includes('capability_audit')
+    && names.includes('capability_proposals')
     && names.includes('schema_migrations')
-    && version.version === 6
+    && version.version === 8
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -987,7 +990,7 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 6
+  return version.version === 8
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
     && upgraded?.verifyCmd === null

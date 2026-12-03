@@ -53,7 +53,7 @@
 | A-3 | 工具描述单一真源 | **已落地（2026-12-02）**：[verify-tool-manifest.mjs](../scripts/verify-tool-manifest.mjs) 静态汇总 `defineTool` 与 `*_TOOL_RISK`，要求 name / description / parameters / risk 四件齐全、名字全局唯一；`node scripts/tools.mjs` 打印运行清单 | 已完成 | P1（完成） | 门禁 9 例；缺任一项即失败 |
 | A-4 | 本仓 MVP skill | **已落地（2026-12-02）**：`.agents/skills/` 下新增 `release` / `service-triage` / `log-forensics` / `code-review` 四个项目级 skill，dsh `skill-filesystem` 按 `project-agents` 根发现 | 已完成 | P1（完成） | `verify-skills` 21 例：目录/frontmatter/工具名登记校验 |
 | A-5 | 六块提示装配 | [17 §3.1](17-Agent侧设计.md#L120-L137) 是设计；orchestrator 仍是自定义窄提示 | 明确哪些 session 用六块，哪些继续用前台窄提示 | P2 | 装配结果可按块裁剪并留痕 |
-| A-6 | 工具面清单与准入 | **已落地（2026-12-02）**：`scripts/tools.mjs`（`--json` 可选）从 `defineTool` + `*_TOOL_RISK` 导出真实工具面；[17 §4.1](17-Agent侧设计.md#L155-L160) 注明设计名与注册名映射；`verify-tool-manifest` 把准入要求纳入 CI | 已完成 | P1（完成） | 当前 36 个具名工具 + 1 个循环注册面 |
+| A-6 | 工具面清单与准入 | **已落地（2026-12-02）**：`scripts/tools.mjs`（`--json` 可选）从 `defineTool` + `*_TOOL_RISK` 导出真实工具面；[17 §4.1](17-Agent侧设计.md#L155-L160) 注明设计名与注册名映射；`verify-tool-manifest` 把准入要求纳入 CI | 已完成 | P1（完成） | 当前 38 个具名工具 + 1 个循环注册面 |
 
 ### B. 开发场景闭环
 
@@ -121,13 +121,49 @@
 > 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
 > 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。
 
+### I. 统一能力管理（tool / skill / MCP / 插件）
+
+> 目标：不造四套安装器，先有**统一清单 + 策略骨架 + 只读巡检**；插件/MCP 优先挂载
+> dsh 现成服务，模型只能“提议”，安装在 owner 审批后由控制面执行。
+
+| ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
+|---|---|---|---|---|---|
+| I-1 | 统一能力清单 | **已落地（2026-12-02）**：[capabilities.ts](../plugins/knowledge/src/capabilities.ts) 定义四类 manifest（id/type/name/version/scope/source/status/permissions/health/detail）；迁移 `007_capabilities.sql` 建 `capabilities` + `capability_audit`；启动 `syncCapabilities` 从 `.agents/skills`、`plugins/*`（仅 dsh bundle）、`DSH_WFXM_MCP_CONFIG`/`config/mcp.json` 重建清单，消失来源标 `unavailable` | 已完成 | P0（完成） | 四类均可 upsert/查询；同步幂等且留审计 |
+| I-2 | 只读巡检工具 | **已落地（2026-12-02）**：[capability-tools.ts](../plugins/knowledge/src/capability-tools.ts) 提供 `capability_list`（按类型/状态/名称过滤）与 `capability_inspect`（来源/校验和/权限/健康/审计）；两者 R0，worker 只读 | 已完成 | P0（完成） | `verify-capabilities` 9 组用例；`scripts/tools.mjs` 显示两个 R0 工具 |
+| I-3 | 统一策略骨架 | **已落地（2026-12-02）**：[config.ts](../plugins/governance/src/policy/config.ts) 增加 `capabilities` 段（install/sources/network/allow/deny/skillTrust/autoEnable），默认 `install: deny`；启动日志打印摘要；P0 只解析与展示 | 已完成 | P0（完成） | 缺省/覆盖/非法枚举在 `verify-capabilities` 覆盖 |
+| I-4 | 控制面安装入口 | **示例已就绪（2026-12-02）**：[capabilities-admin.patch.yml](../config/capabilities-admin.patch.yml) 只在专门 admin profile 启用 `tool-plugin-manager`；headless worker 保持禁用，未应用、未重启生产 | 按需启用 admin profile | P0（示例） | patch 存在且默认不应用；worker 无安装权 |
+| I-5 | 安装管线（四类 Adapter） | **I-5a/I-5b 已落地（2026-12-02）**：[capability-install.ts](../plugins/knowledge/src/capability-install.ts) 统一 `capability_propose_install`（R1，skill/mcp/plugin）与宿主 [capability-install.mjs](../scripts/capability-install.mjs) 的 `install` / `rollback`。skill 落 `.agents/skills/`；mcp 合并进 `config/mcp.json`（command xor url、原子写、按条目回滚）；plugin 复制已构建 bundle 到 `plugins/<dir>`（package.json + lib/index.js + patch 校验）。tool 不单独安装，随 plugin 提供。迁移 `008_capability_proposals.sql`；三次 sha256、staging + rename、目标存在拒绝覆盖、失败/回滚留审计；mcp/plugin 落盘后标 `pending` + `restartRequired`；skill 与 plugin 均支持 `--replace` 更新（`.agents/.capability-backup/` 备份、rollback 恢复），skill 另有 `enable/disable` 目录迁移 | 后续可接 dsh `plugin_manager` 做真实挂载与 HMR | P1（完成） | 安装全程审计，失败可回滚，worker 不直连（`verify-capability-install` 14 组 + `verify-capability-adapters` 12 组） |
+| I-6 | 设置 UI 统一入口 | **已落地（2026-12-02）**：模块 ⑥ 新增只读 `GET /admin/capabilities`（[capabilities-admin.ts](../plugins/knowledge/src/web/capabilities-admin.ts)），返回计数、清单与 pending 提案；Bearer `DSH_WFXM_ADMIN_TOKEN`，无写接口；同批 `GET /admin/capabilities/ui` 提供无数据的内联页面壳，输入 token 后渲染同一份 JSON | 可按 dsh 设置页的实际字段再做字段映射 | P2（完成） | 同一份 `capabilities` / `capability_proposals` 数据在 CLI/Web/工具三处一致；同批补策略暂存 + `policy promote`（备份后换入）与本地 SBOM（离线 CycloneDX）（`verify-capabilities-admin` 14 组） |
+
+## 剩余项决策（2026-12-03）
+
+约束：**不修改 dsh 源码**；扩展只落在本仓宿主/CLI/知识库模块。
+
+| 剩余项 | 决策 | 理由 | 当前边界 |
+| --- | --- | --- | --- |
+| 对话 + 飞书审批卡片 | 暂不做 | 需要宿主网关把 conversation/thread 绑定到 `requestApproval`，并在卡片回调里回写提案；当前 CLI `approve` 是唯一、可审计的 owner 决策路径 | 提案/审批状态/卡片 topic 已就绪，缺会话绑定 |
+| dsh `plugin_manager` 真实挂载 / HMR | 不做 | 不改 dsh；挂载需要 admin profile 与重启，生产重启需 owner 同意 | 本地 bundle 落盘 + `restartRequired`；`capabilities-admin.patch.yml` 仍只是示例 |
+| MCP exposure / 实时健康 / 自动重启 | 不做 | dsh `mcp-client` 当前没有 exposure 配置；实时健康需保持连接；重启是生产动作 | 条目校验、原子合并、按条目回滚；`health = restart required` |
+| plugin 更新 | **已做**（`--replace` + 备份回滚） | 运行中的 dsh 可能已加载旧代码，但磁盘替换本身安全；生效仍需重启 | skill/plugin 共用 `.agents/.capability-backup/`，rollback 恢复旧 bundle |
+| market | 不做 | 需要 registry、网络、签名/信任策略，当前无此基础设施 | 只接受本地路径 |
+| 真实 CVE 扫描 / SBOM 签名 | 不做 | 需要外部漏洞库/扫描器与网络；本仓只做离线姿态 | `capability-sbom.mjs` + `dsh:supplyChain` |
+| tool exposure 强制生效 | 不做 | 工具可见性由 dsh 工具管线拥有，改它等于改 dsh 行为 | 只投影工具风险（R0/R1、runsCode/network） |
+| 策略编辑 | **已做暂存 + promote** | 直接写生效 policy 风险高；暂存 + 显式 promote 让 owner 复核 | `policy.pending.yaml` + UI 表单 + `policy promote`（备份 `.bak`） |
+
+可观测性：`node scripts/capability-install.mjs doctor` 汇总 policy 档位、pending 提案、
+`restartRequired` 与不健康条目，用来解释“为什么装了还没生效”。
+
+> 复用结论：dsh `plugin_manager`（已实现 list/install_bundle/remove_bundle/set_plugin）、
+> `mcp-manager`、`skill-filesystem` 直接挂载；pi 的 MCP exposure 与 skills frontmatter 校验可移植；
+> hermes 的原子安装/ledger/catalog/trust 只移植设计。opencode / prime-agent 仅借鉴设计。
+
 ---
 
 ## 四、优先级汇总
 
 | 优先级 | 条目 | 理由 |
 |---|---|---|
-| P0 | A-1、A-2、B-1、G-1 | 提示可治理、开发闭环成立、出站有闸（P0 全部完成） |
+| P0 | A-1、A-2、B-1、G-1、I-1～I-4 | 提示可治理、开发闭环成立、出站有闸、能力可查（P0 全部完成；I-4 为示例） |
 | P1 | A-3、A-4、A-6、B-2、C-1、C-2、C-3、C-4、D-1、D-2、D-3、D-4、F-1、F-2、G-2、G-3、H-1、H-2、H-4 | 补齐检索、浏览器、沙箱边界与附件链路 |
 | P2 | A-5、B-3、B-5、C-5、D-5、F-3、H-3 | 依赖前置或成本较高 |
 
@@ -193,3 +229,9 @@
 | 2026-12-02 | H-1 落地：入站 PDF/DOCX 零依赖抽取（`unzip` / `pdftotext` / python），带页码与段落 locator、8000 字截断与降级提示；`verify-document-extract` 7 例，`verify-all` 70 套件 |
 | 2026-12-02 | C-2 收敛：dsh `spill-policy`（12500 token）+ `spill-local` 为唯一 spill；删除 executor 自研 `spillToolResult` / `tool_spill` 与 serve 接线 |
 | 2026-12-02 | B-3 wiring：新增 `config/lsp-headless.patch.yml`，待安装 `typescript-language-server` 后启用；D-1/D-2 评估结论为保留自建 `session_search` / `file_ref` |
+| 2026-12-02 | I-1/I-2 落地：模块 ⑥ 新增 `capabilities` + `capability_audit`（迁移 007）与 `capability_list` / `capability_inspect`（R0）；启动同步 skills / dsh bundles / MCP，消失来源标 `unavailable`；`verify-capabilities` 9 组，`verify-all` 71 套件 |
+| 2026-12-02 | I-3/I-4 骨架：`policy.capabilities` 默认 `install: deny`，仅解析与启动日志；新增未应用的 `config/capabilities-admin.patch.yml`；安装管线（I-5）与设置 UI（I-6）后置 |
+| 2026-12-02 | I-5a 落地：本机 skill 安装管线（迁移 008 `capability_proposals`）；`capability_propose_install`（R1）只提案，宿主 `scripts/capability-install.mjs` 在 `approve` 后按策略 `install` / `rollback`；三次 sha256、staging+rename、拒绝覆盖、审计；`verify-capability-install` 12 组，`verify-all` 72 套件 |
+| 2026-12-02 | I-5b 落地：mcp / plugin Adapter。mcp 合并 `config/mcp.json`（command xor url、原子写、按条目回滚）；plugin 校验并复制已构建 bundle 到 `plugins/<dir>`；tool 不单独安装；落盘后标 `pending` + `restartRequired`；`verify-capability-adapters` 11 组，`verify-all` 73 套件 |
+| 2026-12-02 | I-6 落地：模块 ⑥ 暴露只读 `GET /admin/capabilities` 数据投影（计数 / 清单 / pending 提案，type/status/q/limit 过滤，Bearer `DSH_WFXM_ADMIN_TOKEN`，POST 405）；复用 dsh 设置页，不新建 UI；`verify-capabilities-admin` 9 组，`verify-all` 74 套件 |
+| 2026-12-03 | P1/P2 补口：plugin `install --replace` + 备份回滚、`policy promote`（备份 `.bak` 后换入）、内联 UI 壳与策略暂存、离线 SBOM、`doctor`；`verify-capability-adapters` 12 组、`verify-capabilities-admin` 14 组；剩余项决策见下表 |

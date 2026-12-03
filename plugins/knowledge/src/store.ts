@@ -26,6 +26,26 @@ import type {
   ProposalListOptions,
   ProposalStatus,
 } from './proposals.js'
+import {
+  CAPABILITY_AUDIT_ACTIONS,
+  CAPABILITY_PROPOSAL_STATUSES,
+  CAPABILITY_SOURCE_KINDS,
+  CAPABILITY_STATUSES,
+  CAPABILITY_TYPES,
+  CapabilityError,
+  normalizeCapability,
+  type CapabilityAuditAction,
+  type CapabilityAuditRecord,
+  type CapabilityFilter,
+  type CapabilityInput,
+  type CapabilityProposal,
+  type CapabilityProposalFilter,
+  type CapabilityProposalInput,
+  type CapabilityProposalStatus,
+  type CapabilityRecord,
+  type CapabilityStatus,
+  type CapabilityType,
+} from './capabilities.js'
 
 const MIGRATION_MODULE = 'memory'
 /** docs/15 §七: SQL files sit next to the package, outside the compiled `lib/`. */
@@ -157,6 +177,30 @@ export interface MemoryStore {
   searchSessionTurns(input: SessionSearchInput): SessionTurnHit[]
   /** Delete turns created before `before` (ISO timestamp). */
   pruneSessionTurns(before: string): number
+  /** docs/25 I-1: upsert one capability; `changed` is false when nothing moved. */
+  upsertCapability(input: CapabilityInput): { record: CapabilityRecord; created: boolean; changed: boolean }
+  getCapability(id: string): CapabilityRecord | null
+  listCapabilities(filter?: CapabilityFilter): CapabilityRecord[]
+  capabilityCounts(): Record<CapabilityType, number>
+  setCapabilityStatus(id: string, status: CapabilityStatus): CapabilityRecord | null
+  appendCapabilityAudit(input: {
+    capabilityId?: string | null
+    action: CapabilityAuditAction
+    actor: string
+    detail?: Record<string, unknown>
+  }): CapabilityAuditRecord
+  listCapabilityAudit(capabilityId: string | null, limit?: number): CapabilityAuditRecord[]
+  /** docs/25 I-5a: model-filed install proposals; only the host resolves them. */
+  insertCapabilityProposal(input: CapabilityProposalInput): CapabilityProposal
+  getCapabilityProposal(id: string): CapabilityProposal | null
+  listCapabilityProposals(filter?: CapabilityProposalFilter): CapabilityProposal[]
+  resolveCapabilityProposal(
+    id: string,
+    status: CapabilityProposalStatus,
+    options?: { result?: Record<string, unknown>; at?: string; installedAt?: string },
+  ): boolean
+  /** Lazily expire pending proposals; returns the number transitioned. */
+  expireCapabilityProposals(now?: string): number
   close(): void
 }
 
@@ -233,6 +277,50 @@ interface ProposalRow {
   created_at: string
   expires_at: string
   resolved_at: string | null
+}
+
+interface CapabilityRow {
+  id: string
+  type: CapabilityType
+  name: string
+  version: string | null
+  scope: CapabilityRecord['scope']
+  source_kind: CapabilityRecord['source']['kind']
+  source_ref: string
+  checksum: string | null
+  status: CapabilityStatus
+  permissions_json: string
+  health_json: string
+  detail_json: string
+  installed_at: string
+  updated_at: string
+}
+
+interface CapabilityAuditRow {
+  id: string
+  capability_id: string | null
+  action: CapabilityAuditAction
+  actor: string
+  detail_json: string
+  created_at: string
+}
+
+interface CapabilityProposalRow {
+  id: string
+  type: CapabilityType
+  name: string
+  source_kind: CapabilityProposal['sourceKind']
+  source_ref: string
+  checksum: string
+  reason: string
+  status: CapabilityProposalStatus
+  actor: string
+  detail_json: string
+  result_json: string
+  created_at: string
+  expires_at: string
+  resolved_at: string | null
+  installed_at: string | null
 }
 
 function toProject(row: ProjectRow): Project {
@@ -313,6 +401,74 @@ function toSessionHit(row: SessionTurnRow): SessionTurnHit {
     projectId: row.project_id,
     createdAt: row.created_at,
     snippet: row.snippet,
+  }
+}
+
+function toCapability(row: CapabilityRow): CapabilityRecord {
+  const permissions = parseJsonObject(row.permissions_json)
+  const health = parseJsonObject(row.health_json)
+  return {
+    id: row.id,
+    type: row.type,
+    name: row.name,
+    version: row.version,
+    scope: row.scope,
+    source: { kind: row.source_kind, ref: row.source_ref, checksum: row.checksum },
+    status: row.status,
+    permissions: {
+      runsCode: permissions.runsCode === true,
+      network: permissions.network === true,
+      fs: permissions.fs === 'write' ? 'write' : permissions.fs === 'read' ? 'read' : 'none',
+    },
+    health: {
+      ok: health.ok !== false,
+      detail: typeof health.detail === 'string' ? health.detail : null,
+    },
+    detail: parseJsonObject(row.detail_json),
+    installedAt: row.installed_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function toCapabilityAudit(row: CapabilityAuditRow): CapabilityAuditRecord {
+  return {
+    id: row.id,
+    capabilityId: row.capability_id,
+    action: row.action,
+    actor: row.actor,
+    detail: parseJsonObject(row.detail_json),
+    createdAt: row.created_at,
+  }
+}
+
+function toCapabilityProposal(row: CapabilityProposalRow): CapabilityProposal {
+  return {
+    id: row.id,
+    type: row.type,
+    name: row.name,
+    sourceKind: row.source_kind,
+    sourceRef: row.source_ref,
+    checksum: row.checksum,
+    reason: row.reason,
+    status: row.status,
+    actor: row.actor,
+    detail: parseJsonObject(row.detail_json),
+    result: parseJsonObject(row.result_json),
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    resolvedAt: row.resolved_at,
+    installedAt: row.installed_at,
+  }
+}
+
+function parseJsonObject(json: string): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(json)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : {}
+  } catch {
+    return {}
   }
 }
 
@@ -443,6 +599,82 @@ export function createMemoryStore(dbPath: string): MemoryStore {
   const searchSessionLike = db.prepare(`${sessionSelectLike} ORDER BY created_at DESC LIMIT ?`)
   const searchSessionLikeProject = db.prepare(`${sessionSelectLikeProject} ORDER BY created_at DESC LIMIT ?`)
   const pruneSessionsStmt = db.prepare('DELETE FROM session_turns WHERE created_at < ?')
+
+  // docs/25 I-1: unified capability inventory (module ⑥).
+  const insertCapabilityStmt = db.prepare(`
+    INSERT INTO capabilities(
+      id, type, name, version, scope, source_kind, source_ref, checksum, status,
+      permissions_json, health_json, detail_json, installed_at, updated_at
+    ) VALUES (
+      @id, @type, @name, @version, @scope, @sourceKind, @sourceRef, @checksum, @status,
+      @permissionsJson, @healthJson, @detailJson, @installedAt, @updatedAt
+    )
+  `)
+  const updateCapabilityStmt = db.prepare(`
+    UPDATE capabilities SET
+      type = @type, name = @name, version = @version, scope = @scope,
+      source_kind = @sourceKind, source_ref = @sourceRef, checksum = @checksum,
+      status = @status, permissions_json = @permissionsJson, health_json = @healthJson,
+      detail_json = @detailJson, updated_at = @updatedAt
+    WHERE id = @id
+  `)
+  const selectCapabilityStmt = db.prepare('SELECT * FROM capabilities WHERE id = ?')
+  const listCapabilitiesStmt = db.prepare(`
+    SELECT * FROM capabilities
+     WHERE (@type IS NULL OR type = @type)
+       AND (@status IS NULL OR status = @status)
+       AND (@query IS NULL OR name LIKE @query ESCAPE '\\')
+     ORDER BY type ASC, name ASC
+     LIMIT @limit
+  `)
+  const countCapabilitiesStmt = db.prepare(
+    'SELECT type, COUNT(*) AS total FROM capabilities GROUP BY type',
+  )
+  const setCapabilityStatusStmt = db.prepare(
+    'UPDATE capabilities SET status = ?, updated_at = ? WHERE id = ?',
+  )
+  const insertCapabilityAuditStmt = db.prepare(`
+    INSERT INTO capability_audit(id, capability_id, action, actor, detail_json, created_at)
+    VALUES (@id, @capabilityId, @action, @actor, @detailJson, @createdAt)
+  `)
+  const selectCapabilityAuditStmt = db.prepare(`
+    SELECT * FROM capability_audit
+     WHERE (@capabilityId IS NULL OR capability_id = @capabilityId)
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT @limit
+  `)
+
+  // docs/25 I-5a: install proposals (model files, host resolves).
+  const insertCapabilityProposalStmt = db.prepare(`
+    INSERT INTO capability_proposals(
+      id, type, name, source_kind, source_ref, checksum, reason, status, actor,
+      detail_json, result_json, created_at, expires_at, resolved_at, installed_at
+    ) VALUES (
+      @id, @type, @name, @sourceKind, @sourceRef, @checksum, @reason, 'pending', @actor,
+      @detailJson, '{}', @createdAt, @expiresAt, NULL, NULL
+    )
+  `)
+  const selectCapabilityProposalStmt = db.prepare(
+    'SELECT * FROM capability_proposals WHERE id = ?',
+  )
+  const listCapabilityProposalsStmt = db.prepare(`
+    SELECT * FROM capability_proposals
+     WHERE (@status IS NULL OR status = @status)
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT @limit
+  `)
+  const updateCapabilityProposalStmt = db.prepare(`
+    UPDATE capability_proposals SET
+      status = @status,
+      result_json = @resultJson,
+      resolved_at = COALESCE(@resolvedAt, resolved_at),
+      installed_at = COALESCE(@installedAt, installed_at)
+    WHERE id = @id
+  `)
+  const expireCapabilityProposalsStmt = db.prepare(`
+    UPDATE capability_proposals SET status = 'expired', resolved_at = ?
+     WHERE status = 'pending' AND expires_at <= ?
+  `)
 
   return {
     upsertProject(input) {
@@ -747,6 +979,194 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     },
     pruneSessionTurns(before) {
       return pruneSessionsStmt.run(before).changes
+    },
+    upsertCapability(input) {
+      const normalized = normalizeCapability(input)
+      const existing = selectCapabilityStmt.get(normalized.id) as CapabilityRow | undefined
+      const nowIso = new Date().toISOString()
+      const values = {
+        id: normalized.id,
+        type: normalized.type,
+        name: normalized.name,
+        version: normalized.version,
+        scope: normalized.scope,
+        sourceKind: normalized.source.kind,
+        sourceRef: normalized.source.ref,
+        checksum: normalized.source.checksum,
+        status: normalized.status,
+        permissionsJson: JSON.stringify(normalized.permissions),
+        healthJson: JSON.stringify(normalized.health),
+        detailJson: JSON.stringify(normalized.detail),
+        installedAt: existing?.installed_at ?? nowIso,
+        updatedAt: nowIso,
+      }
+      if (existing !== undefined) {
+        const unchanged = existing.type === values.type
+          && existing.name === values.name
+          && existing.version === values.version
+          && existing.scope === values.scope
+          && existing.source_kind === values.sourceKind
+          && existing.source_ref === values.sourceRef
+          && existing.checksum === values.checksum
+          && existing.status === values.status
+          && existing.permissions_json === values.permissionsJson
+          && existing.health_json === values.healthJson
+          && existing.detail_json === values.detailJson
+        if (unchanged) return { record: toCapability(existing), created: false, changed: false }
+        updateCapabilityStmt.run(values)
+        return {
+          record: toCapability(selectCapabilityStmt.get(normalized.id) as CapabilityRow),
+          created: false,
+          changed: true,
+        }
+      }
+      insertCapabilityStmt.run(values)
+      return {
+        record: toCapability(selectCapabilityStmt.get(normalized.id) as CapabilityRow),
+        created: true,
+        changed: true,
+      }
+    },
+    getCapability(id) {
+      const row = selectCapabilityStmt.get(id) as CapabilityRow | undefined
+      return row === undefined ? null : toCapability(row)
+    },
+    listCapabilities(filter = {}) {
+      if (filter.type !== undefined && !(CAPABILITY_TYPES as readonly string[]).includes(filter.type)) {
+        throw new CapabilityError(`unknown capability type: ${filter.type}`)
+      }
+      if (filter.status !== undefined
+        && !(CAPABILITY_STATUSES as readonly string[]).includes(filter.status)) {
+        throw new CapabilityError(`unknown capability status: ${filter.status}`)
+      }
+      const limit = filter.limit ?? 50
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) {
+        throw new CapabilityError('capability limit must be an integer in 1..100000')
+      }
+      const query = filter.query === undefined || filter.query.trim() === ''
+        ? null
+        : `%${filter.query.trim().replace(/[\\%_]/g, (char) => `\\${char}`)}%`
+      const rows = listCapabilitiesStmt.all({
+        type: filter.type ?? null,
+        status: filter.status ?? null,
+        query,
+        limit,
+      }) as CapabilityRow[]
+      return rows.map(toCapability)
+    },
+    capabilityCounts() {
+      const counts: Record<CapabilityType, number> = { tool: 0, skill: 0, mcp: 0, plugin: 0 }
+      for (const row of countCapabilitiesStmt.all() as Array<{ type: CapabilityType; total: number }>) {
+        counts[row.type] = row.total
+      }
+      return counts
+    },
+    setCapabilityStatus(id, status) {
+      if (!(CAPABILITY_STATUSES as readonly string[]).includes(status)) {
+        throw new CapabilityError(`unknown capability status: ${status}`)
+      }
+      const existing = selectCapabilityStmt.get(id) as CapabilityRow | undefined
+      if (existing === undefined) return null
+      setCapabilityStatusStmt.run(status, new Date().toISOString(), id)
+      return toCapability(selectCapabilityStmt.get(id) as CapabilityRow)
+    },
+    appendCapabilityAudit(input) {
+      if (!(CAPABILITY_AUDIT_ACTIONS as readonly string[]).includes(input.action)) {
+        throw new CapabilityError(`unknown capability audit action: ${input.action}`)
+      }
+      const id = `cap_${randomUUID()}`
+      const actor = typeof input.actor === 'string' && input.actor.trim() !== ''
+        ? input.actor.trim()
+        : 'host'
+      const detail = typeof input.detail === 'object' && input.detail !== null && !Array.isArray(input.detail)
+        ? input.detail
+        : {}
+      const createdAt = new Date().toISOString()
+      const capabilityId = input.capabilityId ?? null
+      insertCapabilityAuditStmt.run({
+        id,
+        capabilityId,
+        action: input.action,
+        actor,
+        detailJson: JSON.stringify(detail),
+        createdAt,
+      })
+      return { id, capabilityId, action: input.action, actor, detail, createdAt }
+    },
+    listCapabilityAudit(capabilityId, limit = 20) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        throw new CapabilityError('capability audit limit must be an integer in 1..200')
+      }
+      const rows = selectCapabilityAuditStmt.all({
+        capabilityId: capabilityId ?? null,
+        limit,
+      }) as CapabilityAuditRow[]
+      return rows.map(toCapabilityAudit)
+    },
+    insertCapabilityProposal(input) {
+      if (!(CAPABILITY_TYPES as readonly string[]).includes(input.type)) {
+        throw new CapabilityError(`unknown capability type: ${input.type}`)
+      }
+      if (!(CAPABILITY_SOURCE_KINDS as readonly string[]).includes(input.sourceKind)) {
+        throw new CapabilityError(`unknown capability source kind: ${input.sourceKind}`)
+      }
+      if (typeof input.checksum !== 'string' || !/^[0-9a-f]{64}$/.test(input.checksum.toLowerCase())) {
+        throw new CapabilityError('capability proposal checksum must be a sha256 hex digest')
+      }
+      if (typeof input.name !== 'string' || input.name.trim() === '') {
+        throw new CapabilityError('capability proposal name must be a non-empty string')
+      }
+      const id = `cprop_${randomUUID()}`
+      const createdAt = new Date().toISOString()
+      insertCapabilityProposalStmt.run({
+        id,
+        type: input.type,
+        name: input.name.trim(),
+        sourceKind: input.sourceKind,
+        sourceRef: input.sourceRef,
+        checksum: input.checksum.toLowerCase(),
+        reason: input.reason,
+        actor: input.actor,
+        detailJson: JSON.stringify(input.detail ?? {}),
+        createdAt,
+        expiresAt: input.expiresAt,
+      })
+      return toCapabilityProposal(selectCapabilityProposalStmt.get(id) as CapabilityProposalRow)
+    },
+    getCapabilityProposal(id) {
+      const row = selectCapabilityProposalStmt.get(id) as CapabilityProposalRow | undefined
+      return row === undefined ? null : toCapabilityProposal(row)
+    },
+    listCapabilityProposals(filter = {}) {
+      if (filter.status !== undefined
+        && !(CAPABILITY_PROPOSAL_STATUSES as readonly string[]).includes(filter.status)) {
+        throw new CapabilityError(`unknown capability proposal status: ${filter.status}`)
+      }
+      const limit = filter.limit ?? 50
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) {
+        throw new CapabilityError('capability proposal limit must be an integer in 1..100000')
+      }
+      const rows = listCapabilityProposalsStmt.all({
+        status: filter.status ?? null,
+        limit,
+      }) as CapabilityProposalRow[]
+      return rows.map(toCapabilityProposal)
+    },
+    resolveCapabilityProposal(id, status, options = {}) {
+      if (!(CAPABILITY_PROPOSAL_STATUSES as readonly string[]).includes(status)) {
+        throw new CapabilityError(`unknown capability proposal status: ${status}`)
+      }
+      const at = options.at ?? new Date().toISOString()
+      return updateCapabilityProposalStmt.run({
+        id,
+        status,
+        resultJson: JSON.stringify(options.result ?? {}),
+        resolvedAt: at,
+        installedAt: options.installedAt ?? null,
+      }).changes === 1
+    },
+    expireCapabilityProposals(now = new Date().toISOString()) {
+      return expireCapabilityProposalsStmt.run(now, now).changes
     },
     close() {
       db.close()

@@ -17,6 +17,36 @@ const NetworkSchema = z.object({
   allowlist: z.array(z.string()).default([]),
 }).default(DEFAULT_NETWORK_POLICY)
 
+/**
+ * docs/25 I-3: capability management policy (P0 parses and logs it only).
+ * Installation is never driven by this object yet; a value of `deny` is the
+ * documented promise that a worker cannot install anything.
+ */
+const CapabilityPolicySchema = z.object({
+  install: z.enum(['deny', 'ask', 'allow']).default('deny'),
+  sources: z.array(
+    z.enum(['builtin', 'workspace', 'filesystem', 'npm', 'git', 'http', 'market']),
+  ).default(['builtin', 'workspace', 'filesystem']),
+  /** Egress tier during install; independent from the task-tool `network` tier. */
+  network: z.enum(['off', 'allowlist', 'ask']).default('off'),
+  allow: z.array(z.string()).default([]),
+  deny: z.array(z.string()).default([]),
+  skillTrust: z.enum(['owner', 'signed', 'any']).default('owner'),
+  autoEnable: z.boolean().default(false),
+})
+
+export type CapabilityPolicy = z.infer<typeof CapabilityPolicySchema>
+
+const DEFAULT_CAPABILITY_POLICY: CapabilityPolicy = {
+  install: 'deny',
+  sources: ['builtin', 'workspace', 'filesystem'],
+  network: 'off',
+  allow: [],
+  deny: [],
+  skillTrust: 'owner',
+  autoEnable: false,
+}
+
 const PolicySchema = z.object({
   version: z.number().int().positive(),
   killSwitchFile: z.string().default('KILL'),
@@ -39,6 +69,8 @@ const PolicySchema = z.object({
     })
     .default({ writeSerialization: true, conflictLimit: 3 }),
   network: NetworkSchema,
+  /** docs/25 I-3: capability inventory / install policy skeleton. */
+  capabilities: CapabilityPolicySchema.default(DEFAULT_CAPABILITY_POLICY),
   /** docs/25 G-3: refuse write/shell tools when the sandbox is not mounted. */
   sandbox: z
     .object({

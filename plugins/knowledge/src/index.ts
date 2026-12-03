@@ -32,6 +32,43 @@ export {
   searchSessions,
   snippetAround,
 } from './session-search.js'
+export {
+  CAPABILITY_AUDIT_ACTIONS,
+  CAPABILITY_FS_ACCESS,
+  CAPABILITY_PROPOSAL_STATUSES,
+  CAPABILITY_SCOPES,
+  CAPABILITY_SOURCE_KINDS,
+  CAPABILITY_STATUSES,
+  CAPABILITY_TYPES,
+  CapabilityError,
+  defaultCapabilityRoot,
+  discoverCapabilities,
+  normalizeCapability,
+  syncCapabilities,
+} from './capabilities.js'
+export type {
+  CapabilityAuditAction,
+  CapabilityAuditRecord,
+  CapabilityDiscoveryOptions,
+  CapabilityFilter,
+  CapabilityFsAccess,
+  CapabilityHealth,
+  CapabilityInput,
+  CapabilityPermissions,
+  CapabilityProposal,
+  CapabilityProposalFilter,
+  CapabilityProposalInput,
+  CapabilityProposalStatus,
+  CapabilityRecord,
+  CapabilityScope,
+  CapabilitySource,
+  CapabilitySourceKind,
+  CapabilityStatus,
+  CapabilitySyncOptions,
+  CapabilitySyncResult,
+  CapabilityToolInput,
+  CapabilityType,
+} from './capabilities.js'
 export { createMemoryStore } from './store.js'
 export type { GateDecision, GateOptions, GateResult, FactProbe, ProbeOutcome, ProbeStatus } from './verify.js'
 export { DEFAULT_ENVIRONMENT_PREDICATES, gateFact } from './verify.js'
@@ -94,3 +131,61 @@ export {
   registerMemoryTools,
 } from './tools.js'
 export type { MemoryToolsDeps } from './tools.js'
+export { CAPABILITY_TOOL_RISK, registerCapabilityTools } from './capability-tools.js'
+export type { CapabilityToolsDeps } from './capability-tools.js'
+export {
+  CapabilityInstallError,
+  SKILL_INSTALL_TTL_DAYS,
+  decideCapabilityProposal,
+  disableSkill,
+  enableSkill,
+  evaluateInstallPolicy,
+  installCapabilityProposal,
+  installMcpProposal,
+  installPluginProposal,
+  installSkillProposal,
+  proposeCapabilityInstall,
+  proposeMcpInstall,
+  proposePluginInstall,
+  proposeSkillInstall,
+  rollbackCapabilityInstall,
+  rollbackMcpInstall,
+  rollbackPluginInstall,
+  rollbackSkillInstall,
+  setSkillEnabled,
+} from './capability-install.js'
+export {
+  CAPABILITIES_ADMIN_PATH,
+  CAPABILITIES_ADMIN_UI_PATH,
+  CAPABILITIES_POLICY_PATH,
+  createBearerAuthorizer,
+  createCapabilitiesAdminRoutes,
+} from './web/capabilities-admin.js'
+export type {
+  AdminAuthResult,
+  AdminAuthorizer,
+  AdminRoute,
+  CapabilitiesAdminDeps,
+} from './web/capabilities-admin.js'
+export type {
+  CapabilityInstallPolicy,
+  CapabilityInstallRequest,
+  DecideProposalOptions,
+  InstallDecision,
+  InstallMcpResult,
+  InstallPluginResult,
+  InstallPolicyCheck,
+  InstallSkillOptions,
+  InstallSkillResult,
+  ProposeCapabilityInstallInput,
+  ProposeMcpInstallInput,
+  ProposePluginInstallInput,
+  ProposeSkillInstallInput,
+  ProposeSkillInstallResult,
+  RollbackMcpResult,
+  RollbackPluginResult,
+  RollbackSkillOptions,
+  RollbackSkillResult,
+  SkillStateOptions,
+  SkillStateResult,
+} from './capability-install.js'

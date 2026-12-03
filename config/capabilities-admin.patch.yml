@@ -1,0 +1,12 @@
+# docs/25 I-4: capability admin control plane (NOT applied by default).
+#
+# Only a dedicated admin profile may enable dsh's `tool-plugin-manager`; the
+# headless worker keeps it disabled so a model / task never gets install rights.
+#
+# Validate before use:
+#   dsh --profile <admin-profile> --patch config/capabilities-admin.patch.yml --dump-config
+#
+# P0 ships the example only: no installer is wired, and policy.capabilities
+# defaults to `install: deny`.
+- id: tool-plugin-manager
+  disabled: false

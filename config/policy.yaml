@@ -54,6 +54,25 @@ preimages:
   inlineLimit: 1048576
   contentDir: /tmp/dsh-wfxm-preimages
 
+# docs/25 I-3：统一能力管理策略骨架（P0 只解析与启动日志展示，不执行安装）。
+# install = deny：worker/模型不得安装；ask = 控制面逐次审批；allow = 受信任控制面直装。
+capabilities:
+  install: deny
+  # 允许的能力来源（source.kind）；后续安装适配器的白名单。
+  sources:
+    - builtin
+    - workspace
+    - filesystem
+  # 安装期网络档位：off / allowlist / ask，与任务出网档位相互独立。
+  network: off
+  # 名称/前缀白名单与黑名单；空 = 不额外限制。先 deny 后 allow。
+  allow: []
+  deny: []
+  # skill 信任级别：owner（只认 owner 写入）/ signed / any。
+  skillTrust: owner
+  # 安装后是否自动启用；P0 固定 false，需 owner 显式启用。
+  autoEnable: false
+
 bash:
   denyPatterns:
     - '\b(sudo|su|doas)\b'

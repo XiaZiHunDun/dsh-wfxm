@@ -18,6 +18,14 @@ import { DEFAULT_ENVIRONMENT_PREDICATES, gateFact, type FactProbe } from './veri
 import { readContextBudget } from './budget.js'
 import { FileRefError, readFileSnippet } from './file-ref.js'
 import { searchSessions } from './session-search.js'
+import { defaultCapabilityRoot, syncCapabilities } from './capabilities.js'
+import { registerCapabilityTools } from './capability-tools.js'
+import {
+  CAPABILITIES_ADMIN_PATH,
+  createBearerAuthorizer,
+  createCapabilitiesAdminRoutes,
+  type AdminRoute,
+} from './web/capabilities-admin.js'
 import {
   DEFAULT_MEMORY_CHARS,
   createLocalMemoryProvider,
@@ -87,12 +95,23 @@ interface SystemPromptLike {
   }): unknown
 }
 
+interface WebServerLike {
+  register(route: AdminRoute): () => void
+}
+
+/** The child context cordis hands to `ctx.inject(['webServer'], …)`. */
+interface InjectedWebContext extends ContextLike {
+  webServer: WebServerLike
+  effect(run: () => () => void): unknown
+}
+
 interface ContextLike {
   tools?: { register(tool: ToolDefinition): void }
   systemPrompt?: SystemPromptLike
   logger?: Logger
   effect?(run: () => () => void): unknown
   on?(event: string, handler: () => void): void
+  inject?(deps: string[], callback: (ctx: InjectedWebContext) => void): void
 }
 
 export interface MemoryToolsDeps {
@@ -1057,6 +1076,43 @@ export function apply(ctx: ContextLike): void {
   const provider = createMemoryProvider({ store, env, probe })
   ctx.logger?.info?.(`[knowledge] memory store ready at ${memoryDbPath()}`)
   ctx.logger?.info?.(`[knowledge] memory provider: ${provider.name}`)
+  // docs/25 I-1: rebuild the capability inventory from local sources. A broken
+  // or unreadable tree must not prevent the plugin from mounting.
+  try {
+    const synced = syncCapabilities(store, { root: defaultCapabilityRoot() })
+    ctx.logger?.info?.(
+      `[knowledge] capabilities: ${synced.added} added, ${synced.updated} updated, `
+      + `${synced.unchanged} unchanged, ${synced.stale.length} stale`,
+    )
+  } catch (error) {
+    ctx.logger?.warn?.(
+      `[knowledge] capability sync skipped: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  // docs/25 I-6: project the inventory to the dsh Web settings surface as data.
+  // No mutations here; install/rollback stay on the host CLI.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.effect(() => {
+        const routes = createCapabilitiesAdminRoutes({
+          store,
+          root: defaultCapabilityRoot(),
+          authorize: createBearerAuthorizer({
+            token: process.env.DSH_WFXM_ADMIN_TOKEN ?? null,
+          }),
+        })
+        const disposers = routes.map((route) => webCtx.webServer.register(route))
+        return () => {
+          for (const dispose of disposers) dispose()
+        }
+      })
+      ctx.logger?.info?.(
+        `[knowledge] capability data at ${CAPABILITIES_ADMIN_PATH} (read-only)`,
+      )
+    })
+  } else {
+    ctx.logger?.warn?.('[knowledge] no ctx.inject; capability admin data not mounted')
+  }
   // cordis has no `dispose` event; fiber-bound effects run on plugin unload.
   ctx.effect?.(() => () => store.close())
   ctx.logger?.info?.(
@@ -1068,4 +1124,5 @@ export function apply(ctx: ContextLike): void {
     ctx.logger?.warn?.('[knowledge] systemPrompt service missing; memory context not injected')
   }
   registerMemoryTools(ctx, { store, probe, provider, env })
+  registerCapabilityTools(ctx, { store, root: defaultCapabilityRoot() })
 }
