@@ -158,6 +158,21 @@
 > `mcp-manager`、`skill-filesystem` 直接挂载；pi 的 MCP exposure 与 skills frontmatter 校验可移植；
 > hermes 的原子安装/ledger/catalog/trust 只移植设计。opencode / prime-agent 仅借鉴设计。
 
+## 剩余验证与运维待办（2026-12-03）
+
+无 root 切割完成后剩下的验证与运维项。**“现在可做”**不需要等外部条件，可直接执行；
+**“等条件”**由 cron / 重启窗口 / 攒够样本自然触发。
+
+| # | 事项 | 当前状态 | 触发条件 | 验收 |
+| --- | --- | --- | --- | --- |
+| 1 | 备份 7 天保留验证 | cron 每日 03:30，已实测生成 0600 归档 + `prune keep=7` | 等条件：积累 8 天归档 | 第 8 天后只剩最近 7 个 `.tar.gz` 与 `.sha256` |
+| 2 | eval nightly 首跑 | cron 04:10，尚未自然跑过 | 等条件：次日 04:10 | `<data>/eval-cron.log` 有成功记录、产出可读 |
+| 3 | `@reboot` 自愈 | 已装用户 crontab `@reboot`，未真重启 | 等条件：下次重启窗口 | 重启后 `service.mjs status` 为 running/ready，无需人工 |
+| 4 | 真机验收清单（[06 §六](06-风险与待验证.md)） | 审批卡片点击、看详情只读、R2/R3、拒绝、日报推送与去重、`/diag`、工具缺失启动提示、Web 审批 | 现在可做（飞书网页/客户端操作） | 逐条点过并记录结果 |
+| 5 | H-4 >1MB 图片 offload 驱逐 | 小图已通过；spill 驱逐未抽测 | 现在可做 | 大图任务仍能读图，轨迹出现 offload/驱逐且正文不被撑爆 |
+| 6 | LSP profile 安装脚本化 | 当前主机为手工合并 `cordis.patch.yml` | 现在可做（纯代码） | 新机执行一个脚本即可复现 B-3 部分启用 |
+| 7 | `svcops` 与无 root 的边界 | 写操作仍走 root helper（systemd 链路），无 root 安装下未验证 | 现在可做（分析 + 文档） | 明确无 root 时哪些 svcops 写操作不可用，并给出提示 |
+
 ---
 
 ## 四、优先级汇总

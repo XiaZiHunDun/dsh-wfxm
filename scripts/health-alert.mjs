@@ -99,6 +99,29 @@ function systemctlIsActive() {
   return value === '' ? 'unknown' : value
 }
 
+/** Rootless supervisor writes `serve.lock`; treat a live pid as active. */
+export function isRootlessServiceRunning(dataDir) {
+  const lockPath = process.env.DSH_WFXM_LOCK ?? join(dataDir, 'serve.lock')
+  try {
+    const value = JSON.parse(readFileSync(lockPath, 'utf8'))
+    if (typeof value?.pid !== 'number') return false
+    try {
+      process.kill(value.pid, 0)
+      return true
+    } catch (error) {
+      return error?.code === 'EPERM'
+    }
+  } catch {
+    return false
+  }
+}
+
+function serviceIsActive(dataDir) {
+  const unit = systemctlIsActive()
+  if (unit === 'active') return 'active'
+  return isRootlessServiceRunning(dataDir) ? 'active' : unit
+}
+
 async function sendFeishu(text, chatId, env = process.env) {
   const release = env.DSH_WFXM_RELEASE ?? '/opt/dsh-wfxm/current'
   const { loadFeishuCredentials } = await import(join(release, 'plugins/feishu/lib/credentials.js'))
@@ -154,7 +177,7 @@ async function main() {
   }
 
   const result = await runHealthAlert({
-    checkService: systemctlIsActive,
+    checkService: () => serviceIsActive(dataDir),
     statePath: process.env.DSH_WFXM_HEALTH_STATE ?? join(dataDir, 'health-alert.state'),
     cooldownMs: Number.isFinite(cooldownMinutes) ? cooldownMinutes * 60_000 : DEFAULT_COOLDOWN_MS,
     target: hostname(),

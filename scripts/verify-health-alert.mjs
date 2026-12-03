@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   buildText,
+  isRootlessServiceRunning,
   readChatId,
   readState,
   runHealthAlert,
@@ -240,6 +241,17 @@ await check('门禁通知：坏文件标记处理，不无限重试', async () =
   assert.equal(sent.length, 1)
   rmSync(root, { recursive: true, force: true })
   return 'bad file skipped'
+})
+
+await check('rootless serve.lock with a live pid counts as active', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-health-lock-'))
+  const lock = join(dir, 'serve.lock')
+  writeFileSync(lock, JSON.stringify({ pid: process.pid }))
+  assert.equal(isRootlessServiceRunning(dir), true)
+  writeFileSync(lock, JSON.stringify({ pid: 2_147_483_647 }))
+  assert.equal(isRootlessServiceRunning(dir), false)
+  rmSync(dir, { recursive: true, force: true })
+  return 'live/dead pid'
 })
 
 rmSync(stateDir, { recursive: true, force: true })
