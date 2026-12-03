@@ -1,11 +1,14 @@
 # docs/25 B-3: optional LSP wiring for the headless profile.
 #
-# Prerequisite (the provider resolves executables at load, so mounting without
-# the binary prevents startup):
-#   pnpm add -g typescript-language-server
+# Merge this file into ~/.dsh/profiles/headless/cordis.patch.yml (back it up
+# first) instead of passing `--patch`: the executor uses `dsh --json`, which does
+# not accept `--patch`.
 #
-# Validate before restarting the service:
-#   dsh --profile headless --patch config/lsp-headless.patch.yml --dump-config
+# Requires @deepseek-ai/dsh-lsp* + typescript (5.x, with lib/tsserver.js) and
+# typescript-language-server on PATH (use an absolute command for cron).
+# Current dsh-tool-lsp exposes goToDefinition / findReferences /
+# goToImplementation / hover only — there is no diagnostics operation, so type
+# errors still go through tsc / verifyCmd.
 #
 # This file is NOT applied by default; production keeps the documented
 # behaviour of docs/25 B-3 (wiring ready, not mounted).
