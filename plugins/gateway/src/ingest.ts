@@ -46,6 +46,7 @@ import {
   listProjectChoices,
   parseProjectCommand,
   parseProjectDirective,
+  parseProjectMention,
   resolveProject,
   type ProjectChoice,
   type ProjectLookupPort,
@@ -124,6 +125,15 @@ const CONTROL_ALIASES: Record<string, string> = {
   停掉: 'stop',
   停掉任务: 'stop',
   停掉这个任务: 'stop',
+  // 2026-12-03 真机：「先停一下」是最自然的手机口语，但此前被当作补充指令
+  // 重启任务（随后 stale-lease 失败）。整句匹配，仍不会误伤「先停一下手头的事」。
+  先停一下: 'stop',
+  先停下: 'stop',
+  先停下来: 'stop',
+  先停: 'stop',
+  停一下: 'stop',
+  停下: 'stop',
+  停下来: 'stop',
 }
 
 export type BypassReason =
@@ -317,7 +327,7 @@ function controlCommand(content: Json): string | null {
     // 实测：它被当成补充指令，任务重跑后还以 succeeded 回执「已按停止终止」).
     // 继续/恢复 stay ref-only — "继续" alone is ordinary chat.
     const english = /^\s*(stop|pause|resume|rollback|status)(?:\s+[A-Za-z0-9_-]{4,})?\s*$/i.exec(clean)
-    const bareChinese = /^\s*(停止|暂停|状态|停掉(?:这个)?任务|停掉|停止(?:这个)?任务|取消(?:这个)?任务)\s*$/u.exec(clean)
+    const bareChinese = /^\s*(停止|暂停|状态|停掉(?:这个)?任务|停掉|停止(?:这个)?任务|取消(?:这个)?任务|先停(?:一下|下|下来)?|停(?:一下|下|下来))\s*$/u.exec(clean)
     const chinese = /^\s*(停止|暂停|继续|恢复|回滚|状态)\s+[A-Za-z0-9_-]{4,}\s*$/u.exec(clean)
     const token = english?.[1] ?? bareChinese?.[1] ?? chinese?.[1]
     if (token !== undefined) {
@@ -1267,8 +1277,15 @@ export async function ingestInbound(
   // Only a reply to a task message inherits that task's project; a stale
   // `single-wakeable` anchor must not steal the project chosen via `/use`.
   // A literal `在 <alias> 项目里…` clause counts as explicit (same rank as
-  // `/use`); an unknown name falls back to the normal order — never guessed.
-  const directive = parseProjectDirective(textOf(input.content))
+  // `/use`); so does naming exactly one known project in the body
+  // (2026-12-03 真机: sticky agent-rag must not override「fieldtest 那个…」).
+  // A reply anchor already froze the task's project, so a passing mention must
+  // not steal it (`这条还是给 beta 吧`). An unknown name falls back — no guessing.
+  const directText = textOf(input.content)
+  const directive = parseProjectDirective(directText)
+    ?? (followUp?.matchedBy === 'anchor'
+      ? null
+      : parseProjectMention(directText, deps.project ?? null))
   const directiveResolution = directive === null || deps.project === undefined || deps.project === null
     ? null
     : resolveProject({ port: deps.project, explicitAlias: directive })

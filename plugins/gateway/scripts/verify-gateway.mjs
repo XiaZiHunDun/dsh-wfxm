@@ -632,6 +632,11 @@ await check('default triage is deterministic and protocol-agnostic', () => {
     && defaultTriage({ ...base, content: { text: '停掉' } }) === 'control'
     && defaultTriage({ ...base, content: { text: '停掉这个任务' } }) === 'control'
     && defaultTriage({ ...base, content: { text: '停止这个任务' } }) === 'control'
+    && defaultTriage({ ...base, content: { text: '先停一下' } }) === 'control'
+    && defaultTriage({ ...base, content: { text: '先停一下。' } }) === 'control'
+    && defaultTriage({ ...base, content: { text: '停一下' } }) === 'control'
+    && defaultTriage({ ...base, content: { text: '先停' } }) === 'control'
+    && defaultTriage({ ...base, content: { text: '先停一下手头的事' } }) === 'chat'
     && defaultTriage({ ...base, content: { text: '全局停止。' } }) === 'control'
     && defaultTriage({ ...base, content: { text: '停止一下手头的事' } }) === 'chat'
     && defaultTriage({ ...base, content: { text: '请停止这个任务' } }) === 'chat'
@@ -1423,6 +1428,23 @@ await check('a bare 停止 with a single live task becomes a control command', a
     && result.followUp.taskId !== null
     && result.control?.skipped === 'no-port'
     && result.disposition.action === 'stop'
+})
+
+await check('「先停一下」is a stop control, not a supplement to the live task', async () => {
+  const result = await ingestInbound({ store: anchorStore }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_stop_xian',
+    externalUserId: 'open_anc',
+    content: { text: '先停一下' },
+    chatId: 'chat_one',
+  })
+  // 2026-12-03 真机：这句被当成补充指令重启任务后 stale-lease 失败。
+  return result.bypassReason === 'control'
+    && result.target.kind === 'control'
+    && result.target.command === 'stop'
+    && result.followUp.taskId === 'task_one'
+    && result.disposition.action === 'stop'
+    && result.inbox.status === 'triaged'
 })
 
 await check('a finished task is never attached without an anchor reply', async () => {
@@ -2298,6 +2320,46 @@ await check('未知项目名的正文指令被忽略，保持原粘性', async (
     chatId: 'chat_alias',
   })
   return result.project.projectId === 'proj_beta'
+    && result.project.matchedBy === 'sticky'
+})
+
+await check('正文点名项目（「alpha 那个…」）压过粘性并更新粘性', async () => {
+  // 2026-12-03 真机：会话粘在 agent-rag 时，用户说「fieldtest 那个收藏列表页」
+  // 仍被粘性带走；现在已知项目名出现在正文即视为 explicit。
+  const mentionThread = anchorStore.resolveThread({ channelId: 'cli_anc', chatId: 'chat_mention' })
+  anchorStore.setThreadProject(mentionThread.id, 'proj_beta')
+  anchorStore.setSessionRoute({
+    channelId: 'cli_anc',
+    chatId: 'chat_mention',
+    sessionKind: 'orchestrator',
+    sessionId: 'sess_mention',
+    projectId: 'proj_beta',
+  })
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_proj_mention',
+    externalUserId: 'open_anc',
+    content: { text: '就是 alpha 那个列表页，点着不对' },
+    chatId: 'chat_mention',
+  })
+  const route = anchorStore.getSessionRoute('cli_anc', 'chat_mention', 'orchestrator')
+  return result.project.projectId === 'proj_alpha'
+    && result.project.matchedBy === 'explicit'
+    && result.project.name === 'alpha'
+    && anchorStore.getThread(mentionThread.id).projectId === 'proj_alpha'
+    && route !== null
+    && route.projectId === 'proj_alpha'
+})
+
+await check('正文同时提到两个项目时不猜，保持原粘性', async () => {
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_proj_mention_two',
+    externalUserId: 'open_anc',
+    content: { text: '对比 alpha 和 beta 的日志' },
+    chatId: 'chat_mention',
+  })
+  return result.project.projectId === 'proj_alpha'
     && result.project.matchedBy === 'sticky'
 })
 

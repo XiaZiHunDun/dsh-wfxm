@@ -5,12 +5,12 @@
  * context (13 §2.2), so every inbound message must answer "which project?".
  *
  * Signal order, first hit wins:
- *   explicit (`/use <alias>` / `在 <alias> 项目里…`) → reply anchor → chat stickiness → single project → ask
+ *   explicit (`/use <alias>` / `在 <alias> 项目里…` / 点名项目) → reply anchor → chat stickiness → single project → ask
  *
- * No semantic inference: besides `/use`, only a literal leading clause
- * (`在 <alias> 项目里` / `用 <alias> 项目`) counts as explicit, and only when
- * `resolveAlias` knows the name. Module ① also never reads ⑥'s tables — the
- * lookup is injected (`ProjectLookupPort`), same pattern as `TaskRelayPort`.
+ * No semantic inference: besides `/use` and the literal leading clause, only an
+ * exact project **name** (or alias token) occurring in the message counts as a
+ * project mention. Two or more distinct projects mentioned = no mention, so the
+ * normal order applies.
  */
 
 import type { ProjectMatchedBy } from './model.js'
@@ -174,4 +174,48 @@ export function parseProjectDirective(text: string | null | undefined): string |
   if (match === null) return null
   const alias = match[1].replace(/[「」"'‘’]/g, '').trim()
   return alias === '' ? null : alias
+}
+
+const ASCII_NAME = /^[A-Za-z0-9._-]+$/
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * 真实名字出现在正文里（如「fieldtest 那个收藏列表页」）。ASCII 名字要求左右
+ * 不是标识符字符，避免 `dsh-wfxm` 命中 `dsh-wfxm-web`；中文名字直接包含匹配。
+ */
+function mentionsName(text: string, name: string): boolean {
+  if (name.length < 2) return false
+  if (!ASCII_NAME.test(name)) return text.includes(name)
+  const pattern = new RegExp(
+    `(?<![A-Za-z0-9_-])${escapeRegExp(name)}(?![A-Za-z0-9_-])`,
+    'i',
+  )
+  return pattern.test(text)
+}
+
+/**
+ * 正文点名的项目（2026-12-03 真机：粘性在 agent-rag 时，用户说「fieldtest 那个
+ * 收藏列表页」仍落到 agent-rag）。只认已知项目名，或能吃 `resolveAlias` 的
+ * ASCII 词；命中两个及以上不同项目时视为没有点名，不做猜测。
+ */
+export function parseProjectMention(
+  text: string | null | undefined,
+  port?: ProjectLookupPort | null,
+): string | null {
+  if (typeof text !== 'string' || port === null || port === undefined) return null
+  const hits = new Map<string, string>()
+  for (const project of port.listProjects(50)) {
+    if (typeof project.name === 'string' && mentionsName(text, project.name)) {
+      hits.set(project.projectId, project.name)
+    }
+  }
+  for (const token of text.match(/[A-Za-z][A-Za-z0-9._-]{1,39}/g) ?? []) {
+    const found = port.resolveAlias(token)
+    if (found !== null) hits.set(found.projectId, token)
+  }
+  if (hits.size !== 1) return null
+  return [...hits.values()][0] ?? null
 }
