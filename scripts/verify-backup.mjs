@@ -8,7 +8,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -87,6 +87,7 @@ check('backup：产生归档 + sha256 + manifest，restic 未配置时明说跳�
   assert(archives.length === 1, `archives=${archives.join(',')}`)
   archivePath = join(outDir, archives[0])
   assert(existsSync(`${archivePath}.sha256`), 'sha256 sidecar missing')
+  assert((statSync(archivePath).mode & 0o777) === 0o600, 'archive is not 0600')
   const hash = createHash('sha256').update(readFileSync(archivePath)).digest('hex')
   assert(readFileSync(`${archivePath}.sha256`, 'utf8').startsWith(hash), 'sidecar hash mismatch')
   assert(result.output.includes('"projects":1'), result.output)

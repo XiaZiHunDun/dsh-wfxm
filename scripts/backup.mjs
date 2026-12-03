@@ -19,6 +19,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -145,8 +146,11 @@ try {
   mkdirSync(outDir, { recursive: true })
   const archive = join(outDir, `${tag}.tar.gz`)
   execFileSync('tar', ['-czf', archive, '-C', staging, '.'], { stdio: 'pipe' })
+  // The archive contains credentials/config; never leave it group/world-readable.
+  chmodSync(archive, 0o600)
   const hash = createHash('sha256').update(readFileSync(archive)).digest('hex')
   writeFileSync(`${archive}.sha256`, `${hash}  ${basename(archive)}\n`)
+  chmodSync(`${archive}.sha256`, 0o600)
   const size = statSync(archive).size
 
   // 4. Off-site copy is a separate, explicit step; never claim it silently.

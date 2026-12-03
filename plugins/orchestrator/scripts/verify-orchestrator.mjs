@@ -1688,8 +1688,9 @@ await check('no model-facing tool survives either overlay (real --dump-config)',
     return true
   }
   // `tool-result-pruner` is not a model tool: it trims tool results after the
-  // fact and registers nothing the model can call.
-  const allow = new Set(['tool-result-pruner'])
+  // fact and registers nothing the model can call. `tool-lsp` is intentionally
+  // mounted by the headless profile (docs/25 B-3).
+  const allow = new Set(['tool-result-pruner', 'tool-lsp'])
   const env = { ...process.env }
   delete env.LD_LIBRARY_PATH
   const overlays = [
