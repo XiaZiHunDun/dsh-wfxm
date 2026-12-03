@@ -238,3 +238,4 @@
 | 2026-12-03 | P1/P2 补口：plugin `install --replace` + 备份回滚、`policy promote`（备份 `.bak` 后换入）、内联 UI 壳与策略暂存、离线 SBOM、`doctor`；`verify-capability-adapters` 12 组、`verify-capabilities-admin` 14 组；剩余项决策见下表 |
 | 2026-12-03 | I-7 落地：无 root 部署（`deploy-user.mjs`）+ 内置 supervisor（`service.mjs start --supervise`，退避重启/退出码 3 停止/`crontab @reboot`）；systemd 降为可选；`verify-service` 7 例，`verify-all` 75 套件 |
 | 2026-12-03 | I-5c 落地：`capability_proposals` 增 `task_id`/`approval_id`；serve 15s 扫描发 R2 卡片，`approvals.answer` 经宿主 `approvalEffect` 执行 approve→install / reject→decide 并回报会话；`verify-capability-approval` 7 例，`verify-all` 76 套件 |
+| 2026-12-03 | 无 root 收尾：生产切到用户级 supervisor（systemd 全 disabled）；`backup.mjs` 配置目录优先 `~/.config/dsh-wfxm`；approvals/bridge/policy 测试改用临时 DB；全量 `75 passed · 0 failed` |

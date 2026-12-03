@@ -15,6 +15,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -48,7 +49,7 @@ const SUITES = [
   { name: 'conversation-digest', file: 'plugins/gateway/scripts/verify-conversation-digest.mjs', ci: true },
   { name: 'approvals', file: 'plugins/governance/scripts/verify-approvals.mjs', ci: true },
   { name: 'approval-bridge', file: 'plugins/governance/scripts/verify-approval-bridge.mjs', ci: true },
-  { name: 'audit', file: 'plugins/governance/scripts/verify-audit.mjs', ci: false, env: { DSH_HOME: '/var/lib/dsh-wfxm' } },
+  { name: 'audit', file: 'plugins/governance/scripts/verify-audit.mjs', ci: false, env: { DSH_WFXM_AUDIT_DB: join(homedir(), '.local', 'share', 'dsh-wfxm', 'data', 'ops.sqlite') } },
   { name: 'concurrency', file: 'plugins/governance/scripts/verify-concurrency.mjs', ci: true },
   { name: 'grants', file: 'plugins/governance/scripts/verify-grants.mjs', ci: true },
   { name: 'grants-admin', file: 'plugins/governance/scripts/verify-grants-admin.mjs', ci: true },

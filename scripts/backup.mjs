@@ -29,7 +29,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -41,7 +41,29 @@ const option = (name, fallback) => {
 
 const dataDir = resolve(option('data-dir', process.env.DSH_WFXM_DATA_DIR ?? '/var/lib/dsh-wfxm'))
 const outDir = resolve(option('out', process.env.DSH_WFXM_BACKUP_DIR ?? '/var/backups/dsh-wfxm'))
-const configDir = option('config-dir', existsSync('/etc/dsh-wfxm') ? '/etc/dsh-wfxm' : null)
+
+/**
+ * Rootless deployments keep config under `~/.config/dsh-wfxm`; the legacy
+ * `/etc/dsh-wfxm` may exist but be unreadable. Prefer the user dir, and only
+ * fall back to `/etc` when it is actually readable.
+ */
+function defaultConfigDir() {
+  const explicit = process.env.DSH_WFXM_CONFIG_DIR
+  if (explicit !== undefined && explicit !== '') return resolve(explicit)
+  const user = join(homedir(), '.config', 'dsh-wfxm')
+  if (existsSync(user)) return user
+  if (existsSync('/etc/dsh-wfxm')) {
+    try {
+      readdirSync('/etc/dsh-wfxm')
+      return '/etc/dsh-wfxm'
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+const configDir = option('config-dir', defaultConfigDir())
 const resticRepo = option('restic-repo', process.env.DSH_WFXM_RESTIC_REPO ?? null)
 const keepRaw = option('keep', process.env.DSH_WFXM_BACKUP_KEEP ?? '7')
 const noPrune = args.includes('--no-prune')

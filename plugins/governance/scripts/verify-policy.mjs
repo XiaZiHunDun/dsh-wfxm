@@ -1,8 +1,10 @@
 import DatabaseConstructor from 'better-sqlite3'
-import { rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { apply } from '../lib/index.js'
 
-const dbPath = '/tmp/dsh-wfxm-policy-test.sqlite'
+const dbPath = join(mkdtempSync(join(tmpdir(), 'wfxm-policy-')), 'policy.sqlite')
 rmSync(dbPath, { force: true })
 rmSync(`${dbPath}-wal`, { force: true })
 rmSync(`${dbPath}-shm`, { force: true })

@@ -6,9 +6,11 @@
  * 这里用假 ctx 直接驱动注册的 waterfall listener。
  */
 
-import { rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-const dbPath = '/tmp/dsh-wfxm-approval-bridge.sqlite'
+const dbPath = join(mkdtempSync(join(tmpdir(), 'wfxm-approval-bridge-')), 'bridge.sqlite')
 for (const suffix of ['', '-wal', '-shm']) rmSync(`${dbPath}${suffix}`, { force: true })
 process.env.DSH_WFXM_AUDIT_DB = dbPath
 

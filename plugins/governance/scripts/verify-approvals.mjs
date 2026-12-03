@@ -1,7 +1,9 @@
-import { rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createApprovalStore } from '../lib/approval/store.js'
 
-const dbPath = '/tmp/dsh-wfxm-approval-test.sqlite'
+const dbPath = join(mkdtempSync(join(tmpdir(), 'wfxm-approvals-')), 'approvals.sqlite')
 for (const suffix of ['', '-wal', '-shm']) rmSync(`${dbPath}${suffix}`, { force: true })
 
 let clock = new Date('2026-11-04T00:00:00.000Z')
