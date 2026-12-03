@@ -59,11 +59,11 @@ node scripts/verify-all.mjs
 # 本地运行
 node scripts/serve.mjs
 
-# 发布（生产）
-node scripts/release.mjs prepare --version <ver>
-node scripts/release.mjs verify  --version <ver>
-node scripts/release.mjs switch  --version <ver>
-systemctl restart dsh-wfxm
+# 发布（生产，用户级，无需 root）
+node scripts/release.mjs prepare --version <ver> --root /opt/dsh-wfxm
+node scripts/release.mjs verify  --version <ver> --root /opt/dsh-wfxm
+node scripts/release.mjs switch  --version <ver> --root /opt/dsh-wfxm
+node /opt/dsh-wfxm/current/scripts/service.mjs restart --env-file ~/.config/dsh-wfxm/serve.env
 
 # 项目登记（自动推导 prepareCmd / rulesDoc）
 node scripts/projects.mjs add --name <name> --root <path>
@@ -78,8 +78,9 @@ node scripts/backup.mjs
 node scripts/restore-drill.mjs
 ```
 
-> 生产上以 `dshwfxm` 用户执行，并在命令前加 `DSH_WFXM_DB=/var/lib/dsh-wfxm/ops.sqlite`；
-> 完整步骤见 [16 §七](docs/16-部署与运行.md)。
+> 生产以 `ailearn` 用户运行，由内置 supervisor 守护；不再使用 systemd，也不需要 root。
+> 启停：`node /opt/dsh-wfxm/current/scripts/service.mjs status|restart --env-file ~/.config/dsh-wfxm/serve.env`。
+> 完整步骤见 [16 §1.1](docs/16-部署与运行.md)。
 
 ## 文档导航
 
@@ -97,15 +98,15 @@ node scripts/restore-drill.mjs
 
 | 路径 | 内容 |
 |---|---|
-| `/opt/dsh-wfxm/current` | 当前发布（`releases/` 蓝绿软链） |
-| `/var/lib/dsh-wfxm/ops.sqlite` | 运行库（任务、审批、审计、日程、项目） |
-| `/var/lib/dsh-wfxm/projects/` | 登记项目的工作副本与 worktree |
-| `/etc/dsh-wfxm/` | 环境与凭据（`env` 为 `0640 root:dshwfxm`） |
-| `/var/backups/dsh-wfxm/` | 备份归档与 `.sha256` |
+| `/opt/dsh-wfxm/current` | 当前发布（`releases/` 蓝绿软链，`ailearn` 可写） |
+| `~/.local/share/dsh-wfxm/data/ops.sqlite` | 运行库（任务、审批、审计、日程、项目） |
+| `~/.local/share/dsh-wfxm/data/projects/` | 登记项目的工作副本与 worktree |
+| `~/.config/dsh-wfxm/` | `serve.env` 与 `credentials/`（均 `0600`） |
+| `~/.local/share/dsh-wfxm/data/backups/` | 备份归档与 `.sha256`（用户 cron 03:30） |
 
 迁移参考源码（只读）：`/home/ailearn/projects/WFXM`、`/home/ailearn/githubpro/deepseek-harness`、`/home/ailearn/githubpro/cordis`。
 
-Web 深度会话（可选）：`systemctl start dsh-wfxm-web`，只绑 `127.0.0.1:3080`，不 enable；远程经 SSH 隧道打开日志里的 URL。
+Web 深度会话（可选）未随用户级 supervisor 启动；需要时按 [16 §12.153](docs/16-部署与运行.md) 单独运行，只绑 `127.0.0.1:3080`，远程经 SSH 隧道访问。
 profile 接线、管理面令牌与回滚见 [16 §12.153](docs/16-部署与运行.md)。
 
 ## 下一步
