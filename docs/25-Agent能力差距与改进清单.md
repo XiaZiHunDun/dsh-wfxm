@@ -116,7 +116,7 @@
 | H-1 | 文档解析 | **已落地（2026-12-02）**：[document-extract.ts](../plugins/feishu/src/document-extract.ts) 在飞书 staging 时抽取 PDF/DOCX 文本并随正文注入；DOCX 走 `unzip -p word/document.xml`，PDF 优先 `pdftotext`、回退 python（pypdf/PyPDF2/pdfminer），带页码/段落 locator，超 8000 字截断，解析失败给降级提示；不新增 npm 依赖 | 已完成 | P1（完成） | `verify-document-extract` 7 例；真实文件由 owner 真机复核 |
 | H-2 | 附件生命周期 | **已落地（2026-12-02）**：`scripts/attachments.mjs sweep` 按 30 天 TTL + 5GB 水位清理 `attachments/<msgId>/`，默认 dry-run，`--apply` 删除并写 `attachments-cleanup.log` | 已完成 | P1（完成） | `verify-attachments` 5 例（过期/配额/审计/保留新目录） |
 | H-3 | 附件检索与引用 | **已落地（2026-12-02）**：`scripts/attachments.mjs index` 把文本附件（≤2MB，跳过二进制）写入 `session_turns`，`session_search` 可按内容召回并带 `attachment:<msg>/<file>` 定位符；单文件片段仍走 `file_ref` | 已完成 | P2（完成） | `verify-attachments` 索引/检索用例 |
-| H-4 | 图片理解链路 | **已通过（2026-12-03）**：任务 `01a23a8a-a43c…` 用 `read_image` 正确描述红苹果、黄香蕉、白盘与木桌；直接读 `attachments/` 绝对路径被允许根拦截时，模型会把图片复制到工作区并缩放到 768×768 再读，结果仍准确 | >1MB 大图的 `image-offload` 驱逐仍未单独抽测 | P1（完成） | 真实图片描述与内容一致；大图预算另测 |
+| H-4 | 图片理解链路 | **已通过（2026-12-03）**：任务 `01a23a8a-a43c…` 用 `read_image` 正确描述红苹果、黄香蕉、白盘与木桌；直接读 `attachments/` 绝对路径被允许根拦截时，模型会把图片复制到工作区并缩放到 768×768 再读，结果仍准确。**大图驱逐已补测**：12 张 4.1MB 图经真实任务链路全部读出；临时把 `maxImagesPerRequest` 降到 2 后，5 张大图触发 3 次 `image/offload`，任务仍完成 | 生产默认预算 20MB/600 张，正常任务不易触发；需要时用 `--patch` 收紧 | P1（完成） | 真实图片描述与内容一致；大图 offload 有 `image/offload` 事件且任务不失败 |
 
 > 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
 > 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。
@@ -168,8 +168,8 @@
 | 1 | 备份 7 天保留验证 | cron 每日 03:30，已实测生成 0600 归档 + `prune keep=7` | 等条件：积累 8 天归档 | 第 8 天后只剩最近 7 个 `.tar.gz` 与 `.sha256` |
 | 2 | eval nightly 首跑 | cron 04:10，尚未自然跑过 | 等条件：次日 04:10 | `<data>/eval-cron.log` 有成功记录、产出可读 |
 | 3 | `@reboot` 自愈 | 已装用户 crontab `@reboot`，未真重启 | 等条件：下次重启窗口 | 重启后 `service.mjs status` 为 running/ready，无需人工 |
-| 4 | 真机验收清单（[06 §六](06-风险与待验证.md)） | 审批卡片点击、看详情只读、R2/R3、拒绝、日报推送与去重、`/diag`、工具缺失启动提示、Web 审批 | 现在可做（飞书网页/客户端操作） | 逐条点过并记录结果 |
-| 5 | H-4 >1MB 图片 offload 驱逐 | 小图已通过；spill 驱逐未抽测 | 现在可做 | 大图任务仍能读图，轨迹出现 offload/驱逐且正文不被撑爆 |
+| 4 | 真机验收清单（[06 §六](06-风险与待验证.md)） | **基本完成（2026-12-03，浏览器直操飞书）**：统一批次 1/3/4/5/7/8 已真机通过（断言证据 `h3yywy876f`、预算排队 `p4crt2aus8`、停止 `dnhpwkmyay`、重启恢复 `5sbxasht79`、`/diag h3yywy876f`、缺 risk 启动报错）；审批卡片点击此前已验。2 只验证了 quick-answer 无证据（ready 无证据 receipt 不可构造）；6 无法主动构造飞书重投（本地去重用例通过）；Web 审批未跑。**发现并修复**：控制帧不认「停止。」与「取消这个任务」→ 已支持尾标点与取消/停掉别名（release 14）；`host` 未透传 `dailyTokenBudget` 导致日预算门禁从未生效 → 已修 | Web 审批需 dsh-wfxm-web 环境 | 已验项有 DB/回执证据；release 14 已切换 |
+| 5 | H-4 >1MB 图片 offload 驱逐 | **已完成（2026-12-03）**：12 张 4.1MB 图经真实任务链路读出；`maxImagesPerRequest=2` 的临时 patch 下 5 张图触发 3 次 `image/offload`，任务仍成功汇总 | 已收口 | 大图任务仍能读图；session 有 `image/offload` 事件，正文未被撑爆 |
 | 6 | LSP profile 安装脚本化 | **已完成（2026-12-03）**：`scripts/install-lsp-profile.mjs` 固定三个 LSP 包版本、幂等追加 patch、自动备份、绝对命令路径；`--install` 走 pnpm，`--dry-run` 可预演 | 已收口 | 新机 `node scripts/install-lsp-profile.mjs --install` 即可复现；`verify-lsp-profile` 7 例 |
 | 7 | `svcops` 与无 root 的边界 | **已完成（2026-12-03）**：写操作在 helper socket 不存在时返回 `unavailable`，并提示用 `node scripts/service.mjs status/restart` 管理用户级 supervisor；读操作仍可用 systemd/docker | 已收口 | 无 root 下写操作有明确提示；`verify-svcops` 25 例（新增 1 例） |
 
@@ -259,3 +259,7 @@
 | 2026-12-03 | 决策收口：A-5 前台不装配六块；B-5 不引入通用代码分析 MCP；I-4 admin profile 保持 opt-in 不应用 |
 | 2026-12-03 | B-3 安装脚本化：`scripts/install-lsp-profile.mjs`（幂等接线 + 备份 + `--dry-run`/`--install`）；`verify-lsp-profile` 7 例，`verify-all` 77 套件 |
 | 2026-12-03 | `svcops` 无 root 边界：helper socket 缺失映射 `unavailable` 并提示 `scripts/service.mjs`；启动日志标注边界；`verify-svcops` 25 例 |
+| 2026-12-03 | H-4 大图驱逐补测：12 张 4.1MB 图全部读出；`--patch maxImagesPerRequest:2` 下 5 张图触发 3 次 `image/offload` 且任务成功 |
+| 2026-12-03 | 第 4 项真机基本通过：浏览器直操飞书验证断言证据、预算排队、停止、两次重启恢复说明、`/diag`、缺 risk 启动报错 |
+| 2026-12-03 | 修复控制帧：整句去尾标点，新增取消/停掉/停止(这个)任务别名；gateway 165 例 |
+| 2026-12-03 | 修复 `host` 未透传 `workerOptions.dailyTokenBudget`（日预算门禁此前从未生效）；host 82 例；release 14 |
