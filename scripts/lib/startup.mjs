@@ -174,6 +174,10 @@ export function parseServeConfig(env = process.env) {
     // under the data directory, never inside the workspace or git.
     attachmentDir: resolve(readString(env, 'DSH_WFXM_ATTACHMENT_DIR', join(dataDir, 'attachments'))),
     outboxFilesDir: resolve(readString(env, 'DSH_WFXM_OUTBOX_FILES', join(dataDir, 'outbox-files'))),
+    // docs/25 H-5/H-6: generated images live outside the workspace, are
+    // backed up, and are swept by `scripts/media.mjs`.
+    mediaDir: resolve(readString(env, 'DSH_WFXM_MEDIA_DIR', join(dataDir, 'media'))),
+    mediaDailyUnits: readInt(env, 'DSH_WFXM_MEDIA_DAILY_UNITS', 100, problems, [0, 1_000_000]),
     spillChars: readInt(env, 'DSH_WFXM_SPILL_CHARS', 600, problems, [0, 100_000]),
     readinessPath: resolve(readString(env, 'DSH_WFXM_READINESS', join(dataDir, 'readiness'))),
     lockPath: resolve(readString(env, 'DSH_WFXM_LOCK', join(dataDir, 'serve.lock'))),
@@ -209,6 +213,9 @@ export function parseServeConfig(env = process.env) {
     // Slice CB: front desk may pause/resume/cancel/rollback this thread's task
     // (write tools). Default off; requires FRONTDESK_TOOLS=1 as well.
     frontdeskWriteTools: readFlag(env, 'DSH_WFXM_FRONTDESK_WRITE_TOOLS', false),
+    // docs/25 H-5: mount image_understand / image_generate into the front desk.
+    // Default off; requires FRONTDESK_TOOLS=1 and the media bundle in the sdk profile.
+    frontdeskMediaTools: readFlag(env, 'DSH_WFXM_FRONTDESK_MEDIA_TOOLS', false),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),
     // Slice AO.1: identical plain-text message in one thread inside this window

@@ -12,6 +12,7 @@ import {
   decisionContractLines,
   decisionRuleLines,
   hashPromptText,
+  mediaToolLines,
 } from './prompt-assets.js'
 
 /** Literal placeholder inside the prefix; the tail carries the real ticket. */
@@ -22,7 +23,11 @@ export const PROMPT_PREFIX_TURN_PLACEHOLDER = '<turnId>'
  * (the tool face is deployment config, not per-turn data); `turnId` is never
  * embedded here.
  */
-export function stablePrefixLines(toolsEnabled = false, writeToolsEnabled = false): string[] {
+export function stablePrefixLines(
+  toolsEnabled = false,
+  writeToolsEnabled = false,
+  mediaToolsEnabled = false,
+): string[] {
   return [
     FRONT_DESK_IDENTITY,
     FRONT_DESK_DATA_LAYER,
@@ -32,14 +37,23 @@ export function stablePrefixLines(toolsEnabled = false, writeToolsEnabled = fals
       writeToolsEnabled ? PROMPT_PREFIX_TURN_PLACEHOLDER : '',
     ),
     ...decisionRuleLines(toolsEnabled),
+    ...mediaToolsEnabled ? mediaToolLines(PROMPT_PREFIX_TURN_PLACEHOLDER) : [],
   ]
 }
 
-export function stablePrefixText(toolsEnabled = false, writeToolsEnabled = false): string {
-  return stablePrefixLines(toolsEnabled, writeToolsEnabled).join('\n')
+export function stablePrefixText(
+  toolsEnabled = false,
+  writeToolsEnabled = false,
+  mediaToolsEnabled = false,
+): string {
+  return stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled).join('\n')
 }
 
 /** 12-hex short hash for logs, e.g. `prompt-prefix@a1b2c3d4e5f6`. */
-export function buildStablePrefixHash(toolsEnabled = false, writeToolsEnabled = false): string {
-  return hashPromptText(stablePrefixText(toolsEnabled, writeToolsEnabled)).slice(0, 12)
+export function buildStablePrefixHash(
+  toolsEnabled = false,
+  writeToolsEnabled = false,
+  mediaToolsEnabled = false,
+): string {
+  return hashPromptText(stablePrefixText(toolsEnabled, writeToolsEnabled, mediaToolsEnabled)).slice(0, 12)
 }

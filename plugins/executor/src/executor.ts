@@ -368,6 +368,8 @@ export const ATTACH_MARKER = '[[ATTACH]]'
 const ATTACH_INSTRUCTION = '【交付约定】如果你在工作目录内生成了需要交付给用户的文件，'
   + `请在最终答复的最后用 ${ATTACH_MARKER} <相对路径> 逐行标出（最多 3 个，必须在工作目录内）。`
   + '不要把这个标记写进解释文字，也不要用它标注目录或不存在/超大的文件。'
+  + '需要看图或生成图片时，可用 image_understand / image_generate（若该工具已挂载）；'
+  + '生成图片返回的绝对路径也可用 [[ATTACH]] 交付。'
 
 /**
  * C8 (Slice BF): "use a test to prove it is fixed" is part of the task
@@ -383,6 +385,7 @@ export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 function parseAttachments(
   text: string,
   cwd: string,
+  extraRoots: readonly string[] = [],
 ): { text: string; attachments: ExecAttachment[]; ignored: string[] } {
   const attachments: ExecAttachment[] = []
   const ignored: string[] = []
@@ -393,6 +396,16 @@ function parseAttachments(
     root = realpathSync(cwd)
   } catch {
     root = resolve(cwd)
+  }
+  // docs/25 H-6: generated media lives outside the workspace but is still a
+  // service-owned root the task may deliver from.
+  const allowedRoots: string[] = [root]
+  for (const extra of extraRoots) {
+    try {
+      allowedRoots.push(realpathSync(extra))
+    } catch {
+      // A root that does not exist yet cannot contain a delivered file.
+    }
   }
   for (const line of text.split('\n')) {
     const match = /^\s*\[\[ATTACH\]\]\s+(.+?)\s*$/.exec(line)
@@ -408,8 +421,9 @@ function parseAttachments(
     try {
       const candidate = isAbsolute(raw) ? raw : resolve(root, raw)
       const real = realpathSync(candidate)
-      if (real !== root && !real.startsWith(`${root}${sep}`)) {
-        ignored.push(`${raw}（不在工作区内）`)
+      const inside = allowedRoots.some((allowed) => real === allowed || real.startsWith(`${allowed}${sep}`))
+      if (!inside) {
+        ignored.push(`${raw}（不在工作区或媒体目录内）`)
         continue
       }
       const stat = statSync(real)
@@ -702,6 +716,11 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     // 传进任务命令会让 `pnpm install`/`npm ci` 跳过 devDependencies
     // （2026-11-27：worktree 里 tsc 缺失）。显式 options.env 仍可覆盖。
     if (options.env?.NODE_ENV === undefined) delete env.NODE_ENV
+    // docs/25 H-6: attachment roots the task may deliver from (media/).
+    const mediaRoots = (env.DSH_WFXM_MEDIA_READ_ROOTS ?? '')
+      .split(':')
+      .map((item) => item.trim())
+      .filter((item) => item !== '')
     // Attribution keys only ever describe THIS attempt: a nested host could
     // leave stale values in `process.env`, and inheriting them would stamp the
     // child's pre-images onto the wrong checkpoint / project.
@@ -1141,7 +1160,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         // Slice AS: strip the marker lines from the receipt and attach the
         // files that survived the workspace/size checks. Rejected entries stay
         // visible in the summary instead of disappearing silently.
-        const parsed = text === null ? null : parseAttachments(text, cwd)
+        const parsed = text === null ? null : parseAttachments(text, cwd, mediaRoots)
         const body = parsed === null || parsed.text === '' ? '(no output)' : parsed.text
         const notes = parsed !== null && parsed.ignored.length > 0
           ? `\n附件忽略：${parsed.ignored.join('；')}`

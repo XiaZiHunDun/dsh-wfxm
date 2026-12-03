@@ -417,6 +417,7 @@ await check('the asking attempt aborts its checkpoint and the prompt states the 
     && prompt.includes('[[NEED_INPUT]]')
     && prompt.includes('[[ATTACH]]')
     && prompt.includes('交付约定')
+    && prompt.includes('image_understand')
 })
 
 await check('BE hierarchy 3: an empty context still declares the data zone', () => {
@@ -456,7 +457,7 @@ await check('AS attach 1: a produced file is attached; the marker lines leave th
     && attachOutcome.attachments[0].path === join(attachRoot, 'report.txt')
     && attachOutcome.summary.startsWith('结果如下')
     && !attachOutcome.summary.includes('[[ATTACH]]')
-    && attachOutcome.summary.includes('不在工作区内')
+    && attachOutcome.summary.includes('不在工作区或媒体目录内')
     && attachOutcome.summary.includes('文件不存在')
 })
 
@@ -494,6 +495,43 @@ await check('AS attach 2: directories, >20MB files and the 4th marker are ignore
     && attachOutcome2.summary.includes('不是文件')
     && attachOutcome2.summary.includes('字节上限')
     && attachOutcome2.summary.includes('条上限')
+})
+
+// docs/25 H-6: generated images live in media/, outside the workspace.
+const attachMediaRoot = join(dir, 'attach-media')
+mkdirSync(attachMediaRoot, { recursive: true })
+writeFileSync(join(attachMediaRoot, 'generated.png'), 'png-bytes')
+const attachMediaWork = join(dir, 'attach-workspace-media')
+mkdirSync(attachMediaWork, { recursive: true })
+const attachMediaExec = createDshExecutor({
+  dshBin: stubBin,
+  env: {
+    STUB_MODE: 'attach',
+    STUB_ATTACH: 'local.txt',
+    STUB_ATTACH_FINAL: [
+      '[[ATTACH]] local.txt',
+      `[[ATTACH]] ${join(attachMediaRoot, 'generated.png')}`,
+      '[[ATTACH]] /etc/passwd',
+    ].join('\n'),
+    DSH_WFXM_MEDIA_READ_ROOTS: attachMediaRoot,
+  },
+  defaultWorkdir: attachMediaWork,
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: attachStore,
+})
+const attachMediaTask = attachStore.createTask({ intent: '交付生成图片', riskLevel: 'R1' })
+const attachMediaOutcome = await attachMediaExec(
+  { id: attachMediaTask.id, intent: attachMediaTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+
+await check('AS attach 4: media/ is a delivery root; paths outside it are still rejected', () => {
+  return attachMediaOutcome.status === 'succeeded'
+    && attachMediaOutcome.attachments?.length === 2
+    && attachMediaOutcome.attachments.some((file) => file.name === 'local.txt')
+    && attachMediaOutcome.attachments.some((file) => file.name === 'generated.png')
+    && attachMediaOutcome.summary.includes('不在工作区或媒体目录内')
 })
 
 const attachHookRoot = join(dir, 'attach-workspace-3')

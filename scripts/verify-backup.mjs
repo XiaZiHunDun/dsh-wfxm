@@ -77,6 +77,8 @@ try {
 }
 mkdirSync(join(dataDir, 'snapshots'), { recursive: true })
 writeFileSync(join(dataDir, 'snapshots', 'blob-1.txt'), 'snapshot payload\n')
+mkdirSync(join(dataDir, 'media', '2026-12-03'), { recursive: true })
+writeFileSync(join(dataDir, 'media', '2026-12-03', 'generated.png'), 'media payload\n')
 
 let archivePath = null
 
@@ -103,6 +105,7 @@ check('restore-drill：还原到干净目录，integrity/计数一致，八步�
   assert(result.output.includes('"projects":1'), result.output)
   assert(result.output.includes('startup 8/8 ok on restored data'), result.output)
   assert(existsSync(join(into, 'snapshots', 'blob-1.txt')), 'snapshot component not restored')
+  assert(existsSync(join(into, 'media', '2026-12-03', 'generated.png')), 'media component not restored')
   assert(existsSync(join(into, 'manifest.json')), 'manifest not restored')
   return 'kept copy + 8/8'
 })

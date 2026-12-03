@@ -239,6 +239,7 @@ async function main() {
         mkdirSync(config.snapshotDir, { recursive: true })
         mkdirSync(config.attachmentDir, { recursive: true })
         mkdirSync(config.outboxFilesDir, { recursive: true })
+        mkdirSync(config.mediaDir, { recursive: true })
         const approvals = createApprovalStore(config.dbPath)
         try {
           stores = {
@@ -319,7 +320,15 @@ async function main() {
         log('memory', { provider: memoryProvider.name })
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
-          env: { ...process.env },
+          env: {
+            ...process.env,
+            // docs/25 H-6: the task child may read attachments/media and write
+            // generated images into `media/` (delivered via [[ATTACH]]).
+            DSH_WFXM_MEDIA_DIR: config.mediaDir,
+            DSH_WFXM_MEDIA_MODE: 'workspace',
+            DSH_WFXM_MEDIA_READ_ROOTS: [config.mediaDir, config.attachmentDir].join(':'),
+            DSH_WFXM_MEDIA_DAILY_UNITS: String(config.mediaDailyUnits),
+          },
           telemetry,
           defaultWorkdir: config.workdir,
           workdirResolver: config.worktreeIsolation ? workdirResolver : undefined,
@@ -550,6 +559,9 @@ async function main() {
             const surfaces = frontdeskSurfaces(config)
             const frontdeskTools = surfaces.tools
             const frontdeskWriteTools = surfaces.write
+            // docs/25 H-5: media tools share the front-desk gate; without the
+            // resident tool surface they stay off even if the bundle is mounted.
+            const frontdeskMediaTools = config.frontdeskMediaTools && frontdeskTools
             const runner = createDecisionRunner({
               kind: config.decideRunner,
               timeoutMs: config.decideTimeoutMs,
@@ -570,6 +582,13 @@ async function main() {
                   ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
                   ...frontdeskWriteTools ? { DSH_WFXM_TASK_TOOL_TURN_GUARD: '1' } : {},
                   DSH_WFXM_GATEWAY_TOOL_ONLY: 'none',
+                  DSH_WFXM_MEDIA_MODE: 'outbox',
+                  DSH_WFXM_MEDIA_DIR: config.mediaDir,
+                  DSH_WFXM_MEDIA_DAILY_UNITS: String(config.mediaDailyUnits),
+                  DSH_WFXM_MEDIA_READ_ROOTS: [config.attachmentDir, config.mediaDir].join(':'),
+                  DSH_WFXM_MEDIA_TOOL_ONLY: frontdeskMediaTools
+                    ? 'image_understand,image_generate'
+                    : 'none',
                 },
               },
             })
@@ -583,6 +602,9 @@ async function main() {
             }
             if (frontdeskWriteTools) {
               log('front:write-tools', 'task_control / task_rollback enabled (turn ticket)')
+            }
+            if (frontdeskMediaTools) {
+              log('front:media', 'image_understand / image_generate enabled (outbox delivery)')
             }
             decideRunner = runner
             void runner
@@ -647,6 +669,7 @@ async function main() {
               decide: runner,
               toolsEnabled: frontdeskTools,
               writeToolsEnabled: frontdeskWriteTools,
+              mediaToolsEnabled: frontdeskMediaTools,
               // Slice CB (P0-2): task creation is a deterministic port call.
               submitTask: createFrontDeskTaskSubmit(tasks),
               ...(mailTodos === null ? {} : { mailTodos }),
@@ -738,6 +761,7 @@ async function main() {
           accessSync(config.snapshotDir, constants.W_OK)
           accessSync(config.attachmentDir, constants.W_OK)
           accessSync(config.outboxFilesDir, constants.W_OK)
+          accessSync(config.mediaDir, constants.W_OK)
         } catch (error) {
           throw new Error(`data directories not writable: ${error instanceof Error ? error.message : String(error)}`)
         }

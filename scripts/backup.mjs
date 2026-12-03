@@ -1,6 +1,6 @@
 /**
  * Backup (docs/16 §七): one consistent restore point = `VACUUM INTO` snapshot of
- * ops.sqlite + memory/snapshots/outbox files + config, tarred under a single tag,
+ * ops.sqlite + memory/snapshots/outbox/media files + config, tarred under a single tag,
  * with a sha256 sidecar and a row-count manifest the restore drill can compare.
  *
  *   node scripts/backup.mjs [--data-dir /var/lib/dsh-wfxm] [--out /var/backups/dsh-wfxm]
@@ -119,7 +119,7 @@ try {
 
     // 2. Data directories the DB references (docs/16 §七: same tag, one point).
     const components = ['ops.sqlite']
-    for (const dir of ['memory', 'snapshots', 'outbox-files']) {
+    for (const dir of ['memory', 'snapshots', 'outbox-files', 'media']) {
       const from = join(dataDir, dir)
       if (!existsSync(from)) continue
       cpSync(from, join(staging, dir), { recursive: true, dereference: false })

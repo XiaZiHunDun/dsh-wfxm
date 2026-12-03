@@ -38,7 +38,7 @@
 | 6 | web 搜索能力 | `web-search-deepseek` / `web-fetch-http` 已有 | 无需新增，D-5 做注入治理 |
 | 7 | 浏览器操作能力 | **未挂载浏览器执行器**；只有 `browserContains` 断言回调 | F-1～F-3 |
 | 8 | 沙箱能力 | 文件/命令沙箱已有；网络档位与读边界未接线 | G-1～G-3 |
-| 9 | 图片和文件上传、解析理解、存储 | 上传/下载/图片读取已有；文档解析、生命周期、检索缺 | H-1～H-4 |
+| 9 | 图片和文件上传、解析理解、存储 | 上传/下载/图片读取已有；文档解析、生命周期、检索、生成与前台读图已补 | H-1～H-6 |
 
 ---
 
@@ -117,6 +117,8 @@
 | H-2 | 附件生命周期 | **已落地（2026-12-02）**：`scripts/attachments.mjs sweep` 按 30 天 TTL + 5GB 水位清理 `attachments/<msgId>/`，默认 dry-run，`--apply` 删除并写 `attachments-cleanup.log` | 已完成 | P1（完成） | `verify-attachments` 5 例（过期/配额/审计/保留新目录） |
 | H-3 | 附件检索与引用 | **已落地（2026-12-02）**：`scripts/attachments.mjs index` 把文本附件（≤2MB，跳过二进制）写入 `session_turns`，`session_search` 可按内容召回并带 `attachment:<msg>/<file>` 定位符；单文件片段仍走 `file_ref` | 已完成 | P2（完成） | `verify-attachments` 索引/检索用例 |
 | H-4 | 图片理解链路 | **已通过（2026-12-03）**：任务 `01a23a8a-a43c…` 用 `read_image` 正确描述红苹果、黄香蕉、白盘与木桌；直接读 `attachments/` 绝对路径被允许根拦截时，模型会把图片复制到工作区并缩放到 768×768 再读，结果仍准确。**大图驱逐已补测**：12 张 4.1MB 图经真实任务链路全部读出；临时把 `maxImagesPerRequest` 降到 2 后，5 张大图触发 3 次 `image/offload`，任务仍完成 | 生产默认预算 20MB/600 张，正常任务不易触发；需要时用 `--patch` 收紧 | P1（完成） | 真实图片描述与内容一致；大图 offload 有 `image/offload` 事件且任务不失败 |
+| H-5 | 图片理解/生成能力（两层） | **已落地（2026-12-03）**：新 bundle `@dsh-wfxm/media` 注册 `image_understand`（R0，MiniMax-M3 看图 → 文本）与 `image_generate`（R1，`image-01` / `image-01-live`）；任务层 `workspace` 模式返回 `media/` 路径供 `[[ATTACH]]`，前台 `outbox` 模式直接入 `say` 图片消息。前台开关 `DSH_WFXM_FRONTDESK_MEDIA_TOOLS` 默认关，提示词 v2 只在工具挂载时注入规则 | 已完成（2026-12-03 飞书网页 E2E） | P1（完成） | `verify-media` 24 例、`verify-orchestrator` 2 例、`verify-executor` 1 例、`verify-host` 1 例；真机 API 与飞书网页 E2E 通过：生成图经 outbox 投递并在新版网页端渲染，URL 看图回复准确；旧版网页端把机器人图片显示为 `forbidden-receive-image` 占位（服务端 `message.get` 为 image、`image_key` 资源可下载，属客户端限制） |
+| H-6 | 生成图生命周期 | **已落地（2026-12-03）**：生成图落 `<dataDir>/media/<YYYY-MM-DD>/`（0600，≤20MB），`scripts/media.mjs sweep` 按 30 天 TTL + 2GB 水位清理（默认 dry-run，写 `media-cleanup.log`）；`backup.mjs` 把 `media` 纳入备份；用量写 `media_usage`（模块 `media` v1），按 Asia/Shanghai 自然日 100 units 限额 | 生产需确认磁盘水位 | P1（完成） | `verify-media` 额度/落盘用例、`verify-media-sweep` 6 例、`verify-backup` media 还原 |
 
 > 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
 > 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。

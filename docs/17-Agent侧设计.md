@@ -170,6 +170,13 @@
 | | `exec_start` / `exec_poll` / `exec_stop`（后台） | C3/C4 | Exec | 同上 | `chat` `task` `expert` |
 | **检索** | `web_search` / `web_fetch` | J6 | Search | R0 | `chat` `task` `subagent-ro` |
 | | `code_symbols`（定义/引用） | B3a | Exec（LSP） | R0 | `chat` `task` `expert` |
+| **媒体** | `image_understand` | H-5：看图（MiniMax-M3，返回文本） | Media | R0 | `task` `orchestrator` |
+| | `image_generate` | H-6：文生图/单参考图（`image-01` / `image-01-live`） | Media | R1 | `task` `orchestrator` |
+
+> **媒体工具挂载（2026-12-03）**：两个工具由 `@dsh-wfxm/media` 注册，不是 dsh 内置。
+> 任务层随 `headless` profile 挂载；前台只在 `DSH_WFXM_FRONTDESK_TOOLS=1` 且
+> `DSH_WFXM_FRONTDESK_MEDIA_TOOLS=1` 时可见，`MEDIA_TOOL_ONLY=none` 可让子进程零媒体工具。
+> 前台提示只在工具实际挂载时注入媒体规则（决策资产 v2）。
 | **任务** | `task_submit` | D9 | — | 继承声明等级 | `orchestrator` `chat` |
 | | `task_status` | D9/I1 | — | R0 | 全部 |
 | | `task_control`（暂停/恢复/取消/重试） | D11 | — | R1（取消 R2） | `orchestrator` `chat` |

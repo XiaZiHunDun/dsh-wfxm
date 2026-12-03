@@ -467,6 +467,27 @@ await check('C4: the turn ticket stays in the tail', () => {
     && !stablePrefixText(true, true).includes('inbox_tail')
 })
 
+await check('H5: media rules appear only when the media tools are mounted', () => {
+  const base = {
+    text: '这张图里是什么',
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_media',
+  }
+  const withMedia = buildDecisionPrompt({ ...base, mediaToolsEnabled: true })
+  const without = buildDecisionPrompt(base)
+  return withMedia.includes('image_understand')
+    && withMedia.includes('image_generate')
+    && withMedia.includes('turnId="inbox_media"')
+    && !without.includes('image_understand')
+})
+
+await check('H5: the media prefix variant has its own stable hash', () => {
+  const base = buildStablePrefixHash(true, true)
+  const media = buildStablePrefixHash(true, true, true)
+  return base !== media && /^[0-9a-f]{12}$/.test(media)
+})
+
 await check('a decision turn is scoped to the thread id, never a shared session', async () => {
   const keys = []
   const { host } = makeHost({

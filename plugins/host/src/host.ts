@@ -770,6 +770,27 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       ...dispatcherLogger === null ? {} : { logger: dispatcherLogger },
       onSent,
       onFailed: (item, detail) => {
+        // docs/25 H-5: a front-desk image/file that cannot be uploaded must not
+        // disappear silently; fall back to its caption as text once, finally.
+        if (detail.final && item.topic === 'say' && item.threadId !== null) {
+          const payload = item.payload as Record<string, unknown>
+          const mediaKind = payload.kind === 'image' || payload.kind === 'file'
+          const text = typeof payload.text === 'string' ? payload.text.trim() : ''
+          if (mediaKind && text !== '') {
+            try {
+              gateway.enqueueOutbox({
+                topic: 'say',
+                payload: { text: `（${payload.kind === 'image' ? '图片' : '文件'}发送失败）\n${text}` },
+                threadId: item.threadId,
+                taskId: item.taskId,
+                replyToMsgId: item.replyToMsgId,
+                dedupeKey: `media-fallback:${item.id}`,
+              })
+            } catch (error) {
+              logger?.warn?.(`media fallback enqueue failed: ${messageOf(error)}`)
+            }
+          }
+        }
         const task = item.taskId === null ? null : tasks.getTask(item.taskId)
         noteTelemetry({
           event: 'delivery.failed',

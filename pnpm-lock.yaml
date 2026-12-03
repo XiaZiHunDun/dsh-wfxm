@@ -238,6 +238,31 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  plugins/media:
+    dependencies:
+      '@dsh-wfxm/gateway':
+        specifier: workspace:*
+        version: link:../gateway
+      '@dsh-wfxm/sql-migrate':
+        specifier: workspace:*
+        version: link:../sql-migrate
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
+    devDependencies:
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   plugins/notify:
     devDependencies:
       '@types/node':

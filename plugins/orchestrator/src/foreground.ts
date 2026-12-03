@@ -196,6 +196,8 @@ export interface OrchestratorForegroundOptions {
    * speaks through a tool now).
    */
   writeToolsEnabled?: boolean
+  /** docs/25 H-5: `image_understand` / `image_generate` are mounted this turn. */
+  mediaToolsEnabled?: boolean
   /** 可注入时钟（测试与提醒的相对时间换算）。 */
   now?: () => Date
 }
@@ -336,6 +338,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const clock = options.now ?? (() => new Date())
   const toolsEnabled = options.toolsEnabled === true
   const writeToolsEnabled = options.writeToolsEnabled === true
+  const mediaToolsEnabled = options.mediaToolsEnabled === true
   const submitTask = options.submitTask ?? null
 
   function queue(result: IngestResult, taskId: string): ForegroundOutcome {
@@ -592,6 +595,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       now: nowAt,
       toolsEnabled,
       writeToolsEnabled,
+      mediaToolsEnabled,
       turnId: result.inbox.id,
     })
 

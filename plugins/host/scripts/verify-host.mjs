@@ -269,6 +269,25 @@ await check('creating a task sends one instant ack before any work runs', async 
     && ack !== undefined
 })
 
+await check('H5: a say row carrying kind=image is delivered as media', async () => {
+  const { host, transport } = makeHost()
+  await pair(host)
+  const { result } = await say(host, '你好', { content: { text: '你好', externalMsgId: 'om_media_1' } })
+  host.stores.gateway.enqueueOutbox({
+    topic: 'say',
+    payload: { kind: 'image', filePath: '/tmp/media/generated.png', fileName: 'generated.png', text: '图片已生成' },
+    threadId: result.result.thread.id,
+    replyToMsgId: 'om_media_1',
+  })
+  const pumped = await host.pump()
+  const media = transport.sent.find((item) => item.payload?.kind === 'image')
+  host.close()
+  return pumped.dispatch?.sent >= 1
+    && media !== undefined
+    && media.payload.fileName === 'generated.png'
+    && media.payload.text === '图片已生成'
+})
+
 await check('a failing transport is logged through the host logger (Slice Q)', async () => {
   const logs = []
   const { host } = makeHost({

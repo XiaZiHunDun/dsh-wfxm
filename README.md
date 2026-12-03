@@ -22,7 +22,7 @@ dsh-wfxm/
 ├── README.md               本文件
 ├── spec.md / tasks.md      逐片（Slice）设计与验收记录
 ├── docs/                   01–20 设计、架构、契约与运维文档（索引见 docs/README.md）
-├── plugins/                16 个插件（TypeScript，各自 tsconfig + 独立验证套件）
+├── plugins/                17 个插件（TypeScript，各自 tsconfig + 独立验证套件）
 │   ├── gateway/            ① 入站、配对、去重、路由决策
 │   ├── orchestrator/       ⑤ 前台决策（reply / task / ask / approval）
 │   ├── tasks/              ⑤ 任务、隔离、合并、irreversible 检测
@@ -52,7 +52,7 @@ dsh-wfxm/
 node scripts/build.mjs
 node scripts/build.mjs --noEmit
 
-# 全量验证（77 套件；preimages 为 advisory）
+# 全量验证（79 套件；preimages 为 advisory）
 node scripts/check-style.mjs
 node scripts/verify-all.mjs
 

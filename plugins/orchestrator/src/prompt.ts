@@ -57,6 +57,8 @@ export interface DecisionContextInput {
    * only thread any control tool may write to.
    */
   writeToolsEnabled?: boolean
+  /** docs/25 H-5: `image_understand` / `image_generate` are mounted this turn. */
+  mediaToolsEnabled?: boolean
   turnId?: string
 }
 
@@ -100,20 +102,29 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
     .map((turn) => `${turn.role === 'user' ? '用户' : '助手'}：${clip(turn.text, MAX_HISTORY_CHARS)}`)
   const toolsEnabled = context.toolsEnabled === true
   const writeToolsEnabled = context.writeToolsEnabled === true && context.turnId !== undefined && context.turnId !== ''
+  const mediaToolsEnabled = context.mediaToolsEnabled === true
 
   // docs/25 C-4: stable prefix first, volatile tail last. The per-turn ticket
   // is appended in the tail so a new inbox id never changes the prefix bytes.
-  const ticket = writeToolsEnabled
-    ? [
+  const ticketUses = [
+    ...writeToolsEnabled
+      ? [
+          `task_control(taskId, action, turnId="${context.turnId ?? ''}")`,
+          `task_rollback(taskId, turnId="${context.turnId ?? ''}")`,
+        ]
+      : [],
+    ...mediaToolsEnabled ? [`image_generate(prompt, turnId="${context.turnId ?? ''}")`] : [],
+  ]
+  const ticket = ticketUses.length === 0
+    ? []
+    : [
         '',
         `本轮回合票据：${context.turnId ?? ''}`,
-        `上面的 <turnId> 用这个值：task_control(taskId, action, turnId="${context.turnId ?? ''}")；`
-          + `task_rollback(taskId, turnId="${context.turnId ?? ''}")。`,
+        `上面的 <turnId> 用这个值：${ticketUses.join('；')}。`,
       ]
-    : []
 
   return [
-    ...stablePrefixLines(toolsEnabled, writeToolsEnabled),
+    ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled),
     '',
     `项目：${project}`,
     `同线程进行中的任务：${live}`,

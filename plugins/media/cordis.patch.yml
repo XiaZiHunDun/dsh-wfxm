@@ -1,0 +1,5 @@
+# dsh-wfxm media bundle (image understanding / generation through MiniMax).
+# Inserted into a profile by `node scripts/install-profile-bundle.mjs`.
+- insert:
+    - id: dsh-wfxm-media
+      name: '@dsh-wfxm/media'
