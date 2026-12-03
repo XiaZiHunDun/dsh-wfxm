@@ -156,20 +156,30 @@ const requireFromRepo = createRequire(`${process.cwd()}/plugins/knowledge/packag
 const Database = requireFromRepo('better-sqlite3')
 const db = new Database(dbPath)
 const quote = (name) => `"${String(name).replaceAll('"', '""')}"`
-const tables = db
-  .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-  .all()
-const virtual = new Set(
-  tables.filter((table) => /^CREATE VIRTUAL TABLE/i.test(table.sql ?? '')).map((table) => table.name),
+const tables = new Set(
+  db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all()
+    .map((row) => row.name),
 )
-for (const { name, sql } of tables) {
-  // Virtual tables and their FTS shadow tables are maintained by SQLite.
-  if (virtual.has(name) || [...virtual].some((base) => name.startsWith(`${base}_`))) continue
-  if (/_fts(_|$)/.test(name) || /^CREATE VIRTUAL TABLE/i.test(sql ?? '')) continue
-  for (const column of db.prepare(`PRAGMA table_info(${quote(name)})`).all()) {
+// Only active-path columns. Audit/history tables (route_decisions, task_events,
+// audit_log, receipts, decisions, ...) have append-only triggers or historical
+// value; rewriting them would either fail or falsify the record.
+const targets = {
+  projects: ['root_path', 'worktree_root', 'rules_doc'],
+  tasks: ['worktree_path'],
+  resource_locks: ['resource_key'],
+}
+for (const [table, columns] of Object.entries(targets)) {
+  if (!tables.has(table)) continue
+  const present = new Set(
+    db.prepare(`PRAGMA table_info(${quote(table)})`).all().map((column) => column.name),
+  )
+  for (const column of columns) {
+    if (!present.has(column)) continue
     db.prepare(
-      `UPDATE ${quote(name)} SET ${quote(column.name)} = replace(${quote(column.name)}, ?, ?)
-        WHERE ${quote(column.name)} LIKE ?`,
+      `UPDATE ${quote(table)} SET ${quote(column)} = replace(${quote(column)}, ?, ?)
+        WHERE ${quote(column)} LIKE ?`,
     ).run(oldPrefix, newPrefix, `%${oldPrefix}%`)
   }
 }
