@@ -1264,7 +1264,7 @@ export async function ingestInbound(
   }
 
   // 4. Anchor resolution (13 §3.3), between dedup and triage.
-  const followUp = thread === null
+  let followUp = thread === null
     ? null
     : resolveFollowUp(store, {
       channelId: input.channelId,
@@ -1279,13 +1279,14 @@ export async function ingestInbound(
   // A literal `在 <alias> 项目里…` clause counts as explicit (same rank as
   // `/use`); so does naming exactly one known project in the body
   // (2026-12-03 真机: sticky agent-rag must not override「fieldtest 那个…」).
-  // A reply anchor already froze the task's project, so a passing mention must
-  // not steal it (`这条还是给 beta 吧`). An unknown name falls back — no guessing.
+  // A reply anchor froze the task's project, so neither a passing mention nor a
+  // destination clause may steal it (`这条还是给 beta 吧`, docs/27 P-14); a real
+  // switch is a fresh message or `/use`. An unknown name falls back — no guessing.
   const directText = textOf(input.content)
-  const directive = parseProjectDirective(directText)
-    ?? (followUp?.matchedBy === 'anchor'
-      ? null
-      : parseProjectMention(directText, deps.project ?? null))
+  const directive = followUp?.matchedBy === 'anchor'
+    ? null
+    : parseProjectDirective(directText)
+      ?? parseProjectMention(directText, deps.project ?? null)
   const directiveResolution = directive === null || deps.project === undefined || deps.project === null
     ? null
     : resolveProject({ port: deps.project, explicitAlias: directive })
@@ -1311,7 +1312,24 @@ export async function ingestInbound(
           ?? null,
     })
 
-  if (followUp !== null && followUp.taskId !== null && threadId !== null) {
+  // 4.55 A task freezes its project at submit (docs/11 §5.3.1). A turn whose
+  // resolved project differs from the live task's frozen project is new work,
+  // not a supplement: relaying it would run beta instructions inside alpha.
+  // The old task is left untouched; the owner stops it explicitly
+  // (docs/27 P-10/P-12). Reply anchors never conflict — they inherit the task.
+  const projectConflict = followUp !== null
+    && followUp.taskId !== null
+    && followUp.projectId !== null
+    && project.projectId !== null
+    && followUp.projectId !== project.projectId
+
+  // 2026-12-04 真机: the host used `result.followUp.taskId` to queue the turn
+  // into the live task even though the gateway had already chosen a new-project
+  // foreground turn. A conflicting anchor must disappear entirely, otherwise
+  // "在 beta 项目里…" is still delivered to alpha by the front desk.
+  if (projectConflict) followUp = null
+
+  if (followUp !== null && followUp.taskId !== null && threadId !== null && !projectConflict) {
     const taskId = followUp.taskId
     const live = followUp.status !== null && LIVE_STATUSES.includes(followUp.status)
     const wakeable = followUp.requiresGrantCheck

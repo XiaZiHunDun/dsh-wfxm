@@ -1061,6 +1061,69 @@ await check('an accept while a task is live is queued as input, not a second tas
     && inputs[0].inboxId === 'inbox_synthetic'
 })
 
+await check('docs/27 P-09: a turn bound to another project asks to stop the live task instead of queueing into it', async () => {
+  const { host } = makeHost()
+  await pair(host)
+  const task = host.stores.tasks.createTask({
+    intent: '跑 sleep 120',
+    riskLevel: 'R1',
+    originMsgId: 'm_p09_live',
+    projectId: 'proj_alpha',
+  })
+  const thread = host.stores.gateway.resolveThread({
+    channelId: CHANNEL,
+    chatId: CHAT,
+    rootMsgId: 'm_p09_live',
+  })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_p09_live',
+  })
+
+  let submitted = 0
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"accept","intent":"看下目录结构"}',
+    submitTask: {
+      submit: () => {
+        submitted += 1
+        return { taskId: 'should-not-exist' }
+      },
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: {
+        available: true,
+        projectId: 'proj_beta',
+        name: 'beta',
+        matchedBy: 'explicit',
+        ambiguous: false,
+        candidates: [],
+      },
+      inbox: { id: 'inbox_p09', msgId: 'm_p09_new' },
+    },
+    text: '在 beta 项目里看下目录结构',
+  })
+  const inputs = host.stores.tasks.pendingInputs(task.id)
+  const live = host.stores.tasks.getTask(task.id)
+  const total = host.stores.tasks.listTasks().length
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'project-switch-blocked'
+    && outcome.text.includes('停止')
+    && submitted === 0
+    && inputs.length === 0
+    && total === 1
+    && live !== null
+    && live.status === 'queued'
+})
+
 await check('attach delivers to the live task and creates nothing', async () => {
   const { host } = makeHost()
   await pair(host)

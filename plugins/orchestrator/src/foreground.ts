@@ -315,13 +315,21 @@ export function matchCalendarViewRequest(text: string): CalendarViewRequest | nu
   return { days: calendarDays(trimmed) }
 }
 
-function liveTaskOn(tasks: TaskStore, threadId: string, liveStatuses: readonly string[]): LiveTask | null {
+function liveTaskOn(
+  tasks: TaskStore,
+  threadId: string,
+  liveStatuses: readonly string[],
+  projectId: string | null = null,
+): LiveTask | null {
   const bindings = tasks.listTaskThreads({ threadId, liveOnly: true })
   for (const binding of bindings) {
     const task = tasks.getTask(binding.taskId)
-    if (task !== null && liveStatuses.includes(task.status)) {
-      return { id: task.id, status: task.status, intent: task.intent }
-    }
+    if (task === null || !liveStatuses.includes(task.status)) continue
+    // A task freezes its project at submit (docs/11 §5.3.1). A turn resolved to
+    // another project is new work, not a supplement (docs/27 P-09/P-12); an
+    // unknown project on either side keeps the old attach behaviour.
+    if (projectId !== null && task.projectId !== null && task.projectId !== projectId) continue
+    return { id: task.id, status: task.status, intent: task.intent }
   }
   return null
 }
@@ -565,7 +573,21 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const desk = matchDeskAction(trimmed, clock())
     if (desk !== null) return runDesk(desk, result, thread.id, todoOwner)
 
-    const live = liveTaskOn(tasks, thread.id, liveStatuses)
+    const live = liveTaskOn(tasks, thread.id, liveStatuses, result.project?.projectId ?? null)
+    // 15 §9.6 allows one live default owner per thread, so a project switch while
+    // another project's task is running cannot simply start a second task. Ask
+    // the owner to stop it first instead of silently feeding the new project's
+    // text into the old task (docs/27 P-09/P-12).
+    const otherLive = live === null ? liveTaskOn(tasks, thread.id, liveStatuses) : null
+    if (otherLive !== null) {
+      const ref = otherLive.id.slice(0, 8)
+      return {
+        action: 'reply',
+        text: `当前线程还有任务 ${ref} 在跑，它属于另一个项目。要换项目请先发「停止 ${ref}」，再重发这条。`,
+        threadId: thread.id,
+        note: 'project-switch-blocked',
+      }
+    }
     // Slice CH (O1): `/expert` is a deterministic command for the new-task
     // path only. A live task keeps its expert and receives the text unchanged.
     const directive = parseExpertDirective(trimmed)

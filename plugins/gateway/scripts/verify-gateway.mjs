@@ -2484,6 +2484,183 @@ await check('projectMemoryContext：按项目装配上下文返回 global + 本�
     && archivedRefused === true
 })
 
+// ---- docs/27 场景回归矩阵：表驱动 P0 ----------------------------------------
+//
+// One row per human turn; IDs match docs/27 §三 so a failure points at the
+// scenario. Every chat has its own stickiness and every turn its own msg id, so
+// the AO.1 duplicate window and earlier rows cannot leak in.
+
+const scenarioDb = new DatabaseConstructor(anchorPath)
+const scenarioInsertTask = scenarioDb.prepare(
+  'INSERT INTO tasks(id, status, round, origin_msg_id, project_id) VALUES (?, ?, 1, ?, ?)',
+)
+const scenarioInsertAnchor = scenarioDb.prepare(`
+  INSERT INTO task_threads(id, task_id, thread_id, relation, anchor_msg_id, created_at, released_at)
+  VALUES (?, ?, ?, 'anchor', NULL, '2026-11-09T04:00:00.000Z', NULL)
+`)
+
+function scenarioChat(chatId, { sticky = null } = {}) {
+  const thread = anchorStore.resolveThread({ channelId: 'cli_anc', chatId })
+  anchorStore.setSessionRoute({
+    channelId: 'cli_anc',
+    chatId,
+    sessionKind: 'orchestrator',
+    sessionId: `sess_${chatId}`,
+    projectId: sticky,
+  })
+  if (sticky !== null) anchorStore.setThreadProject(thread.id, sticky)
+  return thread
+}
+
+function scenarioTask(chatId, { taskId, projectId, status = 'running', sticky = null }) {
+  const thread = scenarioChat(chatId, { sticky })
+  scenarioInsertTask.run(taskId, status, `m_${taskId}`, projectId)
+  scenarioInsertAnchor.run(`tt_${taskId}`, taskId, thread.id)
+  return thread
+}
+
+let scenarioSeq = 0
+async function scenarioTurn(chatId, text, replyToMsgId = null) {
+  scenarioSeq += 1
+  relayCalls.length = 0
+  return ingestInbound(
+    { store: anchorStore, project: projectPort, control: fakeControl, relay: fakeRelay },
+    {
+      channelId: 'cli_anc',
+      msgId: `evt_scn_${scenarioSeq}`,
+      externalUserId: 'open_anc',
+      content: { text },
+      chatId,
+      ...(replyToMsgId === null ? {} : { replyToMsgId }),
+    },
+  )
+}
+
+scenarioChat('scn_p01')
+scenarioChat('scn_p04', { sticky: 'proj_beta' })
+scenarioChat('scn_p05', { sticky: 'proj_beta' })
+scenarioChat('scn_p06', { sticky: 'proj_beta' })
+scenarioChat('scn_p07', { sticky: 'proj_beta' })
+scenarioChat('scn_p08')
+scenarioTask('scn_p09', { taskId: 'task_scn_p09', projectId: 'proj_alpha' })
+scenarioTask('scn_p11', { taskId: 'task_scn_p11', projectId: 'proj_alpha', sticky: 'proj_alpha' })
+scenarioTask('scn_p13', { taskId: 'task_scn_p13', projectId: 'proj_alpha', sticky: 'proj_beta' })
+const p14Thread = scenarioChat('scn_p14')
+scenarioInsertTask.run('task_scn_p14a', 'running', 'm_task_scn_p14a', 'proj_alpha')
+scenarioInsertTask.run('task_scn_p14b', 'running', 'm_task_scn_p14b', 'proj_beta')
+scenarioInsertAnchor.run('tt_task_scn_p14a', 'task_scn_p14a', p14Thread.id)
+scenarioInsertAnchor.run('tt_task_scn_p14b', 'task_scn_p14b', p14Thread.id)
+scenarioTask('scn_ctl', { taskId: 'task_scn_ctl', projectId: 'proj_alpha', sticky: 'proj_alpha' })
+scenarioTask('scn_f01', { taskId: 'task_scn_f01', projectId: 'proj_alpha', sticky: 'proj_alpha' })
+const f02Thread = scenarioChat('scn_f02')
+scenarioInsertTask.run('task_scn_f02a', 'running', 'm_task_scn_f02a', 'proj_alpha')
+scenarioInsertTask.run('task_scn_f02b', 'running', 'm_task_scn_f02b', 'proj_beta')
+scenarioInsertAnchor.run('tt_task_scn_f02a', 'task_scn_f02a', f02Thread.id)
+scenarioInsertAnchor.run('tt_task_scn_f02b', 'task_scn_f02b', f02Thread.id)
+scenarioTask('scn_f03', { taskId: 'task_scn_f03', projectId: 'proj_alpha', status: 'succeeded', sticky: 'proj_alpha' })
+scenarioTask('scn_f04', { taskId: 'task_scn_f04', projectId: 'proj_alpha', sticky: 'proj_alpha' })
+
+// P-09/P-10 share a chat: the live task (alpha) is what the switch must not
+// pollute.
+
+const projectRows = [
+  { id: 'P-01', chat: 'scn_p01', steps: ['/use a'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'project', command: 'use', routeProjectId: 'proj_alpha' } },
+  { id: 'P-02', chat: 'scn_p01', steps: ['/use beta'], expect: { projectId: 'proj_beta', matchedBy: 'explicit', target: 'project', command: 'use', routeProjectId: 'proj_beta' } },
+  { id: 'P-03', chat: 'scn_p01', steps: ['看下接口文档'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false } },
+  { id: 'P-04', chat: 'scn_p04', steps: ['在 alpha 项目里加个测试'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', routeProjectId: 'proj_alpha' } },
+  { id: 'P-05', chat: 'scn_p05', steps: ['alpha 那个页面点着不对'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', routeProjectId: 'proj_alpha' } },
+  { id: 'P-06', chat: 'scn_p06', steps: ['在 不存在的项目里改点东西'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta' } },
+  { id: 'P-07', chat: 'scn_p07', steps: ['对比 alpha 和 beta 的日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta' } },
+  { id: 'P-08', chat: 'scn_p08', steps: ['看下日志'], expect: { projectId: null, matchedBy: 'asked', target: 'project', bypassReason: 'ambiguous-project', candidates: 2 } },
+  { id: 'P-09', chat: 'scn_p09', steps: ['在 beta 项目里加一个健康检查页面'], expect: { projectId: 'proj_beta', matchedBy: 'explicit', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' }, after: () => scenarioDb.prepare("SELECT status FROM tasks WHERE id = 'task_scn_p09'").get().status === 'running' },
+  { id: 'P-10', chat: 'scn_p09', steps: ['alpha 再补一个接口'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'task', taskId: 'task_scn_p09', routeProjectId: 'proj_alpha', relay: true } },
+  { id: 'P-11', chat: 'scn_p11', steps: ['再跑一遍测试'], expect: { projectId: 'proj_alpha', matchedBy: 'sticky', target: 'task', taskId: 'task_scn_p11', relay: true } },
+  { id: 'P-12', chat: 'scn_p11', steps: ['/use beta', '看下日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' } },
+  { id: 'P-13', chat: 'scn_p13', replyToMsgId: 'm_task_scn_p13', steps: ['在 beta 项目里改个文案'], expect: { projectId: 'proj_alpha', matchedBy: 'anchor', target: 'task', taskId: 'task_scn_p13', relay: true } },
+  { id: 'P-14', chat: 'scn_p14', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'ask', bypassReason: 'ambiguous-task', candidates: 2 } },
+]
+
+for (const row of projectRows) {
+  await check(`docs/27 ${row.id}：${row.steps[row.steps.length - 1]}`, async () => {
+    let result = null
+    for (const step of row.steps) result = await scenarioTurn(row.chat, step, row.replyToMsgId ?? null)
+    const e = row.expect
+    const route = anchorStore.getSessionRoute('cli_anc', row.chat, 'orchestrator')
+    const relaid = relayCalls.some((call) => call.op === 'enqueue')
+    const ok = result !== null
+      && (e.projectId === undefined || result.project?.projectId === e.projectId)
+      && (e.matchedBy === undefined || result.project?.matchedBy === e.matchedBy)
+      && (e.target === undefined || result.target.kind === e.target)
+      && (e.taskId === undefined || result.target.taskId === e.taskId)
+      && (e.command === undefined || result.target.command === e.command)
+      && (e.bypassReason === undefined || result.bypassReason === e.bypassReason)
+      && (e.candidates === undefined || (result.target.candidates?.length ?? 0) === e.candidates)
+      && (e.followUp === undefined || (e.followUp === 'none' ? result.followUp === null : result.followUp?.taskId === e.followUp))
+      && (e.routeProjectId === undefined || route?.projectId === e.routeProjectId)
+      && (e.relay === undefined || relaid === e.relay)
+      && (row.after === undefined || row.after(result) === true)
+    return ok
+  })
+}
+
+const controlRows = [
+  { id: 'C-01', text: '停止' },
+  { id: 'C-02', text: '先停一下' },
+  { id: 'C-03', text: '停一下' },
+  { id: 'C-04', text: '先停' },
+  { id: 'C-05', text: '停下来' },
+  { id: 'C-06', text: '停止任务' },
+  { id: 'C-07', text: '取消这个任务' },
+  { id: 'C-08', text: '停掉' },
+]
+
+for (const row of controlRows) {
+  await check(`docs/27 ${row.id}：${row.text} 是停止控制帧`, async () => {
+    const result = await scenarioTurn('scn_ctl', row.text)
+    return result.bypassReason === 'control'
+      && result.target.kind === 'control'
+      && result.target.command === 'stop'
+      && result.control?.executed === true
+      && result.control?.action === 'cancel'
+      && result.followUp?.taskId === 'task_scn_ctl'
+      && result.disposition?.action === 'stop'
+      && result.inbox.status === 'triaged'
+  })
+}
+
+await check('docs/27 C-09：「停一下手头的事」仍是补充，不是停止', async () => {
+  const result = await scenarioTurn('scn_ctl', '停一下手头的事')
+  return result.bypassReason === 'task-anchor'
+    && result.target.kind === 'task'
+    && result.target.taskId === 'task_scn_ctl'
+    && result.control == null
+})
+
+const followUpRows = [
+  { id: 'F-01', chat: 'scn_f01', text: '再跑一遍', expect: { target: 'task', taskId: 'task_scn_f01', relay: true } },
+  { id: 'F-02', chat: 'scn_f02', text: '继续', expect: { projectId: null, target: 'ask', bypassReason: 'ambiguous-task', candidates: 2 } },
+  { id: 'F-03', chat: 'scn_f03', text: '再跑一次', expect: { target: 'orchestrator', relay: false } },
+  { id: 'F-04', chat: 'scn_f04', replyToMsgId: 'm_task_scn_f04', text: '改成 80%', expect: { target: 'task', taskId: 'task_scn_f04', matchedBy: 'anchor', relay: true } },
+]
+
+for (const row of followUpRows) {
+  await check(`docs/27 ${row.id}：${row.text}`, async () => {
+    const result = await scenarioTurn(row.chat, row.text, row.replyToMsgId ?? null)
+    const e = row.expect
+    const relaid = relayCalls.some((call) => call.op === 'enqueue')
+    const ok = (e.projectId === undefined || result.project?.projectId === e.projectId)
+      && (e.target === undefined || result.target.kind === e.target)
+      && (e.taskId === undefined || result.target.taskId === e.taskId)
+      && (e.matchedBy === undefined || result.followUp?.matchedBy === e.matchedBy)
+      && (e.bypassReason === undefined || result.bypassReason === e.bypassReason)
+      && (e.candidates === undefined || (result.target.candidates?.length ?? 0) === e.candidates)
+      && (e.relay === undefined || relaid === e.relay)
+    return ok
+  })
+}
+
+scenarioDb.close()
+
 // ---- dispatcher --------------------------------------------------------------
 
 const dispatcherPath = join(dir, 'dispatcher.sqlite')

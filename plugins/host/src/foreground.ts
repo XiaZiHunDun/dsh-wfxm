@@ -125,10 +125,27 @@ export function createRuleForeground(options: RuleForegroundOptions): Foreground
       return { action: 'reply', text: nonTextReply, threadId: thread.id }
     }
 
-    // Continuity: a live task on this thread absorbs the message as input.
-    const live = tasks.listTaskThreads({ threadId: thread.id, liveOnly: true })
+    // Continuity: a live task on this thread absorbs the message as input, but
+    // only when this turn resolved to the same project (or either side is
+    // unknown). A task freezes its project at submit (docs/27 P-09/P-12).
+    const turnProjectId = result.project?.projectId ?? null
+    const anyLive = tasks.listTaskThreads({ threadId: thread.id, liveOnly: true })
       .map((binding) => tasks.getTask(binding.taskId))
       .find((task) => task !== null && liveStatuses.includes(task.status))
+    const live = tasks.listTaskThreads({ threadId: thread.id, liveOnly: true })
+      .map((binding) => tasks.getTask(binding.taskId))
+      .find((task) => task !== null
+        && liveStatuses.includes(task.status)
+        && (turnProjectId === null || task.projectId === null || task.projectId === turnProjectId))
+    if (anyLive !== undefined && anyLive !== null && (live === undefined || live === null)) {
+      const ref = anyLive.id.slice(0, 8)
+      return {
+        action: 'reply',
+        text: `当前线程还有任务 ${ref} 在跑，它属于另一个项目。要换项目请先发「停止 ${ref}」，再重发这条。`,
+        threadId: thread.id,
+        note: 'project-switch-blocked',
+      }
+    }
     if (live !== undefined && live !== null) {
       const input = tasks.enqueueInput({ taskId: live.id, inboxId: result.inbox.id })
       return { action: 'input-queued', taskId: live.id, inputId: input.id }
