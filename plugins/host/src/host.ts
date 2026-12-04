@@ -186,6 +186,30 @@ const CONTROL_COMMAND_TEXT: Record<string, string> = {
   status: '状态',
 }
 
+/** docs/28 S1: fixed reply for a slash command we do not implement. */
+const UNKNOWN_COMMAND_HINT = '这条看起来是斜杠命令，但我没有这个命令。直接说需求就行：换项目说「在 X 项目里」，停止说「停一下」，看状态说「现在什么情况」。'
+
+/** docs/28 S2: `/use` and `/projects` must never switch/answer silently. */
+function projectCommandText(target: {
+  command: 'use' | 'list'
+  projectId: string | null
+  name: string | null
+  candidates: { projectId: string; name: string }[]
+}): string {
+  const names = target.candidates.map((item) => item.name)
+  if (target.command === 'list') {
+    return names.length === 0
+      ? '还没有登记项目。直接说「在 X 项目里…」也可以。'
+      : `可选项目：${names.join(' / ')}；说「在 ${names[0]} 项目里…」即可切换。`
+  }
+  if (target.projectId !== null) {
+    return `已切换到项目 ${target.name ?? target.projectId}，后续消息默认用它。`
+  }
+  return names.length === 0
+    ? '没有找到这个项目。直接说「在 X 项目里…」也可以。'
+    : `没有找到这个项目。可选：${names.join(' / ')}；直接说「在 X 项目里…」也可以。`
+}
+
 function statusLabel(status: string | null | undefined): string {
   if (typeof status !== 'string' || status === '') return '未知状态'
   return STATUS_TEXT[status] ?? status
@@ -2072,6 +2096,22 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         ? external.externalMsgId
         : null
 
+    // docs/28: `/use`, `/projects` and unknown slash commands bypass the model,
+    // so the host is the only place that can answer them. One bubble per turn.
+    if (!result.duplicate && (result.target.kind === 'hint' || result.target.kind === 'project')) {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: result.target.kind === 'hint'
+            ? UNKNOWN_COMMAND_HINT
+            : projectCommandText(result.target),
+        },
+        threadId: result.thread?.id ?? null,
+        replyToMsgId,
+        dedupeKey: `command-ack:${result.inbox.id}`,
+      })
+    }
+
     // L4: an anchored control command / wake always answers. ① already applied
     // or refused it; silence here reads as "the message was lost".
     const controlTarget = result.target.kind === 'control' ? result.target : null
@@ -2177,6 +2217,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
           case 'ask':
             dispositionAction = 'ask'
             dispositionReason = 'ask:ambiguous-project'
+            break
+          case 'hint':
+            dispositionAction = 'ask'
+            dispositionReason = 'ask:unknown-command'
             break
           case 'none':
             dispositionReason = 'ignored:none'

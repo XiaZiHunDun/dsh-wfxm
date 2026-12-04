@@ -172,6 +172,30 @@ await check('/bind <code> pairs the identity and the next message can start work
     && tasks[0].status === 'queued'
 })
 
+await check('docs/28: unknown slash and project commands answer without creating a task', async () => {
+  const { host, transport, calls } = makeHost()
+  await pair(host)
+  const base = transport.sent.length
+  const unknown = await say(host, '/version')
+  const list = await say(host, '/projects')
+  const use = await say(host, '/use nope')
+  await host.pump()
+  const texts = transport.sent.slice(base).map((item) => item.payload.text)
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return unknown.result.result.bypassReason === 'unknown-command'
+    && unknown.result.result.target.kind === 'hint'
+    && unknown.result.foreground === null
+    && list.result.result.target.kind === 'project'
+    && use.result.result.target.kind === 'project'
+    && texts.length === 3
+    && texts[0].includes('没有这个命令')
+    && (texts[1].includes('可选项目') || texts[1].includes('还没有登记项目'))
+    && texts[2].includes('没有找到这个项目')
+    && tasks.length === 0
+    && calls.length === 0
+})
+
 // ---- #2 收消息：① 落库 + 前台建任务（不执行 #11） ------------------------------------
 
 await check('a paired text message becomes one R1 task bound to the thread (no execution)', async () => {

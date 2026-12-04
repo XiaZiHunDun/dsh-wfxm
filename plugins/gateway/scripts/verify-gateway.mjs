@@ -2107,6 +2107,43 @@ await check('/use <alias> resolves the project and moves the chat stickiness', a
     && result.inbox.status === 'triaged'
 })
 
+await check('an unknown slash command is answered with a hint, never routed to the model', async () => {
+  const chatId = 'chat_unknown_cmd'
+  anchorStore.resolveThread({ channelId: 'cli_anc', chatId })
+  for (const [msgId, text] of [['evt_unk_1', '/version'], ['evt_unk_2', '/evaluate this'], ['evt_unk_3', '/repair']]) {
+    const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+      channelId: 'cli_anc',
+      msgId,
+      externalUserId: 'open_anc',
+      content: { text },
+      chatId,
+    })
+    assert.equal(result.bypassReason, 'unknown-command')
+    assert.equal(result.intent, 'command')
+    assert.equal(result.target.kind, 'hint')
+    assert.equal(result.followUp, null)
+    assert.equal(result.disposition.action, 'ask')
+    assert.match(result.disposition.reason, /unknown slash command/)
+    assert.equal(result.inbox.status, 'triaged')
+  }
+  const known = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_unk_status',
+    externalUserId: 'open_anc',
+    content: { text: '/status' },
+    chatId,
+  })
+  const pathLike = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_unk_path',
+    externalUserId: 'open_anc',
+    content: { text: '/tmp/report' },
+    chatId,
+  })
+  return known.target.kind === 'diag'
+    && pathLike.bypassReason !== 'unknown-command'
+})
+
 await check('the next plain message sticks to the project chosen last', async () => {
   const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
     channelId: 'cli_anc',

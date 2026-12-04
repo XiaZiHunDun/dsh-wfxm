@@ -149,6 +149,7 @@ export type BypassReason =
   | 'task-anchor'
   | 'ambiguous-task'
   | 'ambiguous-project'
+  | 'unknown-command'
   | 'channel-not-allowed'
   | 'rate-limited'
   | 'content-too-large'
@@ -167,6 +168,7 @@ export type RouteTarget =
   }
   | { kind: 'eval'; command: EvalCommand }
   | { kind: 'diag'; command: DiagCommand }
+  | { kind: 'hint' }
   | { kind: 'ask'; candidates: string[] }
   | { kind: 'none' }
 
@@ -1092,6 +1094,37 @@ export async function ingestInbound(
         intent,
         target: { kind: 'diag', command: diag },
         bypassReason: 'diag',
+        disposition,
+        followUp: null,
+        project: null,
+        error: null,
+      }
+    }
+    // 2026-12-04: Feishu mobile's command sheet (and user typos) can send names
+    // we do not implement. Never hand an unknown slash command to the model: it
+    // would become a new task or a supplement to the live task (docs/28 S1).
+    //
+    // Two exceptions must keep flowing: `/expert` is parsed by the front desk,
+    // and an absolute path such as `/tmp/report` is ordinary text, not a command.
+    const raw = textOf(input.content)?.trim() ?? ''
+    const firstToken = raw.split(/\s+/)[0] ?? ''
+    const commandLike = /^\/[A-Za-z][A-Za-z0-9_-]*$/.test(firstToken)
+    const expertDirective = /^\/expert(?:\s|$)/i.test(raw)
+    if (commandLike && !expertDirective) {
+      const disposition = store.appendRouteDecision({
+        triggerId: inbox.id,
+        action: 'ask',
+        reason: 'unknown slash command',
+        threadId,
+      })
+      return {
+        inbox: store.updateInboxStatus(inbox.id, 'triaged'),
+        duplicate: false,
+        actor: resolved.actor,
+        thread,
+        intent,
+        target: { kind: 'hint' },
+        bypassReason: 'unknown-command',
         disposition,
         followUp: null,
         project: null,
