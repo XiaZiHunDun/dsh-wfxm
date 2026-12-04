@@ -196,6 +196,40 @@ await check('docs/28: unknown slash and project commands answer without creating
     && calls.length === 0
 })
 
+// ---- docs/29: quoting a failed message reports it without creating work ----
+
+await check('docs/29: quoting a failed message with 有问题 is acknowledged without a task', async () => {
+  const { host, transport, calls } = makeHost()
+  await pair(host)
+  const failed = host.stores.gateway.enqueueOutbox({
+    topic: 'task.receipt',
+    payload: {
+      text: '任务 T-X 失败。\n追踪：tr_ABC12345',
+      incidentRef: 'tr_ABC12345',
+      taskId: 'task_x',
+    },
+  })
+  host.stores.gateway.markOutboxSent(failed.id, 'om_host_failed')
+  const base = transport.sent.length
+  const { result } = await say(host, '有问题', { replyToMsgId: 'om_host_failed' })
+  await host.pump()
+  const texts = transport.sent.slice(base).map((item) => item.payload.text)
+  const tasks = host.stores.tasks.listTasks()
+  const decisions = host.stores.gateway
+    .listRouteDecisions()
+    .filter((row) => row.triggerId === result.result.inbox.id)
+  const decision = decisions.at(-1)
+  host.close()
+  return result.result.bypassReason === 'incident-report'
+    && result.result.target.kind === 'incident'
+    && result.foreground === null
+    && texts.some((text) => text.includes('已记录，参考号 tr_ABC12345'))
+    && decision?.action === 'ack'
+    && decision?.reason === 'incident-report:quote tr_ABC12345'
+    && tasks.length === 0
+    && calls.length === 0
+})
+
 // ---- #2 收消息：① 落库 + 前台建任务（不执行 #11） ------------------------------------
 
 await check('a paired text message becomes one R1 task bound to the thread (no execution)', async () => {

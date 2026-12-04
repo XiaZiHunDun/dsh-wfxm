@@ -93,6 +93,12 @@ export interface ReceiptRelayOptions {
   presentation?: boolean
   /** Slice BT observability: metadata only, never the body. */
   onPresented?: (meta: PresentationMeta) => void
+  /**
+   * docs/29 P1-2: called once for a failed receipt before its outbox row is
+   * inserted. The host records the incident + evidence bundle here; a throw is
+   * swallowed so evidence capture can never block the receipt.
+   */
+  onReceiptFailed?: (receipt: TaskReceipt) => void
 }
 
 /** Chat-side excerpt when the body went to a file. */
@@ -217,13 +223,25 @@ function failureText(receipt: TaskReceipt): string {
 }
 
 function receiptText(receipt: TaskReceipt): string {
-  if (receipt.outcome === 'failed' || (receipt.outcome == null && receipt.status === 'failed')) {
+  if (isFailedReceipt(receipt)) {
     return failureText(receipt)
   }
   const lines = [receiptHead(receipt), receipt.summary.trim()]
   const evidence = evidenceLine(receipt)
   if (evidence !== null) lines.push(evidence)
   return lines.join('\n')
+}
+
+function isFailedReceipt(receipt: TaskReceipt): boolean {
+  return receipt.outcome === 'failed' || (receipt.outcome == null && receipt.status === 'failed')
+}
+
+/**
+ * docs/29 D2: failed outbox rows carry the same short handle the owner sees, so
+ * quoting that message can be traced back without a database lookup by hand.
+ */
+function incidentRefOf(receipt: TaskReceipt): string {
+  return shortTrace(receipt.traceId) ?? receipt.taskRef ?? receipt.taskId.slice(0, 8)
 }
 
 function receiptIdFromPayload(payload: unknown): string | null {
@@ -303,6 +321,13 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
           continue
         }
         const spilled = spillOf(receipt)
+        if (isFailedReceipt(receipt)) {
+          try {
+            options.onReceiptFailed?.(receipt)
+          } catch {
+            // Evidence capture is best-effort; the receipt must still go out.
+          }
+        }
         const excerpt = receipt.summary.length <= SPILL_EXCERPT_CHARS
           ? receipt.summary
           : `${receipt.summary.slice(0, SPILL_EXCERPT_CHARS)}…`
@@ -323,6 +348,7 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
             summary: receipt.summary,
             evidenceLocator: receipt.evidenceLocator,
             evidenceRefs: evidenceRefsOf(receipt),
+            ...isFailedReceipt(receipt) ? { incidentRef: incidentRefOf(receipt) } : {},
             ...(presentation === null
               ? { text: receiptText(receipt) }
               : presentationPayload(presentation)),

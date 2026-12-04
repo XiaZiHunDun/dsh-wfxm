@@ -3532,6 +3532,24 @@ await check('adoptTask stamps inbox provenance once and refuses running tasks', 
     && refused
 })
 
+// ---- docs/29 P2-4: the tool surface inherits the turn's inbox id ------------
+
+const corrRegistered = []
+registerTaskTools(
+  { tools: { register: (tool) => corrRegistered.push(tool) } },
+  { store, currentCorrelationId: () => 'inbox_tool_1' },
+)
+const corrSubmit = corrRegistered.find((tool) => tool.name === 'task_submit')
+
+await check('P2-4: task_submit forwards the turn inbox id as correlationId', async () => {
+  const out = await corrSubmit.execute(R2({ intent: 'tool correlation' }))
+  const task = store.getTask(out.task.id)
+  const orphan = store.createTask({ intent: 'no inbound source', riskLevel: 'R1' })
+  return task.correlationId === 'inbox_tool_1'
+    && orphan.correlationId !== 'inbox_tool_1'
+    && orphan.correlationId.length > 0
+})
+
 // ---- teardown ---------------------------------------------------------------
 
 httpServer.close()

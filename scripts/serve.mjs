@@ -701,6 +701,8 @@ async function main() {
           spill: config.spillChars === 0
             ? null
             : { dir: config.outboxFilesDir, thresholdChars: config.spillChars },
+          // docs/29 P1: redacted evidence bundles for user-reported failures.
+          incidents: { dir: join(config.dataDir, 'incidents') },
           // docs/25 D-1: opt-in transcript index; best-effort inside the host.
           sessionIndex: process.env.DSH_WFXM_SESSION_INDEX === '1' && stores?.memory != null
             ? { indexTurn: (turn) => indexSessionTurn(stores.memory, turn) }

@@ -68,6 +68,13 @@ export interface TaskToolsDeps {
   /** Slice BV: reject a declaration above this level (the front desk caps at R1). */
   maxRisk?: RiskLevel
   /**
+   * docs/29 P2-4: the current turn's inbox id. When the tool surface is used
+   * inside a turn, the created task inherits it as `correlationId`, so the
+   * whole chain keeps one trace key. Absent keeps the store's uuid fallback for
+   * CLI/tests and tasks that have no inbound message.
+   */
+  currentCorrelationId?: () => string | null
+  /**
    * Slice BX: `task_control` / `task_rollback` must carry the turn ticket.
    * The front desk sets this together with `turnGuard`.
    */
@@ -454,9 +461,11 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
           `${args.riskLevel} tasks must declare at least one executable assertion (13 §3.1)`,
         )
       }
+      const correlationId = deps.currentCorrelationId?.() ?? null
       const task = deps.store.createTask({
         intent: args.intent,
         riskLevel: args.riskLevel as RiskLevel,
+        ...correlationId === null ? {} : { correlationId },
         ...deps.holdUntilAdopted === true ? { holdReason: 'front-desk-draft' } : {},
         ...args.projectId === undefined ? {} : { projectId: args.projectId },
         ...args.conversationId === undefined ? {} : { conversationId: args.conversationId },

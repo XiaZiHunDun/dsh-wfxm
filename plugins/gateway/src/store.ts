@@ -13,7 +13,17 @@ import { fileURLToPath } from 'node:url'
 import DatabaseConstructor, { type Database } from 'better-sqlite3'
 import { runMigrations, type MigrationDatabase } from '@dsh-wfxm/sql-migrate'
 import { guardOutboundPayload } from './outbound.js'
-import { inboundText } from './text.js'
+import { inboundText, redactedText } from './text.js'
+import {
+  incidentRefFrom,
+  type Incident,
+  type IncidentFilter,
+  type IncidentSeverity,
+  type IncidentStats,
+  type IncidentStatus,
+  type IncidentSurface,
+  type RecordIncidentInput,
+} from './incidents.js'
 import {
   ACTOR_KINDS,
   GatewayError,
@@ -266,6 +276,8 @@ export interface GatewayStore {
   acceptInbound(input: AcceptInboundInput): AcceptInboundResult
   findInbox(channelId: string, msgId: string): InboxItem | null
   getInbox(id: string): InboxItem | null
+  /** docs/29: resolve a user-facing short handle (inbox id prefix) to rows. */
+  findInboxByPrefix(prefix: string, limit?: number): InboxItem[]
   listInbox(filter?: InboxFilter): InboxItem[]
   /**
    * Recent user/assistant turns of one thread, oldest first. Only inbound
@@ -330,8 +342,23 @@ export interface GatewayStore {
   getOutbox(id: string): OutboxItem | null
   /** Read-only lookup by idempotency key (Slice R: skip a duplicate before inserting). */
   findOutboxByDedupe(dedupeKey: string): OutboxItem | null
+  /** docs/29: quote-report lookup — the channel message id of a delivered row. */
+  findOutboxByExternalMsgId(externalMsgId: string): OutboxItem | null
   listOutbox(filter?: OutboxFilter): OutboxItem[]
   outboxHealth(input?: OutboxHealthInput): OutboxHealth
+
+  /** docs/29 P1: record a failure surface and return its user-facing handle. */
+  recordIncident(input: RecordIncidentInput): Incident
+  getIncident(ref: string): Incident | null
+  listIncidents(filter?: IncidentFilter): Incident[]
+  incidentStats(input?: { since?: string; until?: string }): IncidentStats
+  setIncidentBundle(ref: string, bundlePath: string | null): Incident
+  resolveIncident(input: {
+    ref: string
+    status?: Extract<IncidentStatus, 'ack' | 'resolved'>
+    actor?: string | null
+    now?: Date
+  }): Incident
 
   close(): void
 }
@@ -420,6 +447,52 @@ interface OutboxRow {
   task_id: string | null
   thread_id: string | null
   reply_to_msg_id: string | null
+}
+
+interface IncidentRow {
+  id: string
+  ref: string
+  created_at: string
+  severity: IncidentSeverity
+  surface: IncidentSurface
+  error_code: string | null
+  summary: string
+  chat_id: string | null
+  msg_id: string | null
+  inbox_id: string | null
+  thread_id: string | null
+  task_id: string | null
+  trace_id: string | null
+  project_id: string | null
+  bundle_path: string | null
+  reported_by: Incident['reportedBy']
+  status: IncidentStatus
+  resolved_at: string | null
+  resolved_by: string | null
+}
+
+function toIncident(row: IncidentRow): Incident {
+  return {
+    id: row.id,
+    ref: row.ref,
+    createdAt: row.created_at,
+    severity: row.severity,
+    surface: row.surface,
+    errorCode: row.error_code,
+    summary: row.summary,
+    chatId: row.chat_id,
+    msgId: row.msg_id,
+    inboxId: row.inbox_id,
+    threadId: row.thread_id,
+    taskId: row.task_id,
+    traceId: row.trace_id,
+    projectId: row.project_id,
+    bundlePath: row.bundle_path,
+    reportedBy: row.reported_by,
+    status: row.status,
+    resolvedAt: row.resolved_at,
+    resolvedBy: row.resolved_by,
+  }
 }
 
 function parseJson(raw: string): Json {
@@ -633,6 +706,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   const selectInboxByKey = db.prepare(
     'SELECT * FROM inbox WHERE channel_id = ? AND msg_id = ?',
   )
+  const selectInboxByPrefix = db.prepare(
+    'SELECT * FROM inbox WHERE id LIKE ? ORDER BY received_at DESC, rowid DESC LIMIT ?',
+  )
   const listInboxAll = db.prepare('SELECT * FROM inbox ORDER BY received_at ASC, rowid ASC')
   const listInboxByStatus = db.prepare(
     'SELECT * FROM inbox WHERE status = ? ORDER BY received_at ASC, rowid ASC',
@@ -770,6 +846,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   `)
   const selectOutbox = db.prepare('SELECT * FROM outbox WHERE id = ?')
   const selectOutboxByDedupe = db.prepare('SELECT * FROM outbox WHERE dedupe_key = ?')
+  const selectOutboxByExternalMsgId = db.prepare(
+    'SELECT * FROM outbox WHERE external_msg_id = ? ORDER BY rowid DESC LIMIT 1',
+  )
   const selectClaimable = db.prepare(`
     SELECT * FROM outbox
      WHERE status = 'pending'
@@ -840,9 +919,28 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     "SELECT created_at FROM outbox WHERE status = 'pending' ORDER BY created_at ASC, rowid ASC LIMIT 1",
   )
 
+  const selectIncidentByRef = db.prepare('SELECT * FROM incidents WHERE ref = ?')
+  const insertIncident = db.prepare(`
+    INSERT INTO incidents(
+      id, ref, created_at, severity, surface, error_code, summary, chat_id, msg_id,
+      inbox_id, thread_id, task_id, trace_id, project_id, bundle_path, reported_by, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'open')
+  `)
+  const setIncidentBundlePath = db.prepare('UPDATE incidents SET bundle_path = ? WHERE ref = ?')
+  const setIncidentStatus = db.prepare(
+    'UPDATE incidents SET status = ?, resolved_at = ?, resolved_by = ? WHERE ref = ?',
+  )
+
   const getInbox = (id: string): InboxItem | null => {
     const row = selectInbox.get(id) as InboxRow | undefined
     return row === undefined ? null : toInbox(row)
+  }
+
+  const findInboxByPrefix = (prefix: string, limit?: number): InboxItem[] => {
+    const normalized = requiredText(prefix, 'prefix').toLowerCase()
+    const max = limit === undefined ? 20 : Math.max(1, Math.floor(limit))
+    const rows = selectInboxByPrefix.all(`${normalized}%`, max) as InboxRow[]
+    return rows.map(toInbox)
   }
 
   const getOutbox = (id: string): OutboxItem | null => {
@@ -852,6 +950,12 @@ export function createGatewayStore(dbPath: string): GatewayStore {
 
   const findOutboxByDedupe = (dedupeKey: string): OutboxItem | null => {
     const row = selectOutboxByDedupe.get(dedupeKey) as OutboxRow | undefined
+    return row === undefined ? null : toOutbox(row)
+  }
+
+  const findOutboxByExternalMsgId = (externalMsgId: string): OutboxItem | null => {
+    if (externalMsgId === '') return null
+    const row = selectOutboxByExternalMsgId.get(externalMsgId) as OutboxRow | undefined
     return row === undefined ? null : toOutbox(row)
   }
 
@@ -920,6 +1024,8 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     },
 
     getInbox,
+
+    findInboxByPrefix,
 
     listInbox(filter) {
       const limit = filter?.limit === undefined ? undefined : Math.max(1, Math.floor(filter.limit))
@@ -1536,6 +1642,8 @@ export function createGatewayStore(dbPath: string): GatewayStore {
 
     findOutboxByDedupe,
 
+    findOutboxByExternalMsgId,
+
     listOutbox(filter) {
       const limit = filter?.limit === undefined ? undefined : Math.max(1, Math.floor(filter.limit))
       const rows = filter?.status === undefined
@@ -1560,6 +1668,134 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         retrying: retrying.n,
         oldestPendingAgeMs: Number.isNaN(oldestAt) ? null : Math.max(0, now.getTime() - oldestAt),
       }
+    },
+
+    recordIncident(input) {
+      const summary = redactedText(requiredText(input.summary, 'summary'))
+      const baseRef = input.ref === undefined || input.ref === null || input.ref === ''
+        ? incidentRefFrom(input.inboxId ?? input.msgId)
+        : requiredText(input.ref, 'ref').toUpperCase()
+      let ref = baseRef
+      let suffix = 2
+      while (selectIncidentByRef.get(ref) !== undefined) {
+        ref = `${baseRef}-${suffix}`
+        suffix += 1
+      }
+      const id = uuidv7()
+      const createdAt = (input.now ?? new Date()).toISOString()
+      insertIncident.run(
+        id,
+        ref,
+        createdAt,
+        input.severity ?? 'error',
+        input.surface,
+        input.errorCode ?? null,
+        summary,
+        input.chatId ?? null,
+        input.msgId ?? null,
+        input.inboxId ?? null,
+        input.threadId ?? null,
+        input.taskId ?? null,
+        input.traceId ?? null,
+        input.projectId ?? null,
+        input.reportedBy ?? 'auto',
+      )
+      return toIncident(selectIncidentByRef.get(ref) as IncidentRow)
+    },
+
+    getIncident(ref) {
+      const row = selectIncidentByRef.get(requiredText(ref, 'ref')) as IncidentRow | undefined
+      return row === undefined ? null : toIncident(row)
+    },
+
+    listIncidents(filter) {
+      const where: string[] = []
+      const params: unknown[] = []
+      if (filter?.status !== undefined) {
+        where.push('status = ?')
+        params.push(filter.status)
+      }
+      if (filter?.surface !== undefined) {
+        where.push('surface = ?')
+        params.push(filter.surface)
+      }
+      if (filter?.errorCode !== undefined) {
+        where.push('error_code = ?')
+        params.push(filter.errorCode)
+      }
+      if (filter?.since !== undefined) {
+        where.push('created_at >= ?')
+        params.push(filter.since)
+      }
+      if (filter?.until !== undefined) {
+        where.push('created_at <= ?')
+        params.push(filter.until)
+      }
+      const limit = filter?.limit === undefined ? 100 : Math.max(1, Math.floor(filter.limit))
+      const sql = `SELECT * FROM incidents${where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`}`
+        + ' ORDER BY created_at DESC, rowid DESC LIMIT ?'
+      const rows = db.prepare(sql).all(...params, limit) as IncidentRow[]
+      return rows.map(toIncident)
+    },
+
+    incidentStats(input) {
+      const where: string[] = []
+      const params: string[] = []
+      if (input?.since !== undefined) {
+        where.push('created_at >= ?')
+        params.push(input.since)
+      }
+      if (input?.until !== undefined) {
+        where.push('created_at <= ?')
+        params.push(input.until)
+      }
+      const clause = where.length === 0 ? '' : ` WHERE ${where.join(' AND ')}`
+      const total = (db.prepare(`SELECT COUNT(*) AS n FROM incidents${clause}`).get(...params) as { n: number }).n
+      const open = (db.prepare(
+        `SELECT COUNT(*) AS n FROM incidents${clause.length === 0 ? ' WHERE' : `${clause} AND`} status <> 'resolved'`,
+      ).get(...params) as { n: number }).n
+      const byCode = (db.prepare(
+        `SELECT error_code AS key, COUNT(*) AS count FROM incidents${clause}`
+        + ' GROUP BY error_code ORDER BY count DESC, key ASC',
+      ).all(...params) as Array<{ key: string | null; count: number }>)
+      const bySurface = (db.prepare(
+        `SELECT surface AS key, COUNT(*) AS count FROM incidents${clause}`
+        + ' GROUP BY surface ORDER BY count DESC, key ASC',
+      ).all(...params) as Array<{ key: string; count: number }>)
+      return {
+        total,
+        open,
+        byCode: byCode.map((row) => ({ key: row.key, count: row.count })),
+        bySurface: bySurface.map((row) => ({ key: row.key, count: row.count })),
+      }
+    },
+
+    setIncidentBundle(ref, bundlePath) {
+      const key = requiredText(ref, 'ref')
+      if (selectIncidentByRef.get(key) === undefined) {
+        throw new GatewayError('not-found', `incident ${key} not found`)
+      }
+      setIncidentBundlePath.run(bundlePath, key)
+      return toIncident(selectIncidentByRef.get(key) as IncidentRow)
+    },
+
+    resolveIncident(input) {
+      const key = requiredText(input.ref, 'ref')
+      if (selectIncidentByRef.get(key) === undefined) {
+        throw new GatewayError('not-found', `incident ${key} not found`)
+      }
+      const status = input.status ?? 'resolved'
+      if (status !== 'ack' && status !== 'resolved') {
+        throw new GatewayError('invalid-input', `unknown incident status ${status}`)
+      }
+      const now = input.now ?? new Date()
+      setIncidentStatus.run(
+        status,
+        status === 'resolved' ? now.toISOString() : null,
+        input.actor ?? null,
+        key,
+      )
+      return toIncident(selectIncidentByRef.get(key) as IncidentRow)
     },
 
     close() {

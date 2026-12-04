@@ -18,21 +18,29 @@ import { dirname, extname, join } from 'node:path'
 
 import {
   RECEIPT_TOPIC,
+  buildIncidentBundle,
   createGatewayStore,
   createOutboxDispatcher,
   createReceiptRelay,
   createTaskProgressRelay,
   composeOutboundSafe,
   digestTextDraft,
+  incidentRefFrom,
   ingestInbound,
   parseEvalCommand,
   parseSuggestionCommand,
   presentationPayload,
   redactedText,
+  writeIncidentBundle,
   type DispatchReport,
   type DiagCommand,
   type EvalCommand,
   type GatewayStore,
+  type Incident,
+  type IncidentReportedBy,
+  type IncidentSeverity,
+  type IncidentSurface,
+  type InboxItem,
   type IngestInboundInput,
   type IngestResult,
   type Json,
@@ -519,11 +527,15 @@ export interface WfxmHostOptions {
   rollback?: CheckpointRollbackPort | null
   worker?: HostWorkerOptions
   dispatcher?: HostDispatcherOptions
-  /**
-   * Slice AS (A4): write over-long receipts into `dir` and deliver them as a
+  /** Slice AS (A4): write over-long receipts into `dir` and deliver them as a
    * file. Absent/null keeps inline text only.
    */
   spill?: { dir: string; thresholdChars?: number } | null
+  /**
+   * docs/29 P1: where incident evidence bundles are written. Absent/null keeps
+   * rows in `incidents` without a bundle file (tests, read-only hosts).
+   */
+  incidents?: { dir: string; retentionDays?: number } | null
   /** docs/25 D-1: best-effort transcript indexing; absent disables it. */
   sessionIndex?: SessionIndexPort | null
   /** Slice R: long-task notices; `null` disables them, absent uses defaults. */
@@ -658,6 +670,135 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   const agentRagConfig = readAgentRagReportConfig()
   const gateway = createGatewayStore(options.dbPath)
   const tasks = createTaskStore(options.dbPath, { agentRagReport: agentRagConfig !== null })
+  const incidentsConfig = options.incidents ?? null
+
+  function jsonOf(value: unknown): Json {
+    return JSON.parse(JSON.stringify(value)) as Json
+  }
+
+  interface IncidentRequest {
+    surface: IncidentSurface
+    summary: string
+    severity?: IncidentSeverity
+    errorCode?: string | null
+    ref?: string | null
+    reportedBy?: IncidentReportedBy
+    inbox?: InboxItem | null
+    chatId?: string | null
+    msgId?: string | null
+    threadId?: string | null
+    taskId?: string | null
+    traceId?: string | null
+    projectId?: string | null
+    error?: {
+      code?: string | null
+      message?: string | null
+      stack?: string | null
+      retryable?: boolean | null
+    } | null
+  }
+
+  /**
+   * docs/29 P1-2: one choke point for failure surfaces. Evidence assembly is
+   * best-effort; an incident must never change the turn's behaviour.
+   */
+  function recordIncident(request: IncidentRequest): Incident | null {
+    try {
+      const inbox = request.inbox ?? null
+      const incident = gateway.recordIncident({
+        ...request.ref === undefined || request.ref === null ? {} : { ref: request.ref },
+        surface: request.surface,
+        severity: request.severity ?? 'error',
+        errorCode: request.errorCode ?? null,
+        summary: request.summary,
+        chatId: request.chatId ?? inbox?.chatId ?? null,
+        msgId: request.msgId ?? inbox?.msgId ?? null,
+        inboxId: inbox?.id ?? null,
+        threadId: request.threadId ?? inbox?.threadId ?? null,
+        taskId: request.taskId ?? null,
+        traceId: request.traceId ?? inbox?.id ?? null,
+        projectId: request.projectId ?? null,
+        reportedBy: request.reportedBy ?? 'auto',
+        now: now(),
+      })
+      if (incidentsConfig === null) return incident
+      const storedInbox = incident.inboxId === null ? null : gateway.getInbox(incident.inboxId)
+      const task = incident.taskId === null ? null : tasks.getTask(incident.taskId)
+      const bundle = buildIncidentBundle({
+        incident,
+        env: { version: process.env.DSH_WFXM_VERSION ?? null },
+        inbox: storedInbox === null ? null : {
+          id: storedInbox.id,
+          kind: storedInbox.kind,
+          content: storedInbox.content,
+          chatId: storedInbox.chatId,
+          threadId: storedInbox.threadId,
+          msgId: storedInbox.msgId,
+          replyToMsgId: storedInbox.replyToMsgId,
+          receivedAt: storedInbox.receivedAt,
+        },
+        routeDecisions: storedInbox === null
+          ? []
+          : gateway.listRouteDecisions({ triggerId: storedInbox.id }).map((row) => jsonOf(row)),
+        task: task === null ? null : jsonOf(task),
+        taskEvents: task === null ? [] : tasks.listEvents(task.id, 200).map((row) => jsonOf(row)),
+        traceEvents: telemetry === null || incident.traceId === null
+          ? []
+          : telemetry.query?.({ traceId: incident.traceId, limit: 500 }).rows.map((row) => jsonOf(row)) ?? [],
+        outbox: gateway.listOutbox({ limit: 500 })
+          .filter((row) => (incident.taskId !== null && row.taskId === incident.taskId)
+            || (incident.msgId !== null && row.replyToMsgId === incident.msgId))
+          .map((row) => jsonOf(row)),
+        error: request.error ?? null,
+      })
+      const path = writeIncidentBundle(incidentsConfig.dir, incident.ref, bundle)
+      return gateway.setIncidentBundle(incident.ref, path)
+    } catch (error) {
+      logger?.warn?.(`incident record failed: ${messageOf(error)}`)
+      return null
+    }
+  }
+
+  const INGEST_ERROR_SURFACE: Record<string, IncidentSurface> = {
+    'triage-unavailable': 'route',
+    'relay-unavailable': 'relay',
+    'control-unavailable': 'control',
+    'wake-unavailable': 'wake',
+    'approval-unavailable': 'approval',
+  }
+  const INGRESS_REJECTIONS: ReadonlySet<string> = new Set([
+    'channel-not-allowed',
+    'rate-limited',
+    'content-too-large',
+    'unpaired',
+  ])
+
+  /** docs/29 S3: only real failures become incidents; normal asks do not. */
+  function recordIngestIncident(result: IngestResult): void {
+    if (result.duplicate) return
+    if (result.error !== null) {
+      recordIncident({
+        surface: INGEST_ERROR_SURFACE[result.error] ?? 'route',
+        severity: 'error',
+        errorCode: result.error,
+        summary: `处理失败：${result.error}`,
+        inbox: result.inbox,
+        projectId: result.project?.projectId ?? null,
+        error: { code: result.error, message: result.disposition?.reason ?? result.error },
+      })
+      return
+    }
+    if (result.bypassReason !== null && INGRESS_REJECTIONS.has(result.bypassReason)) {
+      recordIncident({
+        surface: 'ingress',
+        severity: 'warn',
+        errorCode: result.bypassReason,
+        summary: `接入未处理：${result.bypassReason}`,
+        inbox: result.inbox,
+        projectId: result.project?.projectId ?? null,
+      })
+    }
+  }
   // The flusher lives in the process that owns terminal transitions (host),
   // not in the SDK runner: runner-side stores only enqueue.
   const agentRagReporter = agentRagConfig === null
@@ -729,6 +870,19 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     spillThresholdChars: spillOptions?.thresholdChars ?? DEFAULT_SPILL_CHARS,
     presentation,
     ...(onPresented === undefined ? {} : { onPresented }),
+    // docs/29 P1-2: capture a failed task receipt before it becomes outbox copy.
+    onReceiptFailed: (receipt) => {
+      recordIncident({
+        ref: receipt.taskRef ?? null,
+        surface: 'task',
+        severity: 'error',
+        errorCode: receipt.errorCode ?? null,
+        summary: receipt.summary,
+        taskId: receipt.taskId,
+        threadId: receipt.threadId,
+        traceId: receipt.traceId ?? null,
+      })
+    },
     // L3: a row that went out before its receipt was settled rebuilds the
     // anchor here first; the relay then settles with that message id.
     onReplayed: ({ item, externalMsgId }) => bindReceiptAnchor(item, externalMsgId),
@@ -838,6 +992,19 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
             ...item.taskId === null ? {} : { receipt_id: item.id },
           },
         })
+        if (detail.final) {
+          recordIncident({
+            ref: task?.taskRef ?? item.taskId ?? incidentRefFrom(item.id),
+            surface: 'outbox',
+            severity: 'error',
+            errorCode: 'delivery-failed',
+            summary: detail.message,
+            taskId: item.taskId,
+            threadId: item.threadId,
+            traceId: task?.correlationId ?? item.id,
+            error: { code: 'delivery-failed', message: detail.message, retryable: detail.retryable },
+          })
+        }
       },
     })
 
@@ -1974,6 +2141,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       status: result.duplicate ? 'duplicate' : 'accepted',
       attrs: { channel: input.channelId },
     })
+    recordIngestIncident(result)
     // P2-1/P2-3: `/eval` 直接回执，不进前台、不建任务；flag/promote/ignore 只写测评库。
     // 落在活跃任务线程里时网关会把它标成 attach，所以按文本再解析一次，避免被任务补料吞掉。
     const evalCommand = result.target.kind === 'eval'
@@ -2112,6 +2280,21 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       })
     }
 
+    // docs/29 D4: quoting a failed message with "有问题" is an incident report;
+    // acknowledge it and stop here rather than starting a new task.
+    if (!result.duplicate && result.target.kind === 'incident') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: `已记录，参考号 ${result.target.ref}。会按这条消息的上下文排查。`,
+        },
+        ...result.target.taskId === undefined ? {} : { taskId: result.target.taskId },
+        threadId: result.thread?.id ?? null,
+        replyToMsgId,
+        dedupeKey: `incident-ack:${result.inbox.id}`,
+      })
+    }
+
     // L4: an anchored control command / wake always answers. ① already applied
     // or refused it; silence here reads as "the message was lost".
     const controlTarget = result.target.kind === 'control' ? result.target : null
@@ -2221,6 +2404,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
           case 'hint':
             dispositionAction = 'ask'
             dispositionReason = 'ask:unknown-command'
+            break
+          case 'incident':
+            dispositionAction = 'ask'
+            dispositionReason = 'ask:incident-report'
             break
           case 'none':
             dispositionReason = 'ignored:none'

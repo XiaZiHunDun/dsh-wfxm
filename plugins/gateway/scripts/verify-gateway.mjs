@@ -98,15 +98,16 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
     .all()
     .map((row) => row.name)
   db.close()
-  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes']
+  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents']
     .every((table) => names.includes(table))
-    && version.version === 10
+    && version.version === 11
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && decisionColumns.includes('evidence_refs')
     && objects.includes('ux_inbox_dedup')
     && objects.includes('ux_binding_live')
     && objects.includes('route_decisions_no_update')
+    && objects.includes('ix_incidents_created')
     && objects.includes('route_decisions_no_delete')
     && objects.includes('ix_outbox_pending')
     && objects.includes('ux_thread_key')
@@ -160,7 +161,7 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 10
+    && version.version === 11
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && migrated !== null
@@ -2993,8 +2994,10 @@ const readableThread = readableStore.resolveThread({
   chatId: 'chat_readable',
   rootMsgId: 'root_readable',
 })
+const failedReceipts = []
 const readableRelay = createReceiptRelay({
   store: readableStore,
+  onReceiptFailed: (receipt) => failedReceipts.push(receipt),
   receipts: {
     pendingReceipts: (limit) => [
       {
@@ -3034,8 +3037,81 @@ await check('receipt text names the task, its terminal state and the next step',
     && okRow.payload.summary === '部署完成'
     && typeof failRow?.payload.text === 'string'
     && failRow.payload.text.includes('任务 T-FAIL 失败')
-    && failRow.payload.text.includes('如需重试')
+    && failRow.payload.text.includes('有问题')
+    && failRow.payload.incidentRef === 'T-FAIL'
     && failRow.payload.summary === 'boom: exit 1'
+    && failedReceipts.length === 1
+    && failedReceipts[0].id === 'rc_fail'
+})
+
+// docs/29 D3: quoting a failed outbox message with a report phrase is an
+// incident, while ordinary replies and unknown quotes keep working as before.
+const incidentStore = createGatewayStore(join(dir, 'incident.sqlite'))
+const incidentOwner = incidentStore.createActor({ kind: 'owner', displayName: 'Owner' })
+incidentStore.bindChannel({
+  actorId: incidentOwner.id,
+  channelId: 'cli_inc',
+  externalUserId: 'open_inc',
+})
+const incidentOutbox = incidentStore.enqueueOutbox({
+  topic: 'task.receipt',
+  payload: {
+    text: '任务 T-X 失败。\n追踪：tr_ABC12345\n回复这条消息说「有问题」即可上报。',
+    incidentRef: 'tr_ABC12345',
+    taskId: 'task_x',
+  },
+})
+incidentStore.markOutboxSent(incidentOutbox.id, 'om_failed_1')
+
+await check('docs/29: quoting a failed message with 有问题 becomes an incident', async () => {
+  const quoted = await ingestInbound({ store: incidentStore }, {
+    channelId: 'cli_inc',
+    msgId: 'evt_incident_quote',
+    externalUserId: 'open_inc',
+    content: { text: '有问题' },
+    chatId: 'chat_incident',
+    replyToMsgId: 'om_failed_1',
+  })
+  const plain = await ingestInbound({ store: incidentStore }, {
+    channelId: 'cli_inc',
+    msgId: 'evt_incident_plain',
+    externalUserId: 'open_inc',
+    content: { text: '帮我看看磁盘' },
+    chatId: 'chat_incident',
+    replyToMsgId: 'om_failed_1',
+  })
+  const unknown = await ingestInbound({ store: incidentStore }, {
+    channelId: 'cli_inc',
+    msgId: 'evt_incident_unknown',
+    externalUserId: 'open_inc',
+    content: { text: '有问题' },
+    chatId: 'chat_incident',
+    replyToMsgId: 'om_not_ours',
+  })
+  return quoted.bypassReason === 'incident-report'
+    && quoted.target.kind === 'incident'
+    && quoted.target.ref === 'tr_ABC12345'
+    && quoted.target.taskId === 'task_x'
+    && quoted.disposition.action === 'ack'
+    && quoted.disposition.reason.includes('tr_ABC12345')
+    && plain.bypassReason !== 'incident-report'
+    && plain.target.kind !== 'incident'
+    && unknown.bypassReason !== 'incident-report'
+    && unknown.target.kind !== 'incident'
+})
+
+await check('docs/29: outbox external id and inbox prefix are queryable', () => {
+  const byExternal = incidentStore.findOutboxByExternalMsgId('om_failed_1')
+  const exact = incidentStore
+    .listInbox()
+    .find((item) => item.msgId === 'evt_incident_quote')
+  const byPrefix = exact === undefined
+    ? []
+    : incidentStore.findInboxByPrefix(exact.id.slice(0, 8).toUpperCase())
+  return byExternal !== null
+    && byExternal.payload.incidentRef === 'tr_ABC12345'
+    && exact !== undefined
+    && byPrefix.some((item) => item.id === exact.id)
 })
 
 // Slice CC (T-D1): the frozen outcome wins over the legacy terminal status.
@@ -3710,8 +3786,10 @@ await check('BT2: failure receipts keep four lines and gain a card + actions', (
   return draft.urgency === 'action'
     && lines.length === 4
     && composed.text.includes('任务 BT-FAIL 失败。')
-    && composed.text.includes('阶段：执行')
-    && composed.text.includes('tr_12345678')
+    && composed.text.includes('追踪：tr_12345678')
+    && composed.text.includes('原因：exit-1（tool）')
+    && composed.text.includes('回复这条消息说「有问题」即可上报。')
+    && !composed.text.includes('阶段：执行')
     && composed.card?.type === 'task_result'
     && composed.card.data.actions.length === 2
     && composed.meta.card === true

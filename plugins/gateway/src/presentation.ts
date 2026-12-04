@@ -357,6 +357,9 @@ export function taskOutcomeLabel(outcome: string | null | undefined): string | n
   }
 }
 
+/** docs/29: failure copy tells the owner how to report without leaving chat. */
+export const INCIDENT_REPORT_HINT = '回复这条消息说「有问题」即可上报。'
+
 /** Short chat handle; `/diag` prints the full trace id. */
 export function shortTrace(traceId: string | null | undefined): string | null {
   if (typeof traceId !== 'string' || traceId === '') return null
@@ -412,23 +415,30 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   const evidence = evidenceFactOf(input)
 
   if (input.outcome === 'failed' || (input.outcome == null && input.status === 'failed')) {
-    const facts: string[] = []
-    if (typeof input.failurePhase === 'string' && input.failurePhase !== '') {
-      facts.push(`阶段：${PHASE_LABELS[input.failurePhase] ?? input.failurePhase}`)
-    }
-    if (typeof input.errorCode === 'string' && input.errorCode !== '') {
-      const kind = input.failureKind !== null
-        && input.failureKind !== undefined
-        && input.failureKind !== input.errorCode
-        ? `（${input.failureKind}）`
-        : ''
-      facts.push(`原因：${input.errorCode}${kind}`)
-    }
-    if (evidence !== null) facts.push(evidence)
+    const phase = typeof input.failurePhase === 'string' && input.failurePhase !== ''
+      ? `阶段：${PHASE_LABELS[input.failurePhase] ?? input.failurePhase}`
+      : null
+    const code = typeof input.errorCode === 'string' && input.errorCode !== ''
+      ? (() => {
+        const kind = input.failureKind !== null
+          && input.failureKind !== undefined
+          && input.failureKind !== input.errorCode
+          ? `（${input.failureKind}）`
+          : ''
+        return `原因：${input.errorCode}${kind}`
+      })()
+      : null
     const trace = shortTrace(input.traceId)
-    if (trace !== null) facts.push(`追踪：${trace}`)
-    if (facts.length === 0 && summary !== '') facts.push(firstSentence(summary))
-    if (facts.length < 3) facts.push('如需重试，请补充要求后重新发送。')
+    // docs/29 D1: trace → reason → report hint, so the hint survives the
+    // three-fact budget even when phase/evidence are present.
+    const facts = [
+      trace === null ? null : `追踪：${trace}`,
+      code,
+      INCIDENT_REPORT_HINT,
+      phase,
+      evidence,
+    ].filter((fact): fact is string => fact !== null)
+    if (facts.length === 1 && summary !== '') facts.unshift(firstSentence(summary))
     return {
       kind: 'task_result',
       urgency: 'action',

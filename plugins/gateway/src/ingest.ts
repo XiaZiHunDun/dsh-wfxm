@@ -150,6 +150,7 @@ export type BypassReason =
   | 'ambiguous-task'
   | 'ambiguous-project'
   | 'unknown-command'
+  | 'incident-report'
   | 'channel-not-allowed'
   | 'rate-limited'
   | 'content-too-large'
@@ -170,6 +171,7 @@ export type RouteTarget =
   | { kind: 'diag'; command: DiagCommand }
   | { kind: 'hint' }
   | { kind: 'ask'; candidates: string[] }
+  | { kind: 'incident'; ref: string; taskId?: string }
   | { kind: 'none' }
 
 export interface FollowUpResolution {
@@ -351,6 +353,31 @@ function textOf(content: Json): string | null {
   if (!isJsonObject(content)) return null
   const text = content.text
   return typeof text === 'string' ? text : null
+}
+
+/**
+ * docs/29 D3: quoting a failed outbox message and saying it broke is a report,
+ * not a new task. It must run before triage so the model never sees it.
+ */
+const INCIDENT_REPORT_PATTERN = /有问题|报错|出错|上报|失败了|没反应|怎么回事|什么情况/
+
+function incidentReportFor(
+  store: GatewayStore,
+  input: IngestInboundInput,
+  messageText: string | null,
+): { ref: string; taskId: string | null } | null {
+  const replyTo = input.replyToMsgId
+  if (replyTo === undefined || replyTo === null || replyTo === '') return null
+  if (messageText === null || !INCIDENT_REPORT_PATTERN.test(messageText)) return null
+  const quoted = store.findOutboxByExternalMsgId(replyTo)
+  if (quoted === null || !isJsonObject(quoted.payload)) return null
+  const ref = quoted.payload.incidentRef
+  if (typeof ref !== 'string' || ref === '') return null
+  const payloadTaskId = quoted.payload.taskId
+  const taskId = typeof payloadTaskId === 'string' && payloadTaskId !== ''
+    ? payloadTaskId
+    : quoted.taskId
+  return { ref, taskId }
 }
 
 /**
@@ -778,6 +805,34 @@ export async function ingestInbound(
       intent: null,
       target: { kind: 'none' },
       bypassReason: 'duplicate',
+      disposition,
+      followUp: null,
+      error: null,
+    }
+  }
+
+  // docs/29 D3: a quote of a failed message plus a "it broke" phrase is an
+  // incident report. Acknowledge it here; never send it through the model.
+  const incident = incidentReportFor(store, input, messageText)
+  if (incident !== null) {
+    const disposition = store.appendRouteDecision({
+      triggerId: inbox.id,
+      action: 'ack',
+      reason: `incident-report:quote ${incident.ref}`,
+      threadId,
+    })
+    return {
+      inbox: store.updateInboxStatus(inbox.id, 'triaged'),
+      duplicate: false,
+      actor: resolved.actor,
+      thread,
+      intent: null,
+      target: {
+        kind: 'incident',
+        ref: incident.ref,
+        ...incident.taskId === null ? {} : { taskId: incident.taskId },
+      },
+      bypassReason: 'incident-report',
       disposition,
       followUp: null,
       error: null,

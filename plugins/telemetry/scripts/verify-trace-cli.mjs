@@ -208,6 +208,20 @@ try {
     assert.match(shown.stdout, /tokens 10\/5/)
   })
 
+  check('docs/29 P2-4: show accepts tr_ aliases and full correlation ids', () => {
+    const hexTask = tasks.createTask({
+      intent: 'hex correlation',
+      riskLevel: 'R1',
+      correlationId: '01a24007-1111-7111-8111-111111111111',
+    })
+    const alias = runCli(env, ['show', 'tr_01A24007'])
+    assert.equal(alias.status, 0, alias.stderr)
+    assert.match(alias.stdout, new RegExp(hexTask.taskRef))
+    const full = runCli(env, ['show', '01a24007-1111-7111-8111-111111111111'])
+    assert.equal(full.status, 0, full.stderr)
+    assert.match(full.stdout, new RegExp(hexTask.taskRef))
+  })
+
   check('attemptsSince filters the window', () => {
     // Task 2 started 2s after task 1; a window that ends before it sees only one.
     const early = telemetry.attemptsSince({ from: at(-1), to: at(2000) })

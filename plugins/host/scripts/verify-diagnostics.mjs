@@ -113,7 +113,7 @@ check('parseDiagCommand accepts /diag <ref>, /status and rejects chat', () => {
 
 // ---- receipt formatting ----------------------------------------------------
 
-check('a failed receipt is at most four lines with phase, code and trace', () => {
+check('a failed receipt is at most four lines with code, trace and report hint', () => {
   const sent = []
   const relay = createReceiptRelay({
     store: {
@@ -145,9 +145,9 @@ check('a failed receipt is at most four lines with phase, code and trace', () =>
   const lines = text.split('\n')
   assert.equal(lines.length, 4)
   assert.match(text, /任务 abc123 失败。/)
-  assert.match(text, /阶段：验证/)
   assert.match(text, /原因：verification-failed（unknown）/)
   assert.match(text, /追踪：tr_a1b2c3d4/)
+  assert.match(text, /回复这条消息说「有问题」即可上报。/)
 })
 
 check('legacy failed receipts still show summary and retry hint', () => {
@@ -170,7 +170,7 @@ check('legacy failed receipts still show summary and retry hint', () => {
   relay.pump()
   const text = sent[0].payload.text
   assert.match(text, /处理失败，请稍后重试/)
-  assert.match(text, /如需重试/)
+  assert.match(text, /回复这条消息说「有问题」即可上报。/)
 })
 
 // ---- diagnosis rendering ---------------------------------------------------

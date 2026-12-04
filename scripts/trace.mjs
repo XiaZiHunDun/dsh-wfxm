@@ -15,10 +15,17 @@
  * from the same store the service writes; the CLI is read-only.
  */
 
+import { existsSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createTrajectoryCandidate } from '@dsh-wfxm/eval'
+import {
+  buildIncidentBundle,
+  createGatewayStore,
+  incidentBundleFile,
+  writeIncidentBundle,
+} from '@dsh-wfxm/gateway'
 import { createTaskStore } from '@dsh-wfxm/tasks'
 import {
   computeTraceMetrics,
@@ -39,7 +46,12 @@ function usage() {
     '  trace.mjs query [--task <id|ref>] [--trace <id>] [--session <id>]',
     '                  [--error <code>] [--level <debug|info|warn|error>] [--since <iso|24h>]',
     '                  [--until <iso|1h>] [--limit N] [--json]',
-    '  trace.mjs show <task|trace> [--limit N]',
+    '  trace.mjs show <task|trace|inbox 前缀|出站消息 id> [--limit N]',
+    '  trace.mjs incidents [--since <iso|24h>] [--until <iso|1h>] [--status <open|ack|resolved>]',
+    '                        [--surface <name>] [--code <code>] [--limit N] [--summary] [--json]',
+    '  trace.mjs last [--errors N] [--limit N] [--json]',
+    '  trace.mjs bundle <ref> [--json]',
+    '  trace.mjs cleanup [--days N] [--dry-run]',
     '  trace.mjs stats [--since <iso|24h>] [--until <iso|1h>] [--json]',
     '  trace.mjs export <task> [--out eval/trajectory] [--repo-root <dir>]',
     '                        [--label <name>] [--dry-run]',
@@ -69,7 +81,7 @@ function parseOptions(argv, known) {
     if (!token.startsWith('--')) throw new Error(`unexpected argument ${token}`)
     const name = token.slice(2)
     if (!known.has(name)) throw new Error(`unknown option --${name}`)
-    if (name === 'json' || name === 'dry-run') {
+    if (name === 'json' || name === 'dry-run' || name === 'summary') {
       options[name] = true
       continue
     }
@@ -193,26 +205,87 @@ function commandQuery(telemetry, tasks, argv) {
   return 0
 }
 
-function commandShow(telemetry, tasks, argv) {
+function printTaskTrace(telemetry, task, limit) {
+  const traceId = task.correlationId
+  const attempts = telemetry.attempts(task.id)
+  console.log(`任务 ${task.taskRef ?? task.id}（${task.id}）· ${task.status} · 第 ${task.attempt} 次尝试`)
+  console.log(`追踪：${traceId ?? '-'}`)
+  printAttempts(attempts)
+  const { rows } = queryRows(telemetry, { taskId: task.id, limit })
+  console.log(usageLine(computeTraceMetrics({ events: rows, attempts })))
+  printTimeline(rows, limit)
+  return 0
+}
+
+function commandShow(telemetry, tasks, gateway, argv) {
   const [ref, ...rest] = argv
-  if (ref === undefined) throw new Error('show needs a task or trace id')
+  if (ref === undefined) throw new Error('show needs a task, trace id, inbox prefix or outbound message id')
   const options = parseOptions(rest, new Set(['limit']))
   const limit = Math.min(5_000, Math.max(1, Number(options.limit ?? '500') || 500))
+  // docs/29 P2-4: receipts print `tr_<inbox prefix>`; accept it as an alias.
+  const alias = /^tr_[0-9a-f]{8,}$/i.test(ref) ? ref.slice(3) : ref
   const task = findTask(tasks, ref)
 
-  if (task !== null) {
-    const traceId = task.correlationId
-    const attempts = telemetry.attempts(task.id)
-    console.log(`任务 ${task.taskRef ?? task.id}（${task.id}）· ${task.status} · 第 ${task.attempt} 次尝试`)
-    console.log(`追踪：${traceId ?? '-'}`)
-    printAttempts(attempts)
-    const { rows } = queryRows(telemetry, { taskId: task.id, limit })
-    console.log(usageLine(computeTraceMetrics({ events: rows, attempts })))
-    printTimeline(rows, limit)
+  if (task !== null) return printTaskTrace(telemetry, task, limit)
+
+  // docs/29 D5: an outbound message id resolves to the task it announced.
+  const outbox = gateway.findOutboxByExternalMsgId(ref)
+  if (outbox !== null) {
+    const payloadTaskId = typeof outbox.payload?.taskId === 'string' ? outbox.payload.taskId : null
+    const linkedTaskId = payloadTaskId ?? outbox.taskId
+    const linked = linkedTaskId === null ? null : tasks.getTask(linkedTaskId)
+    if (linked !== null) {
+      console.log(`出站 ${ref} → 任务 ${linked.taskRef ?? linked.id}`)
+      return printTaskTrace(telemetry, linked, limit)
+    }
+    const incidentRef = typeof outbox.payload?.incidentRef === 'string'
+      ? outbox.payload.incidentRef
+      : null
+    console.log(`出站 ${ref}：${outbox.topic} · ${outbox.status}${incidentRef === null ? '' : ` · 参考号 ${incidentRef}`}`)
+    if (outbox.threadId !== null) console.log(`会话线程：${outbox.threadId}`)
     return 0
   }
 
-  const { rows, count } = queryRows(telemetry, { traceId: ref, limit })
+  // docs/29 D5: an inbox id prefix (the user-facing short handle) opens its
+  // `message.received` trace timeline directly.
+  const hex = alias.replace(/-/g, '')
+  if (/^[0-9a-fA-F]{8,}$/.test(hex)) {
+    const byCorrelation = tasks
+      .listTasks()
+      .filter((row) => row.correlationId.replace(/-/g, '').toLowerCase().startsWith(hex.toLowerCase()))
+    if (byCorrelation.length === 1) {
+      console.log(`追踪 ${ref} → 任务 ${byCorrelation[0].taskRef ?? byCorrelation[0].id}`)
+      return printTaskTrace(telemetry, byCorrelation[0], limit)
+    }
+    if (byCorrelation.length > 1) {
+      console.log(`追踪 ${ref} 命中 ${byCorrelation.length} 个任务，请补充位数：`)
+      for (const row of byCorrelation.slice(0, 5)) {
+        console.log(`  ${row.taskRef ?? row.id}  ${row.correlationId}  ${row.status}`)
+      }
+      return 0
+    }
+  }
+  if (/^[0-9a-fA-F]{8,}$/.test(hex)) {
+    const inboxes = gateway.findInboxByPrefix(hex, 5)
+    if (inboxes.length > 1) {
+      console.log(`短号 ${ref} 命中 ${inboxes.length} 条，请补充位数：`)
+      for (const item of inboxes) console.log(`  ${item.id}  ${item.receivedAt}  ${item.status}`)
+      return 0
+    }
+    if (inboxes.length === 1) {
+      const inbox = inboxes[0]
+      console.log(`入站 ${inbox.id} · ${inbox.status} · ${inbox.receivedAt}`)
+      const { rows, count } = queryRows(telemetry, { traceId: inbox.id, limit })
+      if (count === 0) {
+        console.log('这条入站没有遥测事件。')
+        return 0
+      }
+      printTimeline(rows, limit)
+      return 0
+    }
+  }
+
+  const { rows, count } = queryRows(telemetry, { traceId: alias, limit })
   if (count === 0) throw new Error(`no task or trace matches ${ref}`)
   console.log(`追踪：${ref}（没有关联任务记录）`)
   printTimeline(rows, limit)
@@ -279,6 +352,156 @@ function commandExport(telemetry, tasks, argv) {
   return 0
 }
 
+function formatIncident(row) {
+  const code = row.errorCode === null ? '-' : row.errorCode
+  return [
+    row.createdAt,
+    row.ref.padEnd(12),
+    row.status.padEnd(8),
+    row.surface.padEnd(8),
+    row.severity.padEnd(5),
+    code,
+    row.summary,
+  ].join(' ')
+}
+
+function commandIncidents(gateway, argv) {
+  const options = parseOptions(
+    argv,
+    new Set(['since', 'until', 'status', 'surface', 'code', 'limit', 'summary', 'json']),
+  )
+  const since = parseTime(options.since, '--since')
+  const until = parseTime(options.until, '--until')
+  if (options.summary === true) {
+    const stats = gateway.incidentStats({
+      ...since === undefined ? {} : { since },
+      ...until === undefined ? {} : { until },
+    })
+    if (options.json === true) {
+      console.log(JSON.stringify(stats, null, 2))
+      return 0
+    }
+    console.log(`事故：共 ${stats.total} 条，未解决 ${stats.open} 条`)
+    console.log('按错误码：')
+    for (const item of stats.byCode) console.log(`  ${(item.key ?? '(none)').padEnd(28)} ${item.count}`)
+    console.log('按表面：')
+    for (const item of stats.bySurface) console.log(`  ${item.key.padEnd(28)} ${item.count}`)
+    return 0
+  }
+  const limit = Math.min(5_000, Math.max(1, Number(options.limit ?? '100') || 100))
+  const rows = gateway.listIncidents({
+    ...options.status === undefined ? {} : { status: options.status },
+    ...options.surface === undefined ? {} : { surface: options.surface },
+    ...options.code === undefined ? {} : { errorCode: options.code },
+    ...since === undefined ? {} : { since },
+    ...until === undefined ? {} : { until },
+    limit,
+  })
+  if (options.json === true) {
+    console.log(JSON.stringify({ count: rows.length, rows }, null, 2))
+    return 0
+  }
+  if (rows.length === 0) {
+    console.log('没有匹配的事故记录。')
+    return 0
+  }
+  for (const row of rows) console.log(formatIncident(row))
+  return 0
+}
+
+function commandLast(gateway, telemetry, argv) {
+  const options = parseOptions(argv, new Set(['errors', 'limit', 'json']))
+  const limit = Math.min(5_000, Math.max(1, Number(options.limit ?? '20') || 20))
+  const errors = options.errors === undefined
+    ? 0
+    : Math.min(5_000, Math.max(0, Number(options.errors) || 0))
+  const incidents = gateway.listIncidents({ limit })
+  const errorRows = errors === 0
+    ? []
+    : telemetry.query({ level: 'error', limit: errors }).rows
+  if (options.json === true) {
+    console.log(JSON.stringify({ incidents, errors: errorRows }, null, 2))
+    return 0
+  }
+  console.log(`最近事故（${incidents.length} 条）：`)
+  for (const row of incidents) console.log(`  ${formatIncident(row)}`)
+  if (errors > 0) {
+    console.log(`最近错误事件（${errorRows.length} 条）：`)
+    for (const row of errorRows) console.log(`  ${formatRow(row)}`)
+  }
+  return 0
+}
+
+function commandBundle(gateway, tasks, telemetry, config, argv) {
+  const [ref, ...rest] = argv
+  if (ref === undefined) throw new Error('bundle needs an incident ref')
+  const options = parseOptions(rest, new Set(['json']))
+  const incident = gateway.getIncident(ref)
+  if (incident === null) throw new Error(`incident ${ref} not found`)
+
+  const inbox = incident.inboxId === null ? null : gateway.getInbox(incident.inboxId)
+  const task = incident.taskId === null ? null : tasks.getTask(incident.taskId)
+  const traceEvents = incident.traceId === null
+    ? []
+    : telemetry.query({ traceId: incident.traceId, limit: 500 }).rows
+  const lastError = [...traceEvents].reverse().find((row) => row.error !== undefined && row.error !== null)
+  const bundle = buildIncidentBundle({
+    incident,
+    env: { version: process.env.DSH_WFXM_VERSION ?? null },
+    inbox: inbox === null ? null : {
+      id: inbox.id,
+      kind: inbox.kind,
+      content: inbox.content,
+      chatId: inbox.chatId,
+      threadId: inbox.threadId,
+      msgId: inbox.msgId,
+      replyToMsgId: inbox.replyToMsgId,
+      receivedAt: inbox.receivedAt,
+    },
+    routeDecisions: inbox === null ? [] : gateway.listRouteDecisions({ triggerId: inbox.id }),
+    task,
+    taskEvents: task === null ? [] : tasks.listEvents(task.id, 200),
+    traceEvents,
+    outbox: gateway.listOutbox({ limit: 500 }).filter((row) =>
+      (incident.taskId !== null && row.taskId === incident.taskId)
+      || (incident.msgId !== null && row.replyToMsgId === incident.msgId)),
+    error: lastError?.error ?? null,
+  })
+  const dir = join(config.dataDir, 'incidents')
+  const path = writeIncidentBundle(dir, incident.ref, bundle)
+  gateway.setIncidentBundle(incident.ref, path)
+  if (options.json === true) {
+    console.log(JSON.stringify(bundle, null, 2))
+    return 0
+  }
+  const bytes = statSync(path).size
+  console.log(`事故包 ${incident.ref} → ${path}（${bytes} 字节）`)
+  console.log(`  表面 ${incident.surface} · 状态 ${incident.status} · 错误码 ${incident.errorCode ?? '-'}`)
+  return 0
+}
+
+function commandCleanup(gateway, config, argv) {
+  const options = parseOptions(argv, new Set(['days', 'dry-run']))
+  const days = Math.max(1, Number(options.days ?? '30') || 30)
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString()
+  const rows = gateway.listIncidents({ until: cutoff, limit: 5_000 })
+  let removed = 0
+  for (const row of rows) {
+    const path = row.bundlePath ?? incidentBundleFile(join(config.dataDir, 'incidents'), row.ref)
+    if (existsSync(path)) {
+      if (options['dry-run'] !== true) rmSync(path, { force: true })
+      removed += 1
+    }
+    if (options['dry-run'] !== true) {
+      gateway.resolveIncident({ ref: row.ref, status: 'resolved', actor: 'cleanup' })
+    }
+  }
+  console.log(
+    `${options['dry-run'] === true ? '[dry-run] ' : ''}清理 ${rows.length} 条事故，删除 ${removed} 个事故包（截止 ${cutoff}）`,
+  )
+  return 0
+}
+
 async function main(argv) {
   const [command, ...rest] = argv
   if (command === undefined || command === '--help' || command === '-h') {
@@ -287,20 +510,26 @@ async function main(argv) {
   }
   const config = parseServeConfig(process.env)
   const tasks = createTaskStore(config.dbPath)
+  const gateway = createGatewayStore(config.dbPath)
   const telemetry = createTelemetryStore({
     dbPath: config.dbPath,
     traceDir: join(config.dataDir, 'traces'),
   })
   try {
     if (command === 'query') return commandQuery(telemetry, tasks, rest)
-    if (command === 'show') return commandShow(telemetry, tasks, rest)
+    if (command === 'show') return commandShow(telemetry, tasks, gateway, rest)
     if (command === 'stats') return commandStats(telemetry, rest)
     if (command === 'export') return commandExport(telemetry, tasks, rest)
+    if (command === 'incidents') return commandIncidents(gateway, rest)
+    if (command === 'last') return commandLast(gateway, telemetry, rest)
+    if (command === 'bundle') return commandBundle(gateway, tasks, telemetry, config, rest)
+    if (command === 'cleanup') return commandCleanup(gateway, config, rest)
     console.error(`unknown command ${command}`)
     console.error(usage())
     return 1
   } finally {
     telemetry.close()
+    gateway.close()
     tasks.close()
   }
 }

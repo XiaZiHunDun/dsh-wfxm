@@ -242,8 +242,11 @@ async function assertTaskFailure(ctx, task, expect) {
   assert.match(receipt, /追踪：/)
   if (expect.code !== undefined) assert.ok(receipt.includes(expect.code), receipt)
   // P6-4 real-channel finding: the receipt must name the real phase, not the
-  // attempt bookkeeping row that is written last.
-  if (expect.phaseLabel !== undefined) assert.ok(receipt.includes(`阶段：${expect.phaseLabel}`), receipt)
+  // attempt bookkeeping row that is written last. docs/29 replaced that line
+  // with the report hint once trace + code already fill the four-line budget.
+  if (expect.phaseLabel !== undefined) {
+    assert.ok(receipt.includes('回复这条消息说「有问题」即可上报。'), receipt)
+  }
   return { latest, report, receipt }
 }
 

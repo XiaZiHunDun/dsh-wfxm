@@ -152,6 +152,27 @@ export type {
 export { summarizeConversationDigest } from './digest.js'
 export { inboundText, redactedText } from './text.js'
 export type {
+  Incident,
+  IncidentBundleInput,
+  IncidentCount,
+  IncidentFilter,
+  IncidentReportedBy,
+  IncidentSeverity,
+  IncidentStats,
+  IncidentStatus,
+  IncidentSurface,
+  RecordIncidentInput,
+} from './incidents.js'
+export {
+  INCIDENT_SURFACES,
+  buildIncidentBundle,
+  incidentBundleFile,
+  incidentRefFrom,
+  readIncidentBundle,
+  redactJson,
+  writeIncidentBundle,
+} from './incidents.js'
+export type {
   AlertInput,
   DigestGroup,
   DigestInput,
