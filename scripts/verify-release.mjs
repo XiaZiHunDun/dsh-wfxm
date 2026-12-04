@@ -56,8 +56,15 @@ function current() {
 }
 
 check('prepare v1 → 自检八步全过（跑的是 release 自己的代码）', () => {
+  // `prepare` refreshes the eval snapshot inside the release copy; the checked-in
+  // repo snapshot must stay byte-identical so a test run cannot dirty the tree.
+  const repoSnapshot = readFileSync(join(repoRoot, 'eval/latest.json'), 'utf8')
   const prepared = run(['prepare', '--version', 'v1'])
   assert(prepared.code === 0, prepared.output)
+  assert(
+    readFileSync(join(repoRoot, 'eval/latest.json'), 'utf8') === repoSnapshot,
+    'prepare rewrote the repo eval/latest.json',
+  )
   // release.mjs 链接 `node_modules` + 每个带 node_modules 的插件目录；按实际数量断言，
   // 避免每加一个包就要改常量（Slice AT 踩过一次）。
   const linkedTrees = 1 + readdirSync(join(repoRoot, 'plugins'))

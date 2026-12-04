@@ -165,12 +165,12 @@ function linkDependencies(sourceRoot, destRoot) {
  * P2-4：观察期（至 2026-12-08）内失败只告警；之后默认硬门禁，门禁失败即阻断发布。
  * 判定与 `scripts/eval/snapshot.mjs` 共用 `scripts/lib/eval-gate.mjs`。
  */
-function snapshotEval() {
+function snapshotEval(out) {
   const script = join(repoRoot, 'scripts/eval/snapshot.mjs')
   if (!existsSync(script)) return
   const hard = evalHardGate()
   try {
-    execFileSync(process.execPath, [script], { stdio: 'pipe', timeout: 180_000 })
+    execFileSync(process.execPath, [script, '--out', out], { stdio: 'pipe', timeout: 180_000 })
   } catch (error) {
     const detail = describeFailure(error)
     if (hard) {
@@ -184,7 +184,6 @@ function snapshotEval() {
 function prepare() {
   checkVersion(version)
   const dest = releasePath(version)
-  snapshotEval()
   if (existsSync(dest)) fail(`release already exists: ${dest}`)
   const staging = `${dest}.staging-${process.pid}`
   rmSync(staging, { recursive: true, force: true })
@@ -195,6 +194,10 @@ function prepare() {
       dereference: false,
       filter: (src) => !EXCLUDES.has(src.split('/').pop()),
     })
+    // P2-1: refresh the snapshot inside the release copy only. Writing the repo
+    // file here made every `prepare` (and thus `verify-release`) dirty the
+    // working tree with a timestamp-only diff.
+    snapshotEval(join(staging, 'eval/latest.json'))
     const deps = linkDependencies(repoRoot, staging)
     const commit = (() => {
       try {
