@@ -59,10 +59,12 @@ node scripts/verify-all.mjs
 # 本地运行
 node scripts/serve.mjs
 
-# 发布（生产，用户级，无需 root）
-node scripts/release.mjs prepare --version <ver> --root /opt/dsh-wfxm
+# 发布（生产，用户级，无需 root；省略 --version 自动取当天 YYYY.MM.DD-N）
+node scripts/release.mjs next                # 预览下一个版本号
+node scripts/release.mjs prepare --root /opt/dsh-wfxm
 node scripts/release.mjs verify  --version <ver> --root /opt/dsh-wfxm
 node scripts/release.mjs switch  --version <ver> --root /opt/dsh-wfxm
+node scripts/release.mjs tag     --version <ver>   # 打注解 tag v<ver>，推送另做
 node /opt/dsh-wfxm/current/scripts/service.mjs restart --env-file ~/.config/dsh-wfxm/serve.env
 
 # 项目登记（自动推导 prepareCmd / rulesDoc）

@@ -3,12 +3,18 @@
  * symlink. Switching is an atomic rename of the symlink, so a half-written
  * release can never be "current", and N-1 stays on disk for rollback.
  *
- *   node scripts/release.mjs prepare  --version 2026.11.11-1 [--root /opt/dsh-wfxm]
+ *   node scripts/release.mjs next     [--root /opt/dsh-wfxm]   # preview next date version
+ *   node scripts/release.mjs prepare  [--version 2026.11.11-1] [--root /opt/dsh-wfxm]
  *   node scripts/release.mjs verify   --version <v> [--root ...]
  *   node scripts/release.mjs switch   --version <v> [--root ...]
+ *   node scripts/release.mjs tag      --version <v> [--dry-run] [--root ...] [--repo <checkout>]
  *   node scripts/release.mjs rollback [--root ...]        # back to N-1
  *   node scripts/release.mjs list | current [--root ...]
  *   node scripts/release.mjs gc       --keep 3 [--root ...]
+ *
+ * `prepare` without `--version` uses today's `YYYY.MM.DD-N` (docs/16 §6.1).
+ * `tag` annotates the deployed commit as `v<version>`; it only creates the local
+ * tag, pushing is a separate explicit step.
  *
  * `prepare` copies code and links dependency trees from this checkout
  * (hard links on the same filesystem, plain copy across devices). Relative
@@ -46,7 +52,9 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : args[index + 1]
 }
 const root = resolve(option('root', '/opt/dsh-wfxm'))
+const repo = resolve(option('repo', repoRoot))
 const version = option('version', null)
+const dryRun = args.includes('--dry-run')
 const EXCLUDES = new Set(['node_modules', '.git', '.wfxm', 'releases', 'current', 'coverage', '.DS_Store'])
 const REQUIRED = [
   'package.json',
@@ -57,6 +65,27 @@ const REQUIRED = [
   'plugins/gateway/package.json',
   'plugins/tasks/package.json',
 ]
+
+const pad2 = (value) => String(value).padStart(2, '0')
+
+/** Local date, matching the release names already recorded in docs/16. */
+function todayStamp(now = new Date()) {
+  return `${now.getFullYear()}.${pad2(now.getMonth() + 1)}.${pad2(now.getDate())}`
+}
+
+/** Next `YYYY.MM.DD-N` for today, based on the releases already present. */
+function nextReleaseVersion() {
+  const prefix = `${todayStamp()}-`
+  let max = 0
+  if (existsSync(releasesDir())) {
+    for (const name of readdirSync(releasesDir())) {
+      if (!name.startsWith(prefix)) continue
+      const n = Number(name.slice(prefix.length))
+      if (Number.isInteger(n) && n > max) max = n
+    }
+  }
+  return `${prefix}${max + 1}`
+}
 
 function fail(message) {
   console.error(`release: ${message}`)
@@ -76,12 +105,12 @@ function describeFailure(error) {
  * 发布用户没有飞书凭据，这里只落 spool；`dsh-wfxm-health.timer`（2 分钟）取走后代发。
  * 写通知失败只告警：阻断结论不受影响。
  */
-function queueGateFailure(detail) {
+function queueGateFailure(detail, targetVersion) {
   const target = writeNotification({
     dir: notifyDir(root),
     kind: 'release-gate',
     text: [
-      `[发布门禁] dsh-wfxm ${version ?? '(未指定版本)'} 被硬门禁阻断`,
+      `[发布门禁] dsh-wfxm ${targetVersion ?? '(未指定版本)'} 被硬门禁阻断`,
       `主机：${hostname()}`,
       `时间：${new Date().toISOString()}`,
       `原因：${detail}`,
@@ -165,7 +194,7 @@ function linkDependencies(sourceRoot, destRoot) {
  * P2-4：观察期（至 2026-12-08）内失败只告警；之后默认硬门禁，门禁失败即阻断发布。
  * 判定与 `scripts/eval/snapshot.mjs` 共用 `scripts/lib/eval-gate.mjs`。
  */
-function snapshotEval(out) {
+function snapshotEval(out, targetVersion) {
   const script = join(repoRoot, 'scripts/eval/snapshot.mjs')
   if (!existsSync(script)) return
   const hard = evalHardGate()
@@ -174,7 +203,7 @@ function snapshotEval(out) {
   } catch (error) {
     const detail = describeFailure(error)
     if (hard) {
-      queueGateFailure(detail)
+      queueGateFailure(detail, targetVersion)
       fail(`eval hard gate blocked — ${detail}`)
     }
     console.warn(`release: eval snapshot skipped — ${detail}`)
@@ -182,8 +211,12 @@ function snapshotEval(out) {
 }
 
 function prepare() {
-  checkVersion(version)
-  const dest = releasePath(version)
+  // docs/16 §6.1: the date version is the default so a release cannot silently
+  // reuse or skip a number; explicit `--version` is kept for tests/backfills.
+  const targetVersion = version ?? nextReleaseVersion()
+  checkVersion(targetVersion)
+  console.log(`release: version ${targetVersion}`)
+  const dest = releasePath(targetVersion)
   if (existsSync(dest)) fail(`release already exists: ${dest}`)
   const staging = `${dest}.staging-${process.pid}`
   rmSync(staging, { recursive: true, force: true })
@@ -197,7 +230,7 @@ function prepare() {
     // P2-1: refresh the snapshot inside the release copy only. Writing the repo
     // file here made every `prepare` (and thus `verify-release`) dirty the
     // working tree with a timestamp-only diff.
-    snapshotEval(join(staging, 'eval/latest.json'))
+    snapshotEval(join(staging, 'eval/latest.json'), targetVersion)
     const deps = linkDependencies(repoRoot, staging)
     const commit = (() => {
       try {
@@ -208,7 +241,7 @@ function prepare() {
     })()
     writeFileSync(
       join(staging, 'release.json'),
-      `${JSON.stringify({ version, commit, node: process.version, preparedAt: new Date().toISOString(), deps }, null, 2)}\n`,
+      `${JSON.stringify({ version: targetVersion, commit, node: process.version, preparedAt: new Date().toISOString(), deps }, null, 2)}\n`,
     )
     const missing = REQUIRED.filter((rel) => !existsSync(join(staging, rel)))
     if (missing.length > 0) throw new Error(`release incomplete, missing: ${missing.join(', ')}`)
@@ -319,7 +352,76 @@ function gc() {
   console.log(removed.length === 0 ? 'nothing to remove' : `removed ${removed.join(', ')}`)
 }
 
+function gitIn(dir, gitArgs) {
+  // Expected "not tagged yet" probes must not print git's fatal lines.
+  return execFileSync('git', ['-C', dir, ...gitArgs], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+}
+
+function nextCommand() {
+  console.log(nextReleaseVersion())
+}
+
+/**
+ * Annotate the commit recorded in `release.json` as `v<version>` (docs/16 §6.1).
+ * Local tag only: pushing needs the owner's GitHub credentials, so it stays a
+ * separate explicit step.
+ */
+function tagCommand() {
+  if (version === null) fail('tag requires --version <v>')
+  const targetVersion = checkVersion(version)
+  const tag = `v${targetVersion}`
+  const manifestPath = join(releasePath(targetVersion), 'release.json')
+  if (!existsSync(manifestPath)) fail(`no such release: ${releasePath(targetVersion)}`)
+  let manifest
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  } catch {
+    fail(`release.json is not valid JSON: ${manifestPath}`)
+  }
+  if (typeof manifest.commit !== 'string' || manifest.commit === '') {
+    fail('release.json has no commit; prepare the release from a git checkout first')
+  }
+  try {
+    gitIn(repo, ['rev-parse', '--git-dir'])
+  } catch {
+    fail(`tag must run against a git checkout (use --repo): ${repo}`)
+  }
+  let commit
+  try {
+    commit = gitIn(repo, ['rev-parse', '--verify', `${manifest.commit}^{commit}`])
+  } catch {
+    fail(`release commit not found in ${repo}: ${manifest.commit}`)
+  }
+  let existing = null
+  try {
+    existing = gitIn(repo, ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`])
+  } catch {
+    // not tagged yet
+  }
+  if (existing !== null) {
+    if (existing !== commit) fail(`tag ${tag} already points to ${existing}, expected ${commit}`)
+    console.log(`tag ${tag} already points to ${commit}`)
+    return
+  }
+  if (dryRun) {
+    console.log(`would tag ${tag} at ${commit} — rerun without --dry-run`)
+    return
+  }
+  gitIn(repo, ['tag', '-a', tag, commit, '-m', `release ${targetVersion}`])
+  console.log(`tagged ${tag} at ${commit}`)
+  console.log(`push with: git push origin ${tag}`)
+}
+
 switch (command) {
+  case 'next':
+    nextCommand()
+    break
+  case 'tag':
+    tagCommand()
+    break
   case 'prepare':
     prepare()
     break
@@ -342,5 +444,5 @@ switch (command) {
     gc()
     break
   default:
-    fail('usage: release.mjs prepare|verify|switch|rollback|list|current|gc [--version <v>] [--root <dir>]')
+    fail('usage: release.mjs next|prepare|verify|switch|tag|rollback|list|current|gc [--version <v>] [--root <dir>] [--repo <checkout>]')
 }

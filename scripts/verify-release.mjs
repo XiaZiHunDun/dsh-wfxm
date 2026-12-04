@@ -9,7 +9,17 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,11 +45,11 @@ function check(name, fn) {
   }
 }
 
-function run(args, extraEnv = {}) {
+function run(args, extraEnv = {}, at = root) {
   const env = { ...process.env, ...extraEnv }
   delete env.LD_LIBRARY_PATH
   try {
-    const stdout = execFileSync(process.execPath, [releaseScript, ...args, '--root', root], {
+    const stdout = execFileSync(process.execPath, [releaseScript, ...args, '--root', at], {
       encoding: 'utf8',
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -155,6 +165,67 @@ check('gc 永不删除 current，只按数量清理更旧的', () => {
   assert(existsSync(join(root, 'releases/v1')), 'current release was deleted')
   assert(!existsSync(join(root, 'releases/v2')), 'old release not collected')
   return 'kept v1 (current)'
+})
+
+check('prepare 省略 --version 时按当天日期自动编号', () => {
+  const autoRoot = mkdtempSync(join(tmpdir(), 'wfxm-auto-'))
+  try {
+    const first = run(['next'], {}, autoRoot)
+    assert(first.code === 0, first.output)
+    const stamp = first.output.trim()
+    assert(/^\d{4}\.\d{2}\.\d{2}-1$/.test(stamp), `unexpected next version: ${stamp}`)
+    const prepared = run(['prepare'], {}, autoRoot)
+    assert(prepared.code === 0, prepared.output)
+    assert(existsSync(join(autoRoot, 'releases', stamp)), `release dir missing: ${stamp}`)
+    const second = run(['next'], {}, autoRoot)
+    assert(second.output.trim() === stamp.replace(/-1$/, '-2'), `next did not advance: ${second.output.trim()}`)
+    return stamp
+  } finally {
+    rmSync(autoRoot, { recursive: true, force: true })
+  }
+})
+
+check('tag 在 release commit 上打注解 tag，dry-run/重复/错位都有明确行为', () => {
+  const gitRoot = mkdtempSync(join(tmpdir(), 'wfxm-git-'))
+  const tagRoot = mkdtempSync(join(tmpdir(), 'wfxm-tag-'))
+  try {
+    const git = (...gitArgs) => execFileSync('git', ['-C', gitRoot, ...gitArgs], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+    git('init')
+    git('config', 'user.name', 'verify')
+    git('config', 'user.email', 'verify@example.invalid')
+    git('commit', '--allow-empty', '-m', 'one')
+    const commit = git('rev-parse', 'HEAD')
+    const releaseDir = join(tagRoot, 'releases', 'v9')
+    mkdirSync(releaseDir, { recursive: true })
+    const manifest = join(releaseDir, 'release.json')
+    writeFileSync(manifest, `${JSON.stringify({ version: 'v9', commit })}\n`)
+
+    const dry = run(['tag', '--version', 'v9', '--dry-run', '--repo', gitRoot], {}, tagRoot)
+    assert(dry.code === 0, dry.output)
+    assert(dry.output.includes('would tag vv9'), dry.output)
+    assert(git('tag', '-l') === '', 'dry-run created a tag')
+
+    const created = run(['tag', '--version', 'v9', '--repo', gitRoot], {}, tagRoot)
+    assert(created.code === 0, created.output)
+    assert(git('rev-parse', 'vv9^{commit}') === commit, 'tag points to the wrong commit')
+    assert(git('cat-file', '-t', 'vv9') === 'tag', 'tag is not annotated')
+
+    const again = run(['tag', '--version', 'v9', '--repo', gitRoot], {}, tagRoot)
+    assert(again.code === 0 && again.output.includes('already points'), again.output)
+
+    git('commit', '--allow-empty', '-m', 'two')
+    writeFileSync(manifest, `${JSON.stringify({ version: 'v9', commit: git('rev-parse', 'HEAD') })}\n`)
+    const conflict = run(['tag', '--version', 'v9', '--repo', gitRoot], {}, tagRoot)
+    assert(conflict.code === 1, `expected exit 1, got ${conflict.code}: ${conflict.output}`)
+    assert(conflict.output.includes('already points'), conflict.output)
+    return 'annotated vv9'
+  } finally {
+    rmSync(gitRoot, { recursive: true, force: true })
+    rmSync(tagRoot, { recursive: true, force: true })
+  }
 })
 
 rmSync(root, { recursive: true, force: true })
