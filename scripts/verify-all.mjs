@@ -38,7 +38,8 @@ const SUITES = [
   { name: 'migrations', file: 'scripts/verify-migrations.mjs', ci: true },
   { name: 'changes', file: 'plugins/changes/scripts/verify-changes.mjs', ci: true },
   { name: 'calendar', file: 'plugins/calendar/scripts/verify-calendar.mjs', ci: true },
-  { name: 'search', file: 'scripts/verify-search.mjs', ci: true },
+  // Host-profile check: needs an installed dsh and its headless profile.
+  { name: 'search', file: 'scripts/verify-search.mjs', ci: false },
   { name: 'project-tools', file: 'plugins/governance/scripts/verify-project-tools.mjs', ci: true },
   { name: 'network', file: 'plugins/governance/scripts/verify-network.mjs', ci: true },
   { name: 'sandbox', file: 'plugins/governance/scripts/verify-sandbox.mjs', ci: true },
@@ -173,8 +174,9 @@ for (const suite of selected) {
   results.push({ suite, status, ms, output })
   process.stdout.write(`\r${status}  ${suite.name} (${ms}ms)${' '.repeat(20)}\n`)
   if (status !== 'PASS') {
-    const tail = output.split('\n').slice(-4).join(' | ').slice(0, 500)
-    console.log(`     ${tail}`)
+    const lines = output.split('\n')
+    const shown = lines.length > 18 ? [...lines.slice(0, 6), '…', ...lines.slice(-10)] : lines
+    console.log(shown.map((line) => `     ${line}`).join('\n').slice(0, 4000))
   }
 }
 

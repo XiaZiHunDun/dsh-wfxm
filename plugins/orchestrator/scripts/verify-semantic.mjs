@@ -5,6 +5,10 @@
 
 import assert from 'node:assert/strict'
 
+// The digest prompt formats timestamps in local time; pin the zone so CI (UTC)
+// and the owner machine (Asia/Shanghai) assert the same text.
+process.env.TZ = 'Asia/Shanghai'
+
 const {
   buildDecisionPrompt,
   buildSemanticDigestPrompt,

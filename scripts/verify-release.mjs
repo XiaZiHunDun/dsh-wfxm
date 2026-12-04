@@ -27,6 +27,11 @@ import { fileURLToPath } from 'node:url'
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const releaseScript = join(repoRoot, 'scripts/release.mjs')
 const root = mkdtempSync(join(tmpdir(), 'wfxm-release-'))
+// Startup step 5 only checks the binary is executable; CI has no dsh installed.
+const dshStubDir = mkdtempSync(join(tmpdir(), 'wfxm-dsh-stub-'))
+const dshStub = join(dshStubDir, 'dsh')
+writeFileSync(dshStub, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+process.env.DSH_WFXM_DSH_BIN = dshStub
 let passed = 0
 let failed = 0
 
@@ -229,5 +234,6 @@ check('tag 在 release commit 上打注解 tag，dry-run/重复/错位都有明�
 })
 
 rmSync(root, { recursive: true, force: true })
+rmSync(dshStubDir, { recursive: true, force: true })
 console.log(`\n通过 ${passed}，失败 ${failed}`)
 process.exit(failed === 0 ? 0 : 1)

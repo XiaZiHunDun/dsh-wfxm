@@ -29,6 +29,10 @@ import {
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const service = join(repoRoot, 'scripts/serve.mjs')
 const roots = []
+const dshStubDir = mkdtempSync(join(tmpdir(), 'wfxm-dsh-stub-'))
+const dshStub = join(dshStubDir, 'dsh')
+writeFileSync(dshStub, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+roots.push(dshStubDir)
 let passed = 0
 let failed = 0
 
@@ -53,7 +57,7 @@ function tempDir(label) {
   return dir
 }
 
-const baseEnv = { ...process.env }
+const baseEnv = { ...process.env, DSH_WFXM_DSH_BIN: dshStub }
 delete baseEnv.LD_LIBRARY_PATH
 
 function envFor(dataDir, overrides = {}) {

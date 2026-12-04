@@ -22,6 +22,11 @@ const scripts = {
   drill: join(repoRoot, 'scripts/restore-drill.mjs'),
 }
 const roots = []
+// Startup step 5 only checks the binary is executable; CI has no dsh installed.
+const dshStubDir = mkdtempSync(join(tmpdir(), 'wfxm-dsh-stub-'))
+const dshStub = join(dshStubDir, 'dsh')
+writeFileSync(dshStub, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+process.env.DSH_WFXM_DSH_BIN = dshStub
 let passed = 0
 let failed = 0
 
@@ -211,5 +216,6 @@ check('保留策略：非法 --keep 显式失败且不写新归档', () => {
 })
 
 for (const dir of roots) rmSync(dir, { recursive: true, force: true })
+rmSync(dshStubDir, { recursive: true, force: true })
 console.log(`\n通过 ${passed}，失败 ${failed}`)
 process.exit(failed === 0 ? 0 : 1)
