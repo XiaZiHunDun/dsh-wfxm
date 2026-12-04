@@ -1496,6 +1496,33 @@ await check('AS out 4: a missing attachment file is rejected without sending any
   return client.calls.length === 0
 })
 
+await check('matrix: text/image/file inbound all reach ①; card click stays a card_action', async () => {
+  const inbound = (id, type, content) => ({
+    header: { event_id: `evt_m_${id}`, event_type: 'im.message.receive_v1', app_id: 'cli_a1' },
+    event: {
+      sender: { sender_type: 'user', sender_id: { open_id: 'ou_new' } },
+      message: {
+        message_id: `om_m_${id}`,
+        chat_id: 'oc_matrix',
+        message_type: type,
+        content: JSON.stringify(content),
+      },
+    },
+  })
+  const text = await ingestFeishu(inbound('text', 'text', { text: '矩阵文本' }))
+  const image = await ingestFeishu(inbound('image', 'image', { image_key: 'img_m' }))
+  const file = await ingestFeishu(inbound('file', 'file', { file_key: 'fk_m', file_name: 'm.txt', file_size: '3' }))
+  const click = normalizeFeishuCardActionEvent(makeCardEvent())
+  return text.target.kind === 'orchestrator'
+    && text.bypassReason === null
+    && image.inbox.status !== 'failed'
+    && image.bypassReason === null
+    && file.inbox.status !== 'failed'
+    && file.bypassReason === null
+    && click?.kind === 'card_action'
+    && click.action.approval_id === 'ap_1'
+})
+
 store.close()
 
 console.log(`\nfeishu: ${pass} passed, ${fail} failed`)

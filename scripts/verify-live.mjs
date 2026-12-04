@@ -18,7 +18,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createGatewayStore } from '@dsh-wfxm/gateway'
-import { createGrantStore } from '@dsh-wfxm/governance'
+import { createApprovalStore, createGrantStore } from '@dsh-wfxm/governance'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import {
   createFeishuTransport,
@@ -34,6 +34,8 @@ process.env.DSH_WFXM_DB ??= dbPath
 const grantsPath = process.env.DSH_WFXM_LIVE_GRANTS ?? '.wfxm/live/grants.sqlite'
 const workdir = process.env.DSH_WFXM_LIVE_WORKDIR ?? '.wfxm/live/workspace'
 const useDsh = process.argv.includes('--dsh')
+const dryRun = process.argv.includes('--dry-run')
+const matrix = process.argv.includes('--matrix')
 mkdirSync(dirname(dbPath), { recursive: true })
 mkdirSync(dirname(grantsPath), { recursive: true })
 mkdirSync(workdir, { recursive: true })
@@ -60,19 +62,40 @@ function assert(ok, message) {
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const credentials = loadFeishuCredentials({
-  ...process.env.DSH_WFXM_FEISHU_CONFIG === undefined
-    ? {}
-    : { configPath: process.env.DSH_WFXM_FEISHU_CONFIG },
-  ...process.env.DSH_WFXM_CREDENTIALS === undefined
-    ? {}
-    : { credentialsPath: process.env.DSH_WFXM_CREDENTIALS },
-})
-const client = await createLarkClient({
-  appId: credentials.appId,
-  appSecret: credentials.appSecret,
-  ...credentials.domain === null ? {} : { domain: credentials.domain },
-})
+const credentials = dryRun
+  ? { appId: 'cli_live_dry', appSecret: 'dry-run', domain: null }
+  : loadFeishuCredentials({
+    ...process.env.DSH_WFXM_FEISHU_CONFIG === undefined
+      ? {}
+      : { configPath: process.env.DSH_WFXM_FEISHU_CONFIG },
+    ...process.env.DSH_WFXM_CREDENTIALS === undefined
+      ? {}
+      : { credentialsPath: process.env.DSH_WFXM_CREDENTIALS },
+  })
+
+// --dry-run exercises the same host/transport path without calling Feishu.
+function createDryClient() {
+  let n = 0
+  const next = () => `om_dry_${++n}`
+  const message = {
+    create: async () => ({ code: 0, msg: 'success', data: { message_id: next() } }),
+    reply: async () => ({ code: 0, msg: 'success', data: { message_id: next() } }),
+    patch: async (input) => ({
+      code: 0,
+      msg: 'success',
+      data: { message_id: input?.path?.message_id ?? next() },
+    }),
+  }
+  return { im: { v1: { message } } }
+}
+
+const client = dryRun
+  ? createDryClient()
+  : await createLarkClient({
+    appId: credentials.appId,
+    appSecret: credentials.appSecret,
+    ...credentials.domain === null ? {} : { domain: credentials.domain },
+  })
 
 // Inbound identity is ours to create (a fresh DB binds its own test owner); the
 // chat id is the one real-world input, because outbound must land somewhere real.
@@ -87,7 +110,8 @@ if (gw.listBindings().length === 0) {
 }
 const binding = gw.listBindings()[0]
 const externalUserId = binding.externalUserId
-const chatId = process.env.DSH_WFXM_CHAT ?? 'oc_6e9ec1eb6ecc6defad3058aecdd53df8'
+const chatId = process.env.DSH_WFXM_CHAT
+  ?? (dryRun ? 'oc_dry_run' : 'oc_6e9ec1eb6ecc6defad3058aecdd53df8')
 const channelId = binding.channelId
 gw.close()
 
@@ -103,11 +127,13 @@ const executor = useDsh
   : async () => ({ status: 'succeeded', summary: 'stub executor: 链路通了' })
 
 const grants = createGrantStore(grantsPath)
+const approvals = createApprovalStore(dbPath)
 host = createWfxmHost({
   dbPath,
   executor,
   transport,
   grants,
+  approvals,
   worker: { verify: { cwd: workdir } },
   logger: { warn: (m) => console.log('host:warn', m) },
 })
@@ -245,8 +271,87 @@ await check('同一 msgId 重放被去重，且 ack 真的回在用户那条消�
   return `ack 回复 ${receiptMsgId} 成功 → ${sent.externalMsgId}`
 })
 
+// ---- 6. 真机矩阵：审批卡片 / 点击 / 重复点击 -----------------------------------------
+
+if (matrix) {
+  let matrixApprovalId = null
+  let matrixCardMsgId = null
+  let matrixNonce = null
+
+  await check('matrix/card: 审批卡片以 interactive 消息送达并回填 externalMsgId', async () => {
+    const thread = host.stores.gateway.listThreads({ channelId })[0]
+    assert(thread !== undefined, '没有可寻址的线程')
+    const issued = host.requestApproval({
+      level: 'R2',
+      summary: '真机矩阵：审批卡片',
+      impact: { scene: 'release-smoke', matrix: 'card' },
+      threadId: thread.id,
+      chatId,
+      channelId,
+    })
+    matrixApprovalId = issued.approvalId
+    await host.pump()
+    const row = host.stores.gateway.getOutbox(issued.outboxId)
+    assert(row?.status === 'sent', `outbox.status=${row?.status}`)
+    assert(row.externalMsgId?.startsWith('om_') === true, `externalMsgId=${row.externalMsgId}`)
+    matrixCardMsgId = row.externalMsgId
+    matrixNonce = row.payload?.nonce
+    assert(typeof matrixNonce === 'string' && matrixNonce.length > 0, '卡片 payload 没有 nonce')
+    const record = approvals.get(matrixApprovalId)
+    assert(record?.externalMsgId === matrixCardMsgId, 'approval.externalMsgId 未回填')
+    assert(record?.status === 'pending', `approval.status=${record?.status}`)
+    return `card=${matrixCardMsgId} approval=${matrixApprovalId}`
+  })
+
+  await check('matrix/click: 点击批准后状态落库并回写原卡片', async () => {
+    assert(matrixNonce !== null, '审批卡片没有发出')
+    const before = host.stores.gateway.listOutbox().length
+    const turn = await host.ingest({
+      channelId,
+      msgId: nextMsgId('click'),
+      externalUserId,
+      kind: 'card_action',
+      content: { approval_id: matrixApprovalId, nonce: matrixNonce, decision: 'approve' },
+      chatId,
+      replyToMsgId: matrixCardMsgId,
+    })
+    assert(turn.result.approval?.ok === true, `approval=${JSON.stringify(turn.result.approval)}`)
+    await host.pump()
+    const after = host.stores.gateway.listOutbox().length
+    assert(after === before + 1, `outbox 增量=${after - before}`)
+    const updated = approvals.get(matrixApprovalId)
+    assert(updated?.status === 'approved', `approval.status=${updated?.status}`)
+    const row = host.stores.gateway.listOutbox({ status: 'sent' })
+      .filter((item) => item.topic === 'approval.update')
+      .at(-1)
+    assert(row !== undefined, '没有 approval.update 出站')
+    assert(row.externalMsgId === matrixCardMsgId, `patched=${row.externalMsgId}`)
+    return `approved, patched ${row.externalMsgId}`
+  })
+
+  await check('matrix/click-dup: 重复点击被拒且不重复出站', async () => {
+    assert(matrixNonce !== null, '审批卡片没有发出')
+    const before = host.stores.gateway.listOutbox().length
+    const turn = await host.ingest({
+      channelId,
+      msgId: nextMsgId('click-dup'),
+      externalUserId,
+      kind: 'card_action',
+      content: { approval_id: matrixApprovalId, nonce: matrixNonce, decision: 'approve' },
+      chatId,
+      replyToMsgId: matrixCardMsgId,
+    })
+    assert(turn.result.approval?.ok === false, `approval=${JSON.stringify(turn.result.approval)}`)
+    assert(turn.result.approval?.code === 'not-pending', `code=${turn.result.approval?.code}`)
+    await host.pump()
+    assert(host.stores.gateway.listOutbox().length === before, '重复点击产生了出站')
+    return `code=${turn.result.approval.code}`
+  })
+}
+
 await sleep(200)
-console.log(`\n通过 ${passed}，失败 ${failed}（db=${dbPath}, executor=${useDsh ? 'dsh' : 'stub'}）`)
+console.log(`\n通过 ${passed}，失败 ${failed}（db=${dbPath}, executor=${useDsh ? 'dsh' : 'stub'}, transport=${dryRun ? 'dry-run' : 'feishu'}, matrix=${matrix ? 'on' : 'off'}）`)
 host.close()
+approvals.close()
 grants.close()
 process.exit(failed === 0 ? 0 : 1)

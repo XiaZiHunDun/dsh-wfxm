@@ -19,6 +19,8 @@
     "serve:check": "node scripts/serve.mjs --check",
     "service": "node scripts/service.mjs",
     "verify:serve": "node scripts/verify-serve.mjs",
+    "verify:live": "node scripts/verify-live.mjs",
+    "verify:live:matrix": "node scripts/verify-live.mjs --matrix",
     "verify:deploy": "node scripts/verify-deploy.mjs",
     "verify:release": "node scripts/verify-release.mjs",
     "verify:backup": "node scripts/verify-backup.mjs",
