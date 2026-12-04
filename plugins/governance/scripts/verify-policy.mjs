@@ -1,8 +1,32 @@
 import DatabaseConstructor from 'better-sqlite3'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { apply } from '../lib/index.js'
+
+const repoRoot = fileURLToPath(new URL('../../..', import.meta.url))
+// Do not depend on the machine-specific config/policy.yaml: CI checks out under
+// a different home. A temp policy keeps the same rules with portable roots.
+const policyDir = mkdtempSync(join(tmpdir(), 'wfxm-policy-config-'))
+const policyFile = join(policyDir, 'policy.yaml')
+writeFileSync(
+  policyFile,
+  JSON.stringify({
+    version: 1,
+    killSwitchFile: 'KILL',
+    writeRoots: [repoRoot],
+    readRoots: [repoRoot, '/tmp'],
+    bash: {
+      denyPatterns: [
+        '\\b(sudo|su|doas)\\b',
+        '\\b(mkfs|dd|shutdown|reboot|poweroff)\\b',
+        '\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+/(?:\\s|$)',
+      ],
+    },
+  }),
+)
+process.env.DSH_WFXM_POLICY = policyFile
 
 const dbPath = join(mkdtempSync(join(tmpdir(), 'wfxm-policy-')), 'policy.sqlite')
 rmSync(dbPath, { force: true })
@@ -22,15 +46,16 @@ apply(ctx)
 const pre = listeners.get('tools/pre-execute')
 if (!pre) throw new Error('tools/pre-execute listener not registered')
 
+const outside = join(dirname(repoRoot), 'escape.txt')
 const cases = [
-  { name: 'write', args: { path: '/home/ailearn/escape.txt' }, expect: 'deny' },
-  { name: 'write', args: { path: '/home/ailearn/projects/dsh-wfxm/ok.txt' }, expect: 'allow' },
+  { name: 'write', args: { path: outside }, expect: 'deny' },
+  { name: 'write', args: { path: join(repoRoot, 'ok.txt') }, expect: 'allow' },
   { name: 'edit', args: { file_path: '/etc/passwd' }, expect: 'deny' },
-  { name: 'read', args: { path: '/home/ailearn/.dsh/.credentials.yaml' }, expect: 'deny' },
-  { name: 'read', args: { path: '/home/ailearn/githubpro/deepseek-harness/README.md' }, expect: 'allow' },
+  { name: 'read', args: { path: join('/', 'root', '.dsh', '.credentials.yaml') }, expect: 'deny' },
+  { name: 'read', args: { path: join(repoRoot, 'README.md') }, expect: 'allow' },
   { name: 'bash', args: { command: 'sudo systemctl restart nginx' }, expect: 'deny' },
-  { name: 'bash', args: { command: 'rm -rf /home/ailearn/projects/dsh-wfxm/tmp' }, expect: 'allow' },
-  { name: 'bash', args: { command: 'rm -rf /home/ailearn/data' }, expect: 'deny' },
+  { name: 'bash', args: { command: `rm -rf ${join(repoRoot, 'tmp')}` }, expect: 'allow' },
+  { name: 'bash', args: { command: `rm -rf ${join(dirname(repoRoot), 'data')}` }, expect: 'deny' },
   { name: 'glob', args: { pattern: '*.ts' }, expect: 'allow' },
 ]
 
@@ -55,7 +80,7 @@ for (const [index, item] of cases.entries()) {
   )
 }
 
-writeFileSync('/home/ailearn/projects/dsh-wfxm/config/KILL', 'test\n')
+writeFileSync(join(policyDir, 'KILL'), 'test\n')
 let killNext = false
 const kill = await pre(
   { callId: 'call-kill', name: 'read', arguments: { path: '/tmp/x' } },
@@ -64,7 +89,7 @@ const kill = await pre(
     return { kind: 'allow' }
   },
 )
-rmSync('/home/ailearn/projects/dsh-wfxm/config/KILL', { force: true })
+rmSync(join(policyDir, 'KILL'), { force: true })
 const killOk = !killNext && kill?.kind === 'deny'
 console.log(`${killOk ? 'PASS' : 'FAIL'} kill-switch -> ${killNext ? 'allow' : kill?.kind}`)
 if (killOk) pass += 1
@@ -77,4 +102,5 @@ db.close()
 
 console.log('decisions:', JSON.stringify(rows), 'total:', total)
 console.log(fail === 0 ? `ALL ${pass} PASS` : `${fail} FAILED`)
+rmSync(policyDir, { recursive: true, force: true })
 process.exitCode = fail === 0 ? 0 : 1

@@ -42,6 +42,18 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # Verify scripts import sibling plugins by package name. pnpm 11's
+      # isolated layout links them only under each importer, so mirror the
+      # development checkout by adding root links (no lockfile change).
+      - name: Link workspace packages
+        shell: bash
+        run: |
+          mkdir -p node_modules/@dsh-wfxm
+          for dir in plugins/*/; do
+            name=$(node -p "require('./${dir}package.json').name")
+            ln -sfn "../../${dir%/}" "node_modules/@dsh-wfxm/${name#@dsh-wfxm/}"
+          done
+
       # No eslint/prettier binary in the repo: the style gate is dependency-free.
       - run: node scripts/check-style.mjs
 

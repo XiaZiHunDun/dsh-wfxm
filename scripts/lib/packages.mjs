@@ -26,7 +26,11 @@ export function pluginPackages(root) {
     } catch {
       // No package.json: nothing to order against.
     }
-    const declared = { ...pkg.dependencies, ...pkg.devDependencies }
+    // Only runtime dependencies determine emit order. devDependencies here are
+    // test-only (gateway ↔ knowledge/tasks form a cycle) and are not compiled
+    // (tsconfig includes `src`), so counting them misorders `tasks` before
+    // `gateway` on a clean checkout.
+    const declared = { ...pkg.dependencies }
     return [name, Object.keys(declared)
       .filter((dep) => dep.startsWith('@dsh-wfxm/'))
       .map((dep) => dep.slice('@dsh-wfxm/'.length))
