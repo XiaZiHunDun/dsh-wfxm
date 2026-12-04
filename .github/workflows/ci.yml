@@ -54,6 +54,11 @@ jobs:
             ln -sfn "../../${dir%/}" "node_modules/@dsh-wfxm/${name#@dsh-wfxm/}"
           done
 
+      # verify-browser launches a real Chromium; GitHub runners have none.
+      # findChromium() also probes ~/.cache/ms-playwright, so this is enough.
+      - name: Install Chromium
+        run: npx --yes playwright@1.65.2 install --with-deps chromium
+
       # No eslint/prettier binary in the repo: the style gate is dependency-free.
       - run: node scripts/check-style.mjs
 
