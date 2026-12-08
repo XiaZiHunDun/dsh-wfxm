@@ -3,7 +3,7 @@
  * ops.sqlite + memory/snapshots/outbox/media files + config, tarred under a single tag,
  * with a sha256 sidecar and a row-count manifest the restore drill can compare.
  *
- *   node scripts/backup.mjs [--data-dir /var/lib/dsh-wfxm] [--out /var/backups/dsh-wfxm]
+ *   node scripts/backup.mjs [--data-dir <dataDir>] [--out <backupDir>]
  *                           [--config-dir /etc/dsh-wfxm] [--restic-repo <repo>]
  *                           [--keep 7] [--no-prune]
  *
@@ -32,7 +32,11 @@ import {
 } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { defaultBackupDir, defaultDataDir, isReleaseCheckout } from './lib/paths.mjs'
+
+const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
 const args = process.argv.slice(2)
 const option = (name, fallback) => {
@@ -40,8 +44,16 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : args[index + 1]
 }
 
-const dataDir = resolve(option('data-dir', process.env.DSH_WFXM_DATA_DIR ?? '/var/lib/dsh-wfxm'))
-const outDir = resolve(option('out', process.env.DSH_WFXM_BACKUP_DIR ?? '/var/backups/dsh-wfxm'))
+const dataDir = resolve(option('data-dir', defaultDataDir({
+  release: isReleaseCheckout(repoRoot),
+  repoRoot,
+  env: process.env,
+})))
+const outDir = resolve(option('out', defaultBackupDir({
+  release: isReleaseCheckout(repoRoot),
+  repoRoot,
+  env: process.env,
+})))
 
 /**
  * Rootless deployments keep config under `~/.config/dsh-wfxm`; the legacy

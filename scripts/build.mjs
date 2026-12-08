@@ -12,11 +12,15 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { packageConfig, packageTsc, pluginPackages } from './lib/packages.mjs'
+import { ensureWorkspaceLinks, packageConfig, packageTsc, pluginPackages } from './lib/packages.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const noEmit = process.argv.includes('--noEmit')
 const failures = []
+
+// Root-level imports are used by verification scripts and some CLIs. Keep the
+// links in sync on every build instead of requiring a CI-specific shell step.
+ensureWorkspaceLinks(root)
 
 for (const name of pluginPackages(root)) {
   const tsc = packageTsc(root, name)

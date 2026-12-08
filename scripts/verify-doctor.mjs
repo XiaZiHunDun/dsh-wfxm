@@ -1,0 +1,368 @@
+#!/usr/bin/env node
+/**
+ * First-install / doctor checks (docs/30 P0).
+ *
+ * These tests never use the owner's HOME, database, credentials or real Feishu
+ * account. Temporary fixtures and a dsh stub exercise the installer boundary.
+ */
+import { spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { ensureWorkspaceLinks } from './lib/packages.mjs'
+import { defaultDataDir, defaultBackupDir, userConfigDir } from './lib/paths.mjs'
+import { parseServeConfig } from './lib/startup.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const doctor = join(root, 'scripts', 'doctor.mjs')
+const temps = []
+let passed = 0
+let failed = 0
+
+function temp(label) {
+  const dir = mkdtempSync(join(tmpdir(), `wfxm-doctor-${label}-`))
+  temps.push(dir)
+  return dir
+}
+
+function check(name, fn) {
+  try {
+    fn()
+    passed += 1
+    console.log(`PASS  ${name}`)
+  } catch (error) {
+    failed += 1
+    console.error(`FAIL  ${name}`)
+    console.error(error?.stack ?? error)
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+function equal(actual, expected, message) {
+  if (actual !== expected) throw new Error(`${message}: expected ${expected}, got ${actual}`)
+}
+
+function makeWorkspace(label) {
+  const dir = temp(label)
+  mkdirSync(join(dir, 'plugins', 'alpha'), { recursive: true })
+  mkdirSync(join(dir, 'plugins', 'beta'), { recursive: true })
+  writeFileSync(join(dir, 'plugins', 'alpha', 'package.json'), JSON.stringify({
+    name: '@dsh-wfxm/alpha',
+    dependencies: { '@dsh-wfxm/beta': 'workspace:*' },
+  }))
+  writeFileSync(join(dir, 'plugins', 'beta', 'package.json'), JSON.stringify({
+    name: '@dsh-wfxm/beta',
+  }))
+  for (const name of ['alpha', 'beta']) {
+    writeFileSync(join(dir, 'plugins', name, 'tsconfig.json'), '{}')
+  }
+  return dir
+}
+
+function runDoctor(args, env = {}) {
+  return spawnSync(process.execPath, [doctor, ...args], {
+    cwd: root,
+    env: { ...process.env, ...env, LD_LIBRARY_PATH: '' },
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+}
+
+function fixtureRoot(label) {
+  const dir = temp(label)
+  for (const path of ['scripts', 'plugins/host/lib', 'plugins/gateway/lib', 'plugins/tasks/lib',
+    'plugins/feishu/lib', 'plugins/orchestrator/lib']) {
+    mkdirSync(join(dir, path), { recursive: true })
+  }
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture' }))
+  writeFileSync(join(dir, 'scripts', 'serve.mjs'), '')
+  writeFileSync(join(dir, 'scripts', 'build.mjs'), '')
+  for (const name of ['host', 'gateway', 'tasks', 'feishu', 'orchestrator']) {
+    writeFileSync(join(dir, 'plugins', name, 'lib', 'index.js'), 'export {}\n')
+    writeFileSync(join(dir, 'plugins', name, 'package.json'), JSON.stringify({ name: `@dsh-wfxm/${name}` }))
+    writeFileSync(join(dir, 'plugins', name, 'tsconfig.json'), '{}')
+  }
+  return dir
+}
+
+const dshStub = join(temp('bin'), 'dsh')
+mkdirSync(dirname(dshStub), { recursive: true })
+writeFileSync(dshStub, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.2.1-rc.2"; exit 0; fi
+exit 0
+`)
+chmodSync(dshStub, 0o755)
+
+try {
+  check('source checkout defaults to isolated .wfxm/serve, not /var/lib', () => {
+    const data = defaultDataDir({ release: false, repoRoot: '/tmp/example-checkout', env: {} })
+    equal(data, '/tmp/example-checkout/.wfxm/serve', 'source data dir')
+    const parsed = parseServeConfig({}, { root: '/tmp/example-checkout' })
+    equal(parsed.dataDir, data, 'parseServeConfig data dir')
+  })
+
+  check('release and XDG paths follow the invoking user; explicit env still wins', () => {
+    const home = temp('home')
+    const env = { HOME: home, XDG_DATA_HOME: join(home, 'xdg-data'), XDG_CONFIG_HOME: join(home, 'xdg-config') }
+    equal(defaultDataDir({ release: true, repoRoot: '/opt/dsh-wfxm/current', env }),
+      join(home, 'xdg-data', 'dsh-wfxm', 'data'), 'release data')
+    equal(defaultBackupDir({ release: true, repoRoot: '/opt/dsh-wfxm/current', env }),
+      join(home, 'xdg-data', 'dsh-wfxm', 'backups'), 'backup dir')
+    equal(userConfigDir(env), join(home, 'xdg-config', 'dsh-wfxm'), 'config dir')
+    equal(defaultDataDir({ release: true, repoRoot: '/opt/x', env: { ...env, DSH_WFXM_DATA_DIR: '/srv/wfxm' } }),
+      '/srv/wfxm', 'explicit data dir')
+  })
+
+  check('workspace links: missing → created → idempotent', () => {
+    const dir = makeWorkspace('links-create')
+    const first = ensureWorkspaceLinks(dir)
+    equal(first.filter((link) => link.state === 'created').length, 2, 'created count')
+    assert(existsSync(join(dir, 'node_modules', '@dsh-wfxm', 'alpha')), 'alpha link exists')
+    const second = ensureWorkspaceLinks(dir)
+    assert(second.every((link) => link.state === 'ok'), 'second run is idempotent')
+  })
+
+  check('workspace links: dry-run does not write', () => {
+    const dir = makeWorkspace('links-dry')
+    const result = ensureWorkspaceLinks(dir, { dryRun: true })
+    equal(result.length, 2, 'dry-run packages')
+    assert(!existsSync(join(dir, 'node_modules')), 'node_modules must not be created')
+  })
+
+  check('workspace links: broken link is repaired', () => {
+    const dir = makeWorkspace('links-broken')
+    const scope = join(dir, 'node_modules', '@dsh-wfxm')
+    mkdirSync(scope, { recursive: true })
+    symlinkSync(join(dir, 'moved-away'), join(scope, 'alpha'), 'dir')
+    const result = ensureWorkspaceLinks(dir)
+    assert(result.find((link) => link.name === '@dsh-wfxm/alpha')?.state === 'created', 'broken link recreated')
+  })
+
+  check('workspace links: foreign real directory is refused', () => {
+    const dir = makeWorkspace('links-foreign')
+    const foreign = join(dir, 'node_modules', '@dsh-wfxm', 'alpha')
+    mkdirSync(foreign, { recursive: true })
+    let threw = false
+    try {
+      ensureWorkspaceLinks(dir)
+    } catch (error) {
+      threw = /refusing to replace non-symlink/.test(error.message)
+    }
+    assert(threw, 'must refuse foreign directory')
+    assert(existsSync(join(foreign)), 'foreign directory untouched')
+  })
+
+  check('doctor JSON: fresh isolated local smoke reports machine-readable checks', () => {
+    const rootFixture = fixtureRoot('doctor-ok')
+    const home = temp('doctor-home')
+    const data = join(temp('doctor-data'), 'data')
+    const result = runDoctor([
+      '--root', rootFixture,
+      '--json',
+      '--skip-startup-check',
+    ], {
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DATA_DIR: data,
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DSH_BIN: dshStub,
+      DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX: '1',
+      PATH: `${dirname(dshStub)}:${process.env.PATH ?? ''}`,
+    })
+    equal(result.status, 0, `doctor exit; stdout=${result.stdout}; stderr=${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.ok, true, 'report ok')
+    assert(report.checks.some((item) => item.id === 'dsh' && item.status === 'PASS'), 'dsh pass')
+    assert(report.checks.some((item) => item.id === 'feishu' && item.status === 'SKIP'), 'feishu skipped')
+    assert(report.checks.some((item) => item.id === 'data-dirs' && item.status === 'WARN'), 'missing dirs warn before --fix')
+  })
+
+  check('doctor --fix creates private data directories and then passes', () => {
+    const rootFixture = fixtureRoot('doctor-fix')
+    const home = temp('doctor-fix-home')
+    const data = join(temp('doctor-fix-data'), 'data')
+    const env = {
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DATA_DIR: data,
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DSH_BIN: dshStub,
+      DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX: '1',
+      PATH: `${dirname(dshStub)}:${process.env.PATH ?? ''}`,
+    }
+    const first = runDoctor(['--root', rootFixture, '--json', '--fix', '--skip-startup-check'], env)
+    equal(first.status, 0, `doctor --fix exit; ${first.stdout}\n${first.stderr}`)
+    for (const path of ['workspace', 'snapshots', 'attachments', 'outbox-files', 'media']) {
+      assert(existsSync(join(data, path)), `created ${path}`)
+    }
+    const second = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(second.status, 0, `second doctor; ${second.stdout}`)
+    const report = JSON.parse(second.stdout)
+    assert(report.checks.find((item) => item.id === 'data-dirs')?.status === 'PASS', 'data dirs pass')
+  })
+
+  check('doctor FAILS clearly when dsh is missing', () => {
+    const rootFixture = fixtureRoot('doctor-no-dsh')
+    const data = temp('doctor-no-dsh-data')
+    const result = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], {
+      HOME: temp('doctor-no-dsh-home'),
+      DSH_WFXM_DATA_DIR: data,
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_DSH_BIN: join(data, 'missing-dsh'),
+    })
+    equal(result.status, 1, 'doctor exit 1')
+    const report = JSON.parse(result.stdout)
+    equal(report.checks.find((item) => item.id === 'dsh')?.status, 'FAIL', 'dsh failure')
+  })
+
+  check('doctor startup check is hermetic and never reuses the real DB/channel', () => {
+    const source = readFileSync(join(root, 'scripts', 'doctor.mjs'), 'utf8')
+    const start = source.indexOf('function runStartupCheck')
+    const end = source.indexOf('function printText', start)
+    assert(start >= 0 && end > start, 'runStartupCheck source found')
+    const body = source.slice(start, end)
+    for (const token of [
+      'mkdtempSync',
+      'DSH_WFXM_DB',
+      'DSH_WFXM_LOCK',
+      'DSH_WFXM_CHANNEL: \'loopback\'',
+      'DSH_WFXM_FOREGROUND: \'rule\'',
+      'rmSync(sandbox',
+    ]) {
+      assert(body.includes(token), `startup check contains ${token}`)
+    }
+  })
+
+  check('doctor rejects unknown arguments and prints usage', () => {
+    const unknown = runDoctor(['--not-a-real-option'])
+    equal(unknown.status, 2, 'unknown argument exit 2')
+    const help = runDoctor(['--help'])
+    equal(help.status, 0, 'help exit 0')
+    assert(/--fix/.test(help.stdout), 'help documents --fix')
+  })
+
+  check('install-profiles initializes empty DSH_HOME and is idempotent', () => {
+    const home = temp('profiles-home')
+    const binDir = temp('profiles-bin')
+    const stub = join(binDir, 'dsh')
+    writeFileSync(stub, `#!/bin/sh
+set -eu
+name=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--profile" ]; then name="$2"; shift 2; else shift; fi
+done
+dir="$DSH_HOME/profiles/$name"
+mkdir -p "$dir"
+app="@deepseek-ai/dsh-headless"
+if [ "$name" = "sdk" ]; then app="@deepseek-ai/dsh-sdk-app"; fi
+printf '{"name":"dsh-profile-%s","private":true,"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","%s"]}}}\\n' "$name" "$app" > "$dir/package.json"
+`)
+    chmodSync(stub, 0o755)
+    const env = { ...process.env, HOME: home, DSH_HOME: join(home, '.dsh'), DSH_WFXM_DSH_BIN: stub, LD_LIBRARY_PATH: '' }
+    const script = join(root, 'scripts', 'install-profiles.mjs')
+    const first = spawnSync(process.execPath, [script, '--fix', '--profile', 'all'], {
+      cwd: root, env, encoding: 'utf8', timeout: 60_000,
+    })
+    equal(first.status, 0, `first install-profiles: ${first.stdout}\n${first.stderr}`)
+    for (const [name, bundles] of [
+      ['headless', ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']],
+      ['sdk', ['@dsh-wfxm/media']],
+    ]) {
+      const pkg = JSON.parse(readFileSync(join(home, '.dsh', 'profiles', name, 'package.json'), 'utf8'))
+      for (const bundle of bundles) {
+        assert(pkg.dependencies[bundle]?.startsWith('link:'), `${name} dependency ${bundle}`)
+        assert(pkg.dsh.profile.bundles.includes(bundle), `${name} bundle ${bundle}`)
+      }
+    }
+    const second = spawnSync(process.execPath, [script, '--fix', '--profile', 'all'], {
+      cwd: root, env, encoding: 'utf8', timeout: 60_000,
+    })
+    equal(second.status, 0, `second install-profiles: ${second.stdout}\n${second.stderr}`)
+
+    const oldDir = join(home, 'old-release', 'media')
+    const newDir = join(root, 'plugins', 'media')
+    mkdirSync(oldDir, { recursive: true })
+    writeFileSync(join(oldDir, 'package.json'), JSON.stringify({ name: '@dsh-wfxm/media' }))
+    const profileDir = join(home, '.dsh', 'profiles', 'sdk')
+    const bundleArgs = [
+      join(root, 'scripts', 'install-profile-bundle.mjs'), '--bundle', '@dsh-wfxm/media',
+      '--package-dir', oldDir, '--profile-dir', profileDir,
+    ]
+    const oldLink = spawnSync(process.execPath, bundleArgs, { cwd: root, env, encoding: 'utf8' })
+    equal(oldLink.status, 0, `point profile at old release: ${oldLink.stderr}`)
+    const newLink = spawnSync(process.execPath, [
+      join(root, 'scripts', 'install-profile-bundle.mjs'), '--bundle', '@dsh-wfxm/media',
+      '--package-dir', newDir, '--profile-dir', profileDir,
+    ], { cwd: root, env, encoding: 'utf8' })
+    equal(newLink.status, 0, `repin profile to new release: ${newLink.stderr}`)
+    const linkedPkg = JSON.parse(readFileSync(
+      join(profileDir, 'node_modules', '@dsh-wfxm', 'media', 'package.json'), 'utf8'))
+    equal(linkedPkg.name, '@dsh-wfxm/media', 'new package target readable through updated symlink')
+    const repinned = JSON.parse(readFileSync(join(profileDir, 'package.json'), 'utf8'))
+    equal(repinned.dependencies['@dsh-wfxm/media'], `link:${newDir}`, 'package.json repinned')
+  })
+
+  check('rootless install: deploy-user → supervise start → status → stop in isolated HOME', () => {
+    const home = temp('rootless-home')
+    const deploy = spawnSync(process.execPath, [join(root, 'scripts', 'deploy-user.mjs'), '--home', home], {
+      cwd: root,
+      env: { ...process.env, HOME: home, DSH_WFXM_DSH_BIN: dshStub, LD_LIBRARY_PATH: '' },
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    equal(deploy.status, 0, `deploy-user: ${deploy.stdout}\n${deploy.stderr}`)
+    const envFile = join(home, '.config', 'dsh-wfxm', 'serve.env')
+    assert(existsSync(envFile), 'serve.env generated')
+    const dataDir = join(home, '.local', 'share', 'dsh-wfxm', 'data')
+    writeFileSync(envFile, `${readFileSync(envFile, 'utf8')}\nDSH_WFXM_CHANNEL=loopback\nDSH_WFXM_FOREGROUND=rule\n`)
+    const env = {
+      ...process.env,
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DSH_BIN: dshStub,
+      LD_LIBRARY_PATH: '',
+    }
+    const service = join(root, 'scripts', 'service.mjs')
+    const runService = (command) => spawnSync(process.execPath, [
+      service, command, '--env-file', envFile, ...(command === 'start' ? ['--supervise'] : []),
+    ], { cwd: root, env, encoding: 'utf8', timeout: 90_000 })
+    let started = false
+    try {
+      const start = runService('start')
+      equal(start.status, 0, `service start: ${start.stdout}\n${start.stderr}`)
+      started = true
+      const status = runService('status')
+      equal(status.status, 0, `service status: ${status.stdout}\n${status.stderr}`)
+      assert(new RegExp(dataDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(status.stdout), 'status names isolated data dir')
+    } finally {
+      if (started) {
+        const stop = runService('stop')
+        equal(stop.status, 0, `service stop: ${stop.stdout}\n${stop.stderr}`)
+      }
+    }
+  })
+
+  console.log(`\n${passed} passed · ${failed} failed`)
+} finally {
+  for (const dir of temps.reverse()) rmSync(dir, { recursive: true, force: true })
+}
+
+if (failed > 0) process.exitCode = 1

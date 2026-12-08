@@ -22,6 +22,10 @@ import {
   writeSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { defaultDataDir, isReleaseCheckout } from './paths.mjs'
+
+const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 export const EXIT_STARTUP_FAILED = 1
 export const EXIT_ALREADY_RUNNING = 3
@@ -159,12 +163,18 @@ function readMinuteList(env, key, fallback, problems) {
 /**
  * Step 1 of the sequence: parse + validate, never guess a bad value.
  *
- * Paths default under `DSH_WFXM_DATA_DIR` (docs/16 §一) so a local run only
- * needs one override: `DSH_WFXM_DATA_DIR=.wfxm/serve`.
+ * `DSH_WFXM_DATA_DIR` wins everywhere. A source checkout defaults to its own
+ * `.wfxm/serve`; a prepared release defaults to the invoking user's data dir.
+ * systemd always passes `/var/lib/dsh-wfxm` explicitly (docs/16 §1.1 and §三).
  */
-export function parseServeConfig(env = process.env) {
+export function parseServeConfig(env = process.env, options = {}) {
   const problems = []
-  const dataDir = resolve(readString(env, 'DSH_WFXM_DATA_DIR', '/var/lib/dsh-wfxm'))
+  const root = options.root ?? moduleRoot
+  const dataDir = defaultDataDir({
+    release: isReleaseCheckout(root),
+    repoRoot: root,
+    env,
+  })
   const config = {
     dataDir,
     dbPath: resolve(readString(env, 'DSH_WFXM_DB', join(dataDir, 'ops.sqlite'))),

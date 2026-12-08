@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { drainNotifications } from './lib/notify-spool.mjs'
+import { defaultDataDir } from './lib/paths.mjs'
 
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000
 const UNIT = 'dsh-wfxm'
@@ -160,7 +161,7 @@ async function sendFeishu(text, chatId, env = process.env) {
 }
 
 async function main() {
-  const dataDir = process.env.DSH_WFXM_DATA_DIR ?? '/var/lib/dsh-wfxm'
+  const dataDir = defaultDataDir({ env: process.env })
   const cooldownMinutes = Number(process.env.DSH_WFXM_HEALTH_ALERT_MINUTES ?? '30')
   const loadChatId = () => process.env.DSH_WFXM_HEALTH_CHAT_ID ?? readChatId(join(dataDir, 'ops.sqlite'))
   const send = (text, chatId) => sendFeishu(text, chatId)

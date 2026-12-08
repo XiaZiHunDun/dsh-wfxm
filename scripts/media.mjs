@@ -16,11 +16,12 @@ import {
   planSweep,
   DEFAULT_RETENTION_DAYS,
 } from './attachments.mjs'
+import { defaultDataDir } from './lib/paths.mjs'
 
 export const DEFAULT_MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024
 
 function dataDirOf(env = process.env) {
-  return env.DSH_WFXM_DATA_DIR?.trim() || '/var/lib/dsh-wfxm'
+  return defaultDataDir({ env })
 }
 
 export function mediaDirOf(env = process.env) {

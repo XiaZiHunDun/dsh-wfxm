@@ -1,122 +1,214 @@
 # dsh-wfxm — 基于 DeepSeek Harness 的服务器 AI 管家
 
-> **状态**：第一阶段已收口（2026-11-24）。一期 MVP 37/37、上线门槛 7/7；二期 v1 四片 + v2 两片完成，
-> 生产运行 `2026.11.24-3`（飞书主通道）。范围与延后项见 [docs/20](docs/20-二期范围.md)。
-> 第二阶段（测评体系）已收口（2026-11-25）：引擎在 `agent-eval`，本仓提供薄驱动与飞书 `/eval` 闭环，
-> 运行口径见 [docs/16 §12.65–12.67](docs/16-部署与运行.md)。
-> **入口**：AI 编码工具先读 [AGENTS.md](AGENTS.md)；没有聊天记录的新会话先读 [docs/00-接续指南.md](docs/00-接续指南.md)；文档导航见 [docs/README.md](docs/README.md)。
+把 WFXM 的治理资产与中文产品语义带到 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）之上。
+飞书长连接是主通道，面向自有服务器，覆盖对话、项目任务、审批、运维巡检、提醒与知识记忆。
 
-## 一句话
+- **执行内核**：dsh；本仓以 TypeScript 插件实现网关、治理、任务、知识和运维能力。
+- **部署形态**：当前推荐 Linux 用户级 supervisor；可选 systemd 加固与蓝绿发布。
+- **尚未提供**：一键 Docker 部署、Windows 原生支持、微信通道、托管云服务。
+- **项目状态**：核心能力已在 owner 的生产环境使用，但开源首次安装与版本化制品仍在完善，但这不等于已完成所有平台的通用安装验收；见 [开源部署方案](docs/30-开源部署与首次安装方案.md)。
 
-把 WFXM（Butler v5）的治理资产与中文产品语义，迁移到 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（dsh）之上，
-通过飞书驱动的、面向自有服务器的、多项目并行开发 + 运维 + 生活管家。
+> AI 编码工具先读 [AGENTS.md](AGENTS.md)；接手开发先读 [docs/00-接续指南.md](docs/00-接续指南.md)。
 
-**做**：dsh 当执行引擎，飞书长连接为主通道（微信仅 P1 兜底），治理与产品语义写成 dsh 插件。
-**不做**：fork dsh / dsh-im；不做 sidecar 过渡；不重写 iLink 协议层。
+## 支持矩阵
 
-## 仓库结构
+| 项 | 当前基线 |
+|---|---|
+| OS | Linux x86_64；Ubuntu 22.04/24.04 是主要验证环境 |
+| Node.js | `>=24.9.0`，实测 `24.11.0`；Node 22 可能因原生模块崩溃 |
+| pnpm | `11.28.5`（由 `packageManager` 固定，建议通过 Corepack 使用） |
+| dsh | `0.2.1-rc.2`；其他版本可能存在 profile 或插件 API 差异 |
+| 渠道 | 飞书自建应用，长连接；`loopback` 仅用于无渠道安装/启动冒烟 |
+| 模型 | 由 dsh 支持的模型供应商与凭据配置；预检不会验证模型调用 |
+| 可选能力 | systemd/svcops、浏览器、LSP、邮件、日历、RAG 等需各自额外配置 |
 
-```
-dsh-wfxm/
-├── AGENTS.md               AI 编码入口：必读表、硬约束、逐片变更记录
-├── README.md               本文件
-├── spec.md / tasks.md      逐片（Slice）设计与验收记录
-├── docs/                   01–20 设计、架构、契约与运维文档（索引见 docs/README.md）
-├── plugins/                17 个插件（TypeScript，各自 tsconfig + 独立验证套件）
-│   ├── gateway/            ① 入站、配对、去重、路由决策
-│   ├── orchestrator/       ⑤ 前台决策（reply / task / ask / approval）
-│   ├── tasks/              ⑤ 任务、隔离、合并、irreversible 检测
-│   ├── host/               dsh 运行时接线与前台循环
-│   ├── governance/         ②③④ 判级 / 审批 / 审计（哈希链）
-│   ├── executor/           执行器提示与指令层级
-│   ├── feishu/             飞书通道（长连接、卡片）
-│   ├── knowledge/          ⑥ 记忆与项目注册
-│   ├── svcops/             ⑦ 服务/端口/磁盘巡检
-│   ├── snapshot/           前置快照
-│   ├── notify/             ntfy 通道
-│   ├── redact/             出口脱敏
-│   ├── reminder/           提醒
-│   ├── calendar/           服务器自管日程 + 会前提醒
-│   ├── mail/               邮件检索/摘要/发送
-│   └── changes/            变更记录
-├── scripts/                构建、验证、发布、备份、项目与隔离运维
-├── bench/                  评测基线与回归
-├── config/                 运行配置（项目白名单等）
-└── deploy/                 systemd / polkit / sudoers / journald
-```
+Linux ARM64、Debian、macOS 与其他 Node 版本尚未形成完整支持结论。
 
-## 常用命令
+## 快速开始：先验证安装，不接飞书
+
+### 1. 准备依赖
 
 ```bash
-# 构建与类型检查（本机依赖已就绪，不重复跑 pnpm）
-node scripts/build.mjs
-node scripts/build.mjs --noEmit
+node -v                 # >= 24.9
+corepack enable
+corepack pnpm --version # 11.28.5
 
-# 全量验证（80 套件；preimages 为 advisory）
-node scripts/check-style.mjs
-node scripts/verify-all.mjs
-
-# 本地运行
-node scripts/serve.mjs
-
-# 发布（生产，用户级，无需 root；省略 --version 自动取当天 YYYY.MM.DD-N）
-node scripts/release.mjs next                # 预览下一个版本号
-node scripts/release.mjs prepare --root /opt/dsh-wfxm
-node scripts/release.mjs verify  --version <ver> --root /opt/dsh-wfxm
-node scripts/release.mjs switch  --version <ver> --root /opt/dsh-wfxm
-node scripts/release.mjs tag     --version <ver>   # 打注解 tag v<ver>，推送另做
-node /opt/dsh-wfxm/current/scripts/service.mjs restart --env-file ~/.config/dsh-wfxm/serve.env
-
-# 项目登记（自动推导 prepareCmd / rulesDoc）
-node scripts/projects.mjs add --name <name> --root <path>
-node scripts/projects.mjs list --json
-
-# 任务隔离
-node scripts/isolation.mjs status <taskId>
-node scripts/isolation.mjs release <taskId> --reason abandoned
-
-# 备份与演练
-node scripts/backup.mjs
-node scripts/restore-drill.mjs
+# 按 dsh 官方方式安装固定版本；确保该命令使用 Node 24。
+npm install -g @deepseek-ai/dsh@0.2.1-rc.2
+dsh --version
 ```
 
-> 生产以 `ailearn` 用户运行，由内置 supervisor 守护；不再使用 systemd，也不需要 root。
-> 启停：`node /opt/dsh-wfxm/current/scripts/service.mjs status|restart --env-file ~/.config/dsh-wfxm/serve.env`。
-> 完整步骤见 [16 §1.1](docs/16-部署与运行.md)。
+如果本机默认 `node` 是 22，请把 Node 24 放在 PATH 前面，或在生成的 `serve.env` 中设置
+`DSH_WFXM_NODE_BIN=/absolute/path/to/node24`。精简系统若没有原生模块预编译包，可能还需要
+Python 3、make 和 C/C++ 构建工具。
 
-## 文档导航
+### 2. 获取源码并构建
 
-| 目的地 | 文档 |
-|---|---|
-| 产品该有什么 | [08-产品能力构想](docs/08-产品能力构想.md) |
-| 实现判定 / 一期结项 | [09-能力对照与实现路径](docs/09-能力对照与实现路径.md) |
-| 架构与不变量 | [11-架构锚定](docs/11-架构锚定.md) |
-| 数据表与端口契约 | [15-数据与契约](docs/15-数据与契约.md) |
-| 部署 / 发布 / 备份 / 排障 | [16-部署与运行](docs/16-部署与运行.md) |
-| Agent preset / 提示 / 工具 | [17-Agent 侧设计](docs/17-Agent侧设计.md) |
-| 全部文档索引 | [docs/README.md](docs/README.md) |
+```bash
+git clone https://github.com/XiaZiHunDun/dsh-wfxm.git
+cd dsh-wfxm
+corepack pnpm install --frozen-lockfile
+corepack pnpm build
+```
 
-## 生产位置
+`build` 会按依赖顺序构建插件，并维护验证脚本需要的根级 `@dsh-wfxm/*` 链接。
+不要提交本机生成的 `node_modules`、`lib/`、`.wfxm/` 或 `release.json`。
 
-| 路径 | 内容 |
-|---|---|
-| `/opt/dsh-wfxm/current` | 当前发布（`releases/` 蓝绿软链，`ailearn` 可写） |
-| `~/.local/share/dsh-wfxm/data/ops.sqlite` | 运行库（任务、审批、审计、日程、项目） |
-| `~/.local/share/dsh-wfxm/data/projects/` | 登记项目的工作副本与 worktree |
-| `~/.config/dsh-wfxm/` | `serve.env` 与 `credentials/`（均 `0600`） |
-| `~/.local/share/dsh-wfxm/data/backups/` | 备份归档与 `.sha256`（用户 cron 03:30） |
+初始化 dsh 的 `sdk` 与 `headless` profile，并接入 WFXM bundles：
 
-迁移参考源码（只读）：`/home/ailearn/projects/WFXM`、`/home/ailearn/githubpro/deepseek-harness`、`/home/ailearn/githubpro/cordis`。
+```bash
+node scripts/install-profiles.mjs --fix
+```
 
-Web 深度会话（可选）未随用户级 supervisor 启动；需要时按 [16 §12.153](docs/16-部署与运行.md) 单独运行，只绑 `127.0.0.1:3080`，远程经 SSH 隧道访问。
-profile 接线、管理面令牌与回滚见 [16 §12.153](docs/16-部署与运行.md)。
+该命令只修改当前用户 `~/.dsh/profiles/`（可用 `--dsh-home` 指定隔离目录），不会调用模型。
+`headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有 `cordis.patch.yml`
+不会被覆盖，重复执行是幂等的。只查看当前接线状态可去掉 `--fix`。
 
-## 下一步
+### 3. 运行安装预检
 
-第一阶段（一期 + 二期 v1/v2）已收口，不设新排期。明确延后的项见 [20 §七](docs/20-二期范围.md#七度量与结项口径)：
-O1 领域路由（等第二个专家）、N6 生成物治理（等 codegen 产物）、
-微信 P1 兜底（无需求）。触发条件满足时再开片。
+```bash
+node scripts/doctor.mjs --fix
+```
 
-生活域 **J8 网页监控与订阅、J11 到期提醒、J4 个人主日历/邀请**已确认要做，但**当前暂缓**：
-先把主体架构与开发能力（发布/回滚、可观测性、闭环、验证与开发实测）打造好，再按片开；J1 多邮箱同此口径。
-Web 深度会话（BZ）已于 `2026.12.01-11` 落地。
+常用参数：
+
+- `--fix`：创建缺失的数据目录、修复根级 workspace 链接；不会安装全局依赖或写入凭据。
+- `--json`：输出机器可读报告，不包含凭据正文。
+- `--env-file <path>`：读取与 supervisor 相同的 KEY=VALUE 配置。
+- `--skip-startup-check`：只检查本地条件，不执行 `serve --check`。
+
+结果含义：`PASS` 已满足；`WARN` 可继续本地冒烟但完整能力未配置；`FAIL` 必须先修复。
+预检只检查文件、版本、权限和配置，**不调用模型、不发送飞书消息**。
+
+### 4. 无飞书启动自检
+
+```bash
+export DSH_WFXM_DATA_DIR="$PWD/.wfxm/first-run"
+export DSH_WFXM_CHANNEL=loopback
+export DSH_WFXM_FOREGROUND=rule
+node scripts/doctor.mjs --fix
+node scripts/serve.mjs --check
+```
+
+看到八步自检通过，说明源码、插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。
+`loopback` 没有真实入站，`rule` 不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
+
+## 正式使用：用户级部署 + 飞书
+
+### 1. 创建用户目录与配置
+
+```bash
+unset DSH_WFXM_DATA_DIR DSH_WFXM_CHANNEL DSH_WFXM_FOREGROUND
+node scripts/deploy-user.mjs
+```
+
+生成：
+
+- `~/.config/dsh-wfxm/serve.env`（`0600`）；
+- `~/.config/dsh-wfxm/credentials/`；
+- `~/.local/share/dsh-wfxm/data/`（`0700`）。
+
+已有 `serve.env` 不会被覆盖。可用 `--home`、`--config`、`--data` 改变位置，`--dry-run` 只预览。
+
+### 2. 配置模型与飞书
+
+1. 按 dsh 支持的方式配置模型供应商凭据，并确认至少能完成一次最小模型调用。
+2. 按 [飞书接入方案](docs/14-飞书接入方案.md) 创建企业自建应用、开启机器人能力和长连接。
+3. 订阅 `im.message.receive_v1` 与 `card.action.trigger`；收发、卡片和附件所需权限均要勾选，
+   附件还需要 `im:resource`。**权限变更后创建版本并发布**，否则可能不生效。
+4. 将飞书 bot 配置与 dsh 凭据放到私有目录，并在 `serve.env` 中设置：
+
+```dotenv
+DSH_WFXM_FEISHU_CONFIG=/home/YOU/.config/dsh-wfxm/credentials/feishu.json
+DSH_WFXM_CREDENTIALS=/home/YOU/.config/dsh-wfxm/credentials/credentials.yaml
+```
+
+凭据文件的具体格式见 [飞书接入方案](docs/14-飞书接入方案.md) 与 [部署手册 §二](docs/16-部署与运行.md)。
+不要把 app secret、API key 或整个凭据文件提交到 Git，也不要把它们写进 `DSH_WFXM_*` 环境变量。
+
+### 3. 启动与停止
+
+```bash
+node scripts/doctor.mjs --fix --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/service.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/service.mjs status --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/service.mjs logs --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/service.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
+```
+
+supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
+按 [部署手册 §1.1](docs/16-部署与运行.md) 配置用户级 cron；需要沙箱、journald 和系统级备份时，
+再评估可选 systemd 加固路径。
+
+### 4. 绑定第一个飞书用户
+
+未绑定身份的消息会被静默拒绝。首次启动且尚无绑定时，启动日志会输出一次性 `/bind <code>`；
+在飞书私聊中发送该命令。配对码 5 分钟有效，只保存哈希。
+
+也可由 owner 在数据库初始化后显式生成：
+
+```bash
+node plugins/gateway/scripts/pairing-mint.mjs \
+  ~/.local/share/dsh-wfxm/data/ops.sqlite <actorId>
+```
+
+### 5. 安装后的真实验收
+
+至少完成：
+
+1. 发送一条中文多行文本，确认收到回复；
+2. 提交一个最小只读任务，确认 ack、执行结果和完成回执；
+3. 触发一次审批，检查手机/桌面卡片并验证批准与重复点击；
+4. 如使用日报/提醒，确认对应定时任务真实到达；
+5. 如执行过升级、迁移或重启，再验证重启后的收发与任务恢复。
+
+自动化矩阵（会向配置的真实测试会话发消息）：
+
+```bash
+node scripts/verify-live.mjs --matrix
+```
+
+`--dry-run` 只使用假 Feishu client 走 host/outbox/transport 路径，不能替代真实消息和人工观感。
+固定回归项与改动面映射见 [发布验收模型](docs/06-风险与待验证.md) §六。
+
+## 备份、升级与发布
+
+```bash
+# 显式指定数据目录与输出目录；先执行 --help 可查看全部参数。
+node scripts/backup.mjs \
+  --data-dir ~/.local/share/dsh-wfxm/data \
+  --out ~/.local/share/dsh-wfxm/backups
+
+node scripts/restore-drill.mjs --archive <backup.tar.gz>
+```
+
+- 升级前必须备份数据库；含迁移的版本不能只靠切回旧代码回滚，旧版本可能无法读取新 schema。
+- 蓝绿发布、`release.json`、tag 与回滚步骤见 [部署手册 §六](docs/16-部署与运行.md)。
+- 当前 `release prepare` 面向已有 checkout 和本机依赖，**尚不是**可复现的干净 Release 制品。
+  版本化压缩包、校验和、统一 upgrade 与数据库备份回滚闭环见
+  [开源部署方案 P1](docs/30-开源部署与首次安装方案.md)。
+
+## 开发与验证
+
+```bash
+node scripts/check-style.mjs
+node scripts/verify-docs.mjs
+node scripts/build.mjs --noEmit
+node scripts/verify-all.mjs --ci
+```
+
+需要完整本机能力时运行 `node scripts/verify-all.mjs`；`live` 仅在显式设置
+`DSH_WFXM_VERIFY_LIVE=1` 时执行。新验证脚本必须注册到 `scripts/verify-all.mjs`。
+
+项目结构、架构契约和历史决策：
+
+- [文档索引](docs/README.md)
+- [部署与运行](docs/16-部署与运行.md)
+- [数据与契约](docs/15-数据与契约.md)
+- [Agent 侧设计](docs/17-Agent侧设计.md)
+- [开源部署与首次安装方案](docs/30-开源部署与首次安装方案.md)
+
+## 许可证与贡献
+
+根目录尚未提供 `LICENSE`，GitHub 也尚未识别开源许可证；在 owner 确定 MIT、Apache-2.0 或
+AGPL-3.0 之前，不应把本项目视为已经完成标准开源授权。贡献规则与协议将随许可证一并补齐。

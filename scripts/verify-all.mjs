@@ -102,6 +102,7 @@ const SUITES = [
   { name: 'drills', file: 'scripts/verify-drills.mjs', ci: true },
   { name: 'backup', file: 'scripts/verify-backup.mjs', ci: true },
   { name: 'deploy', file: 'scripts/verify-deploy.mjs', ci: false },
+  { name: 'doctor', file: 'scripts/verify-doctor.mjs', ci: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },
   { name: 'live', file: 'scripts/verify-live.mjs', ci: false, env: {

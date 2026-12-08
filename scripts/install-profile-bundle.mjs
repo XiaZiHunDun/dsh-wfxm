@@ -21,7 +21,16 @@
  *     --profile-dir /var/lib/dsh-wfxm/home/.dsh/profiles/sdk
  */
 
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 const DEFAULT_BUNDLE = '@dsh-wfxm/tasks'
@@ -82,10 +91,21 @@ function main() {
 
   const linkPath = join(options.profileDir, 'node_modules', options.bundle)
   let linkState = 'present'
-  if (!existsSync(linkPath)) {
-    linkState = 'created'
+  let stat = null
+  try {
+    stat = lstatSync(linkPath)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (stat !== null && !stat.isSymbolicLink()) {
+    throw new Error(`refusing to replace non-symlink profile package path: ${linkPath}`)
+  }
+  const currentTarget = stat === null ? null : readlinkSync(linkPath)
+  if (currentTarget !== options.packageDir) {
+    linkState = stat === null ? 'created' : 'updated'
     if (!options.dryRun) {
       mkdirSync(dirname(linkPath), { recursive: true })
+      if (stat !== null) unlinkSync(linkPath)
       symlinkSync(options.packageDir, linkPath)
     }
     changes.push(`node_modules/${options.bundle} -> ${options.packageDir}`)

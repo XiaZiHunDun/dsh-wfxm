@@ -9,8 +9,9 @@
  *
  *   node scripts/service.mjs start|stop|restart|status|logs|run
  *
- * Paths default under `DSH_WFXM_DATA_DIR` (`.wfxm/serve` when unset), matching
- * `parseServeConfig`; `serve.lock` still guarantees one writer per data dir.
+ * `DSH_WFXM_DATA_DIR` wins; source checkouts default to `.wfxm/serve`, releases
+ * to the invoking user's data directory, matching `parseServeConfig`.
+ * `serve.lock` still guarantees one writer per data dir.
  */
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -30,6 +31,8 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { defaultDataDir, isReleaseCheckout } from './lib/paths.mjs'
+import { loadEnvFile } from './lib/env-file.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 // Match the legacy unit's UMask=0077: lock/readiness/db files stay owner-only.
@@ -48,28 +51,6 @@ function defaultEnvFile() {
   return existsSync(user) ? user : null
 }
 
-/** Minimal KEY=VALUE loader; quotes stripped, no expansion, process env wins. */
-function loadEnvFile(path) {
-  const values = {}
-  if (path === null || !existsSync(path)) return values
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const text = line.trim()
-    if (text === '' || text.startsWith('#')) continue
-    const index = text.indexOf('=')
-    if (index < 1) continue
-    const key = text.slice(0, index).trim()
-    let value = text.slice(index + 1).trim()
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1)
-    }
-    values[key] = value
-  }
-  return values
-}
-
 const envFile = option('env-file', defaultEnvFile())
 const env = { ...loadEnvFile(envFile), ...process.env }
 // dsh refuses a SOCKS `all_proxy`; drop it when an interactive shell leaks it
@@ -81,7 +62,11 @@ for (const key of ['all_proxy', 'ALL_PROXY']) {
 // agent shell may export a private LD_LIBRARY_PATH that breaks them at startup.
 delete env.LD_LIBRARY_PATH
 delete env.LD_PRELOAD
-const dataDir = resolve(env['DSH_WFXM_DATA_DIR'] ?? join(repoRoot, '.wfxm', 'serve'))
+const dataDir = defaultDataDir({
+  release: isReleaseCheckout(repoRoot),
+  repoRoot,
+  env,
+})
 const lockPath = resolve(env['DSH_WFXM_LOCK'] ?? join(dataDir, 'serve.lock'))
 const readinessPath = resolve(env['DSH_WFXM_READINESS'] ?? join(dataDir, 'readiness'))
 const logPath = resolve(env['DSH_WFXM_SERVICE_LOG'] ?? join(dataDir, 'serve.log'))

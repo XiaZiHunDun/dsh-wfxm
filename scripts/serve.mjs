@@ -9,7 +9,7 @@
  *   → receipt → ① outbox → Feishu transport → chat
  *
  * Environment (all optional outside systemd):
- *   DSH_WFXM_DATA_DIR   default /var/lib/dsh-wfxm
+ *   DSH_WFXM_DATA_DIR   source: <repo>/.wfxm/serve; release: ~/.local/share/dsh-wfxm/data
  *   DSH_WFXM_DB / _WORKDIR / _SNAPSHOT_DIR / _READINESS / _LOCK
  *   DSH_WFXM_CHANNEL    feishu | loopback (drills only; loopback has no inbound)
  *   DSH_WFXM_FOREGROUND orchestrator | rule        (default orchestrator)

@@ -13,6 +13,7 @@
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { defaultDataDir } from './lib/paths.mjs'
 
 export const DEFAULT_RETENTION_DAYS = 30
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024 * 1024
@@ -20,7 +21,7 @@ export const TEXT_EXTENSIONS = new Set(['.txt', '.md', '.log', '.json', '.csv', 
 export const MAX_INDEX_FILE_BYTES = 2 * 1024 * 1024
 
 function dataDirOf(env = process.env) {
-  return env.DSH_WFXM_DATA_DIR?.trim() || '/var/lib/dsh-wfxm'
+  return defaultDataDir({ env })
 }
 
 export function attachmentsDirOf(env = process.env) {

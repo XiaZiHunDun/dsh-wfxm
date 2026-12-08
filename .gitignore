@@ -31,6 +31,9 @@ logs/
 # 评测运行记录（A6 归档物，含执行环境信息，不入库）
 bench/results/
 
+# release prepare 生成的安装清单（含本机路径/依赖信息，不属于源码）
+release.json
+
 # 本地运行态与工具缓存（开发机专属，不入库）
 .wfxm/
 .trae/
