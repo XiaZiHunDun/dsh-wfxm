@@ -115,7 +115,8 @@ check('切到 v2 后 rollback 回到 N-1，且 N-1 仍可 verify', () => {
   assert(run(['verify', '--version', 'v2']).code === 0, 'verify v2 failed')
   assert(run(['switch', '--version', 'v2']).code === 0, 'switch v2 failed')
   assert(current() === join(root, 'releases/v2'), 'current not v2')
-  const rollback = run(['rollback'])
+  // This fixture has no database; explicitly opt into the pure symlink test.
+  const rollback = run(['rollback', '--allow-migration-risk'])
   assert(rollback.code === 0, rollback.output)
   assert(rollback.output.includes('rolled back from v2 to v1'), rollback.output)
   assert(current() === join(root, 'releases/v1'), `current=${current()}`)

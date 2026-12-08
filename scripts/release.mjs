@@ -8,7 +8,8 @@
  *   node scripts/release.mjs verify   --version <v> [--root ...]
  *   node scripts/release.mjs switch   --version <v> [--root ...]
  *   node scripts/release.mjs tag      --version <v> [--dry-run] [--root ...] [--repo <checkout>]
- *   node scripts/release.mjs rollback [--root ...]        # back to N-1
+ *   node scripts/release.mjs migrations --version <v> [--db <ops.sqlite>]
+ *   node scripts/release.mjs rollback [--root ...]        # back to N-1 if DB-compatible
  *   node scripts/release.mjs list | current [--root ...]
  *   node scripts/release.mjs gc       --keep 3 [--root ...]
  *
@@ -42,7 +43,10 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { evalHardGate } from './lib/eval-gate.mjs'
+import { loadEnvFile } from './lib/env-file.mjs'
+import { compareMigrations, migrationInventory, readAppliedMigrations } from './lib/migration-manifest.mjs'
 import { notifyDir, writeNotification } from './lib/notify-spool.mjs'
+import { defaultDataDir } from './lib/paths.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
@@ -55,6 +59,10 @@ const root = resolve(option('root', '/opt/dsh-wfxm'))
 const repo = resolve(option('repo', repoRoot))
 const version = option('version', null)
 const dryRun = args.includes('--dry-run')
+const runtimeEnv = {
+  ...loadEnvFile(option('env-file', '/etc/dsh-wfxm/env')),
+  ...process.env,
+}
 const EXCLUDES = new Set(['node_modules', '.git', '.wfxm', 'releases', 'current', 'coverage', '.DS_Store'])
 const REQUIRED = [
   'package.json',
@@ -285,6 +293,39 @@ function verify() {
   }
 }
 
+function migrationsCommand() {
+  if (version === null) fail('migrations requires --version <target>')
+  const target = releasePath(version)
+  if (!existsSync(target)) fail(`no such release: ${target}`)
+  const dataDir = resolve(option('data-dir', defaultDataDir({ repoRoot, env: runtimeEnv })))
+  const dbPath = resolve(option('db', runtimeEnv.DSH_WFXM_DB ?? join(dataDir, 'ops.sqlite')))
+  const applied = readAppliedMigrations(dbPath)
+  if (applied === null) {
+    console.log(JSON.stringify({ ok: true, initialized: false, dbPath, pending: [], modified: [], missingFiles: [] }, null, 2))
+    console.log('database does not exist yet; first startup will initialize it')
+    return
+  }
+  const comparison = compareMigrations(migrationInventory(target), applied)
+  const result = {
+    ok: comparison.modified.length === 0 && comparison.missingFiles.length === 0,
+    initialized: true,
+    dbPath,
+    targetVersion: version,
+    ...comparison,
+  }
+  console.log(JSON.stringify(result, null, 2))
+  if (comparison.pending.length > 0) {
+    console.log(`upgrade will apply ${comparison.pending.length} migration(s); take a verified backup before switching`)
+  }
+  if (comparison.missingFiles.length > 0) {
+    console.log('ROLLBACK BLOCKED: target release lacks migrations already applied to this database; restore the matching pre-upgrade backup')
+  }
+  if (comparison.modified.length > 0) {
+    console.log('MIGRATION CHECKSUM MISMATCH: an applied migration file was modified; do not switch')
+  }
+  if (!result.ok) process.exitCode = 1
+}
+
 function switchTo(targetVersion) {
   const dest = releasePath(targetVersion)
   if (!existsSync(dest)) fail(`no such release: ${dest}`)
@@ -309,6 +350,28 @@ function rollback() {
   const currentVersion = current.split('/').pop()
   const previous = listReleases().find((entry) => entry.version !== currentVersion)
   if (previous === undefined) fail('no previous release available')
+  if (!args.includes('--allow-migration-risk')) {
+    const dataDir = resolve(option('data-dir', defaultDataDir({ repoRoot, env: runtimeEnv })))
+    const dbPath = resolve(option('db', runtimeEnv.DSH_WFXM_DB ?? join(dataDir, 'ops.sqlite')))
+    const applied = readAppliedMigrations(dbPath)
+    if (applied === null) {
+      fail([
+        `rollback cannot verify database compatibility: ${dbPath} does not exist`,
+        'pass --db <ops.sqlite> (and optionally --data-dir), or set DSH_WFXM_DATA_DIR for the service account',
+        'if this is a genuinely uninitialized installation or an intentional disaster-recovery action, pass --allow-migration-risk',
+      ].join('\n  '))
+    }
+    const risk = compareMigrations(migrationInventory(previous.path), applied)
+    if (risk.missingFiles.length > 0 || risk.modified.length > 0) {
+      fail([
+        `rollback to ${previous.version} blocked by database compatibility`,
+        ...risk.missingFiles.map((item) => `missing migration file: ${item.module} v${item.version}`),
+        ...risk.modified.map((item) => `modified applied migration: ${item.module} v${item.version}`),
+        'stop the service, restore the matching pre-upgrade ops.sqlite backup (and related files), then retry rollback',
+        'if this is an intentional disaster-recovery action against a restored compatible DB, pass --allow-migration-risk',
+      ].join('\n  '))
+    }
+  }
   switchTo(previous.version)
   console.log(`rolled back from ${currentVersion} to ${previous.version}`)
 }
@@ -428,6 +491,9 @@ switch (command) {
   case 'verify':
     verify()
     break
+  case 'migrations':
+    migrationsCommand()
+    break
   case 'switch':
     switchCommand()
     break
@@ -444,5 +510,5 @@ switch (command) {
     gc()
     break
   default:
-    fail('usage: release.mjs next|prepare|verify|switch|tag|rollback|list|current|gc [--version <v>] [--root <dir>] [--repo <checkout>]')
+    fail('usage: release.mjs next|prepare|verify|migrations|switch|tag|rollback|list|current|gc [--version <v>] [--root <dir>] [--repo <checkout>] [--db <ops.sqlite>]')
 }

@@ -36,6 +36,7 @@ const { createTelemetryStore } = await import('../plugins/telemetry/lib/index.js
 const { createInspectionStore } = await import('../plugins/svcops/lib/index.js')
 const { createEvalStore } = await import('../plugins/eval/lib/index.js')
 const { createSnapshotStore } = await import('../plugins/snapshot/lib/index.js')
+const { createMediaStore } = await import('../plugins/media/lib/store.js')
 const { createApprovalStore, createGrantStore } = await import('../plugins/governance/lib/index.js')
 const { createDecisionStore } = await import('../plugins/governance/lib/policy/store.js')
 const { createAuditStore } = await import('../plugins/governance/lib/audit/store.js')
@@ -99,6 +100,12 @@ const MODULES = [
     dir: join(root, 'plugins/snapshot/migrations'),
     source: 'plugins/snapshot/src/store.ts',
     open: createSnapshotStore,
+  },
+  {
+    module: 'media',
+    dir: join(root, 'plugins/media/migrations'),
+    source: 'plugins/media/src/store.ts',
+    open: createMediaStore,
   },
   {
     module: 'approval',

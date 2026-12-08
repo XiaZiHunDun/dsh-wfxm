@@ -184,8 +184,21 @@ node scripts/restore-drill.mjs --archive <backup.tar.gz>
 
 - 升级前必须备份数据库；含迁移的版本不能只靠切回旧代码回滚，旧版本可能无法读取新 schema。
 - 蓝绿发布、`release.json`、tag 与回滚步骤见 [部署手册 §六](docs/16-部署与运行.md)。
-- 当前 `release prepare` 面向已有 checkout 和本机依赖，**尚不是**可复现的干净 Release 制品。
-  版本化压缩包、校验和、统一 upgrade 与数据库备份回滚闭环见
+- `release-artifact.mjs` 可从固定 git commit 生成**源码发布包**、SHA256 和 manifest：
+
+  ```bash
+  node scripts/release-artifact.mjs build --version 2026.12.08-1
+  node scripts/release-artifact.mjs verify \
+    --archive artifacts/release/dsh-wfxm-2026.12.08-1-source.tar.gz \
+    --checksum artifacts/release/dsh-wfxm-2026.12.08-1-source.tar.gz.sha256
+  ```
+
+  正式构建要求工作区干净且 commit 可追溯；`--allow-dirty` 只用于本地测试。制品不包含
+  `node_modules`、构建产物、数据库、`.env`、`.wfxm` 或未跟踪文件，目标机仍需按“快速开始”
+  安装锁定依赖并构建。`smoke --archive <tar.gz>` 可执行解包、安装、构建和隔离 doctor，
+  但会联网下载依赖；`--skip-install` 只验证已有源码树的后续步骤。
+- 本机蓝绿 `release prepare` 面向已有 checkout 和依赖树，与上述源码制品是两种形态。
+  统一 upgrade、自动备份回滚、含生产依赖的运行时包仍在完善，见
   [开源部署方案 P1](docs/30-开源部署与首次安装方案.md)。
 
 ## 开发与验证

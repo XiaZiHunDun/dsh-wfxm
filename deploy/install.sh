@@ -6,6 +6,10 @@
 #   sudo NODE_SRC=<node24目录> bash deploy/install.sh   # 安装/修复（无系统 Node 时必须给 NODE_SRC）
 #   sudo DRY_RUN=1 NODE_SRC=... bash deploy/install.sh   # 只打印将执行的命令
 #
+# 可选环境变量：RELEASE_ROOT、RELEASE_OWNER、RUNTIME_PREFIX、AGENT_EVAL_SRC/DEST。
+# 服务用户与 /var/lib、/etc、/var/backups 路径需与 systemd 沙箱模板一致，暂不开放
+# 单独覆盖；直接以 root 运行且未指定 RELEASE_OWNER 时使用 root。
+#
 # 不做的事：release 目录与软链（由 scripts/release.mjs 以普通用户完成）、
 # 凭据内容的拷入（见末尾提示）、`systemctl start`（首次发布后再手动起）。
 set -euo pipefail
@@ -36,9 +40,9 @@ SUDOERS_SRC=$(cd "$(dirname "$0")" && pwd)/sudoers/dsh-wfxm-unit-control
 HELPER_SRC=$(cd "$(dirname "$0")" && pwd)/bin/unit-control-server.mjs
 HELPER_CLIENT_SRC=$(cd "$(dirname "$0")" && pwd)/bin/unit-control-client.mjs
 HELPER_UNIT_SRC=$(cd "$(dirname "$0")" && pwd)/systemd/dsh-wfxm-unit-control.service
-# P7-2：nightly 需要一个服务用户可读的 agent-eval 副本（源仓默认在开发家目录）。
-AGENT_EVAL_SRC=${AGENT_EVAL_SRC:-/home/ailearn/projects/agent-eval}
-AGENT_EVAL_DEST=/opt/agent-eval
+# P7-2：nightly 需要一个服务用户可读的 agent-eval 副本；默认不假设它存在。
+AGENT_EVAL_SRC=${AGENT_EVAL_SRC:-}
+AGENT_EVAL_DEST=${AGENT_EVAL_DEST:-/opt/agent-eval}
 
 run() {
   if [ "${DRY_RUN:-0}" = "1" ]; then
@@ -56,15 +60,10 @@ for file in "$UNIT_SRC" "$WEB_UNIT_SRC" "$BACKUP_UNIT_SRC" "$BACKUP_TIMER_SRC" "
   [ -f "$file" ] || { echo "缺少 $file" >&2; exit 1; }
 done
 
-RELEASE_ROOT=/opt/dsh-wfxm
-RUNTIME_PREFIX=/usr/local/lib/nodejs
-# 发布目录的属主：默认是调用 sudo 的人（后续 release.mjs 以该身份写）。
-# 直接以 root 执行时 SUDO_USER 为空——此时仍旧用 ailearn，否则 `/opt/dsh-wfxm`
-# 变成 root 属主，ailearn 的 release verify（mkdtemp）会 EACCES。
-RELEASE_OWNER=${RELEASE_OWNER:-${SUDO_USER:-}}
-if [ -z "$RELEASE_OWNER" ]; then
-  if id -u ailearn >/dev/null 2>&1; then RELEASE_OWNER=ailearn; else RELEASE_OWNER=root; fi
-fi
+RELEASE_ROOT=${RELEASE_ROOT:-/opt/dsh-wfxm}
+RUNTIME_PREFIX=${RUNTIME_PREFIX:-/usr/local/lib/nodejs}
+# 发布目录属主默认是调用 sudo 的人；直接以 root 执行时不再猜测开发者账号。
+RELEASE_OWNER=${RELEASE_OWNER:-${SUDO_USER:-root}}
 
 # 0. 系统 Node：unit 固定 /usr/bin/node，且 ProtectHome=yes 看不到 nvm 目录。
 #    没有系统 Node 时，从 NODE_SRC 复制一份（Node 24，含 bin/dsh）。
@@ -73,8 +72,8 @@ if [ -x /usr/bin/node ]; then
 else
   if [ -z "${NODE_SRC:-}" ] || [ ! -x "$NODE_SRC/bin/node" ]; then
     cat >&2 <<EOF
-缺少 /usr/bin/node。请用 NODE_SRC 指向一个 Node 24 安装目录（含 bin/node 与 bin/dsh）：
-  sudo NODE_SRC=/home/ailearn/.nvm/versions/node/v24.11.0 bash $0
+缺少 /usr/bin/node。请用 NODE_SRC 指向一个 Node 24 安装目录（含 bin/node；dsh 可另行安装）：
+  sudo NODE_SRC=/path/to/node-v24 bash $0
 EOF
     exit 1
   fi
@@ -164,7 +163,7 @@ else
   rm -f "$sudoers_tmp"
 fi
 # 4b. agent-eval 副本（P7-2）：root:root、a+rX，服务用户只读；源仓缺失只提示。
-if [ -d "$AGENT_EVAL_SRC/src" ]; then
+if [ -n "$AGENT_EVAL_SRC" ] && [ -d "$AGENT_EVAL_SRC/src" ]; then
   if [ "${DRY_RUN:-0}" = "1" ]; then
     printf '+ %s\n' "cp -a $AGENT_EVAL_SRC $AGENT_EVAL_DEST（root:root，a+rX）"
   else
@@ -216,7 +215,7 @@ echo
 echo "已安装：user=$SERVICE_USER data=$DATA_DIR conf=$CONF_DIR release=$RELEASE_ROOT($RELEASE_OWNER)"
 /usr/bin/node -v >/dev/null 2>&1 && echo "node: $(/usr/bin/node -v) ($(command -v dsh || echo 'dsh 未就位'))" \
   || echo "警告：/usr/bin/node 仍不可用；unit 的 ExecStart 会失败"
-[ -d /opt/dsh-wfxm/current ] || echo "提示：/opt/dsh-wfxm/current 尚未发布；先跑 release.mjs 再 systemctl start dsh-wfxm"
+[ -d "$RELEASE_ROOT/current" ] || echo "提示：$RELEASE_ROOT/current 尚未发布；先跑 release.mjs 再 systemctl start dsh-wfxm"
 [ -f "$CRED_DIR/feishu.json" ] && [ -f "$CRED_DIR/credentials.yaml" ] \
   || echo "提示：凭据未就位。把 \$HOME/.dsh/integrations/dsh-feishu/config.json 与 \$HOME/.dsh/.credentials.yaml 拷到 $CRED_DIR（root:$SERVICE_GROUP 0640）"
 echo "下一步：install -m 0640 -o root -g $SERVICE_GROUP <凭据> $CRED_DIR/ && systemctl enable --now dsh-wfxm"

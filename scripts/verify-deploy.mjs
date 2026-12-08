@@ -161,6 +161,19 @@ check('install.sh：安装 backup unit/timer/drop-in，只 enable timer（不 --
   return 'referenced + enabled'
 })
 
+check('install.sh：无开发者 HOME/账号硬编码，发布根与 eval 源可配置，bash 语法有效', () => {
+  const installPath = join(repoRoot, 'deploy/install.sh')
+  const install = readFileSync(installPath, 'utf8')
+  assert(!/\/home\/ailearn/.test(install), 'install.sh must not hardcode /home/ailearn')
+  assert(!/id -u ailearn/.test(install), 'install.sh must not guess ailearn as release owner')
+  assert(/RELEASE_ROOT=\$\{RELEASE_ROOT:-\/opt\/dsh-wfxm\}/.test(install), 'RELEASE_ROOT override')
+  assert(/RELEASE_OWNER=\$\{RELEASE_OWNER:-\$\{SUDO_USER:-root\}\}/.test(install), 'RELEASE_OWNER fallback is root')
+  assert(/AGENT_EVAL_SRC=\$\{AGENT_EVAL_SRC:-\}/.test(install), 'AGENT_EVAL_SRC must be optional and explicit')
+  assert(/AGENT_EVAL_DEST=\$\{AGENT_EVAL_DEST:-\/opt\/agent-eval\}/.test(install), 'AGENT_EVAL_DEST override')
+  execFileSync('bash', ['-n', installPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  return 'no owner defaults + bash -n clean'
+})
+
 check('systemd-analyze：backup unit 可 verify，journald drop-in 可解析', () => {
   if (!existsSync('/usr/bin/systemd-analyze') && !which('systemd-analyze')) return 'skipped: systemd-analyze not installed'
   const dir = mkdtempSync(join(tmpdir(), 'wfxm-backup-unit-'))

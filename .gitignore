@@ -33,6 +33,8 @@ bench/results/
 
 # release prepare 生成的安装清单（含本机路径/依赖信息，不属于源码）
 release.json
+# 本地生成的发布制品与校验文件
+artifacts/
 
 # 本地运行态与工具缓存（开发机专属，不入库）
 .wfxm/
