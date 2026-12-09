@@ -80,6 +80,7 @@ const configDir = option('config-dir', defaultConfigDir())
 const resticRepo = option('restic-repo', process.env.DSH_WFXM_RESTIC_REPO ?? null)
 const keepRaw = option('keep', process.env.DSH_WFXM_BACKUP_KEEP ?? '7')
 const noPrune = args.includes('--no-prune')
+const jsonOutput = args.includes('--json')
 const dbPath = join(dataDir, 'ops.sqlite')
 const COUNTED = ['projects', 'memory_facts', 'tasks', 'task_events', 'grants', 'approvals', 'outbox', 'inbox']
 
@@ -169,18 +170,31 @@ try {
   if (resticRepo !== null) {
     execFileSync('restic', ['-r', resticRepo, 'backup', '--tag', tag, staging], { stdio: 'inherit' })
     console.log(`restic: tagged ${tag} in ${resticRepo}`)
+  } else if (jsonOutput) {
+    console.error('restic: skipped (no --restic-repo / DSH_WFXM_RESTIC_REPO)')
   } else {
     console.log('restic: skipped (no --restic-repo / DSH_WFXM_RESTIC_REPO)')
   }
 
-  console.log(`backup: ${archive} (${size} bytes, sha256 ${hash.slice(0, 16)}…)`)
-  console.log(`manifest: ${JSON.stringify(JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).counts)}`)
-
-  if (noPrune) {
-    console.log('prune: skipped (--no-prune)')
+  const counts = JSON.parse(readFileSync(join(staging, 'manifest.json'), 'utf8')).counts
+  if (jsonOutput) {
+    // Machine mode: all human progress goes to stderr; stdout is one JSON document.
+    console.error(`backup: ${archive} (${size} bytes, sha256 ${hash.slice(0, 16)}…)`)
   } else {
-    const { kept, removed } = prune(outDir, keep)
-    console.log(`prune: kept ${kept}, removed ${removed} (keep=${keep})`)
+    console.log(`backup: ${archive} (${size} bytes, sha256 ${hash.slice(0, 16)}…)`)
+    console.log(`manifest: ${JSON.stringify(counts)}`)
+  }
+
+  let pruning = { skipped: true, kept: null, removed: 0 }
+  if (noPrune) {
+    if (!jsonOutput) console.log('prune: skipped (--no-prune)')
+  } else {
+    const result = prune(outDir, keep)
+    pruning = { skipped: false, ...result, keep }
+    if (!jsonOutput) console.log(`prune: kept ${result.kept}, removed ${result.removed} (keep=${keep})`)
+  }
+  if (jsonOutput) {
+    console.log(JSON.stringify({ ok: true, archive, checksum: `${archive}.sha256`, sha256: hash, size, counts, prune: pruning }))
   }
 } finally {
   rmSync(staging, { recursive: true, force: true })

@@ -127,12 +127,15 @@ function checkPlatform(report) {
 }
 
 function checkSourceTree(report, root) {
-  const required = ['package.json', 'scripts/serve.mjs', 'scripts/build.mjs']
+  const runtime = existsSync(join(root, 'runtime-manifest.json'))
+  const required = runtime
+    ? ['package.json', 'scripts/serve.mjs', 'runtime-manifest.json', 'release.json']
+    : ['package.json', 'scripts/serve.mjs', 'scripts/build.mjs']
   const missing = required.filter((path) => !existsSync(join(root, path)))
   report.add(
     'source',
     missing.length === 0 ? 'PASS' : 'FAIL',
-    missing.length === 0 ? root : `missing ${missing.join(', ')}`,
+    missing.length === 0 ? `${root}${runtime ? ' (runtime artifact)' : ''}` : `missing ${missing.join(', ')}`,
     missing.length === 0 ? null : '请从完整源码 checkout 或版本化 release 包运行。',
   )
 }
@@ -162,8 +165,12 @@ function checkBuild(report, root) {
   report.add(
     'build',
     missing.length === 0 ? 'PASS' : 'WARN',
-    missing.length === 0 ? '插件 lib/ 入口存在' : `尚未构建：${missing.join(', ')}`,
-    missing.length === 0 ? null : '运行 node scripts/build.mjs（或 pnpm build）。',
+    missing.length === 0 ? '插件 lib/ 入口存在' : `缺少已编译插件入口：${missing.join(', ')}`,
+    missing.length === 0
+      ? null
+      : existsSync(join(root, 'runtime-manifest.json'))
+        ? '运行时制品不完整或解压损坏；请重新校验并解包，不要在生产目录安装 TypeScript 后现场构建。'
+        : '运行 node scripts/build.mjs（或 pnpm build）。',
   )
 }
 

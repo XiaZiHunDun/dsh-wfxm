@@ -104,7 +104,14 @@ check('backup：产生归档 + sha256 + manifest，restic 未配置时明说跳�
 
 check('restore-drill：还原到干净目录，integrity/计数一致，八步自检通过', () => {
   const into = join(tempDir('restore'), 'copy')
-  const result = node([scripts.drill, '--archive', archivePath, '--into', into])
+  const result = node([scripts.drill, '--archive', archivePath, '--into', into], {
+    env: {
+      // A bogus inherited override must not redirect the startup check away
+      // from the extracted copy (old implementation inherited this value).
+      DSH_WFXM_DB: join(into, 'must-not-be-used.sqlite'),
+      DSH_WFXM_WORKDIR: join(into, 'must-not-be-used-workspace'),
+    },
+  })
   assert(result.code === 0, result.output)
   assert(result.output.includes('sha256 ok'), result.output)
   assert(result.output.includes('"projects":1'), result.output)
@@ -112,7 +119,9 @@ check('restore-drill：还原到干净目录，integrity/计数一致，八步�
   assert(existsSync(join(into, 'snapshots', 'blob-1.txt')), 'snapshot component not restored')
   assert(existsSync(join(into, 'media', '2026-12-03', 'generated.png')), 'media component not restored')
   assert(existsSync(join(into, 'manifest.json')), 'manifest not restored')
-  return 'kept copy + 8/8'
+  assert(!existsSync(join(into, 'must-not-be-used.sqlite')), 'inherited DSH_WFXM_DB was used')
+  assert(!existsSync(join(into, 'must-not-be-used-workspace')), 'inherited DSH_WFXM_WORKDIR was used')
+  return 'kept copy + 8/8 + isolated paths'
 })
 
 check('归档被篡改时拒绝还原（sha256）', () => {

@@ -277,6 +277,16 @@ function verify() {
       env: {
         ...process.env,
         LD_LIBRARY_PATH: undefined,
+        // A release verification must never inherit production DB/path
+        // overrides. Every derived path below is confined to this fresh tree.
+        DSH_WFXM_DB: undefined,
+        DSH_WFXM_WORKDIR: undefined,
+        DSH_WFXM_SNAPSHOT_DIR: undefined,
+        DSH_WFXM_ATTACHMENT_DIR: undefined,
+        DSH_WFXM_OUTBOX_FILES: undefined,
+        DSH_WFXM_MEDIA_DIR: undefined,
+        DSH_WFXM_READINESS: undefined,
+        DSH_WFXM_LOCK: undefined,
         DSH_WFXM_DATA_DIR: dataDir,
         DSH_WFXM_CHANNEL: 'loopback',
         DSH_WFXM_FOREGROUND: 'rule',

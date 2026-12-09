@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assembleRuntimeTree, missingRuntimeScriptImports } from './lib/runtime-package.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const script = join(root, 'scripts', 'release-artifact.mjs')
@@ -34,6 +35,12 @@ function assert(condition, message) {
 
 function equal(actual, expected, message) {
   if (actual !== expected) throw new Error(`${message}: expected ${expected}, got ${actual}`)
+}
+
+function deepEqual(actual, expected, message) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+  }
 }
 
 function check(name, fn) {
@@ -91,6 +98,25 @@ function makeFixture() {
   git(repo, 'add', '.')
   git(repo, 'commit', '-qm', 'fixture')
   return repo
+}
+
+function writeRuntimeVerifyFixture(rootDir) {
+  const files = [
+    'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'runtime-manifest.json', 'release.json',
+    'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/release.mjs',
+    'plugins/host/lib/index.js', 'plugins/gateway/lib/index.js', 'plugins/tasks/lib/index.js',
+    'plugins/feishu/lib/index.js', 'plugins/orchestrator/assets/frontdesk.sdk.patch.yml',
+  ]
+  for (const file of files) {
+    const path = join(rootDir, file)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, file.endsWith('.json') && file === 'runtime-manifest.json'
+      ? JSON.stringify({ scripts: [] })
+      : 'fixture\n')
+  }
+  writeFileSync(join(rootDir, 'release-manifest.json'), JSON.stringify({
+    kind: 'dsh-wfxm-runtime-release', version: '2026.12.08-9', commit: 'abc123',
+  }))
 }
 
 function run(args, options = {}) {
@@ -195,6 +221,73 @@ try {
     equal(tar.status, 0, `create hostile archive: ${tar.stderr}`)
     const verify = run(['verify', '--archive', archive])
     equal(verify.status, 1, 'unsafe archive rejected')
+  })
+
+  check('runtime assembly copies compiled runtime files and follows script imports', () => {
+    const source = temp('runtime-source')
+    writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'runtime-fixture', scripts: { verify: 'should-be-removed' } }))
+    for (const rel of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) writeFileSync(join(source, rel), 'fixture\n')
+    mkdirSync(join(source, 'scripts/lib'), { recursive: true })
+    writeFileSync(join(source, 'scripts/doctor.mjs'), "import './lib/startup.mjs'\nconsole.log('doctor')\n")
+    writeFileSync(join(source, 'scripts/lib/startup.mjs'), 'export const ok = true\n')
+    writeFileSync(join(source, 'scripts/verify-secret.mjs'), 'export const no = true\n')
+    for (const name of ['host', 'gateway', 'tasks', 'feishu', 'orchestrator']) {
+      const dir = join(source, 'plugins', name)
+      mkdirSync(join(dir, 'lib'), { recursive: true })
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@dsh-wfxm/${name}`, main: 'lib/index.js' }))
+      writeFileSync(join(dir, 'lib/index.js'), 'export const ok = true\n')
+      mkdirSync(join(dir, 'src'), { recursive: true })
+      writeFileSync(join(dir, 'src/index.ts'), 'export const source = true\n')
+      writeFileSync(join(dir, 'tsconfig.json'), '{}')
+      mkdirSync(join(dir, 'migrations'), { recursive: true })
+      writeFileSync(join(dir, 'migrations/001_init.sql'), 'SELECT 1;\n')
+      mkdirSync(join(dir, 'scripts'), { recursive: true })
+      writeFileSync(join(dir, 'scripts/verify-hidden.mjs'), 'export const hidden = true\n')
+      writeFileSync(join(dir, 'scripts/pairing.mjs'), 'export const operational = true\n')
+    }
+    mkdirSync(join(source, 'plugins/orchestrator/assets'), { recursive: true })
+    writeFileSync(join(source, 'plugins/orchestrator/assets/frontdesk.sdk.patch.yml'), 'patch: true\n')
+    writeFileSync(join(source, '.env'), 'SECRET=must-not-copy')
+    const target = temp('runtime-target')
+    const assembled = assembleRuntimeTree(source, target, { version: '2026.12.08-9', commit: 'abc123' })
+    equal(assembled.plugins.length, 5, 'five fixture plugins')
+    deepEqual(missingRuntimeScriptImports(target), [], 'relative import closure complete')
+    assert(requireExists(join(target, 'scripts/lib/startup.mjs')), 'transitive script library copied')
+    assert(!requireExists(join(target, 'scripts/verify-secret.mjs')), 'verification entry excluded')
+    assert(!requireExists(join(target, 'plugins/host/src/index.ts')), 'TypeScript source excluded')
+    assert(!requireExists(join(target, 'plugins/host/tsconfig.json')), 'tsconfig excluded')
+    assert(!requireExists(join(target, 'plugins/tasks/scripts/verify-hidden.mjs')), 'plugin verify script excluded')
+    assert(requireExists(join(target, 'plugins/tasks/scripts/pairing.mjs')), 'operational plugin script retained')
+    assert(requireExists(join(target, 'plugins/tasks/migrations/001_init.sql')), 'migrations retained')
+    assert(!requireExists(join(target, '.env')), 'local env excluded')
+    const pkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'))
+    assert(!('verify:all' in pkg.scripts), 'development scripts removed')
+    equal(pkg.dshWfxmRuntime.kind, 'dsh-wfxm-runtime', 'runtime marker')
+  })
+
+  check('runtime verifier rejects escaping workspace symlink and accepts internal links', () => {
+    const dir = temp('runtime-links')
+    const stage = join(dir, 'stage', 'dsh-wfxm-runtime')
+    mkdirSync(join(stage, 'node_modules/@dsh-wfxm'), { recursive: true })
+    mkdirSync(join(stage, 'plugins/gateway'), { recursive: true })
+    const link = join(stage, 'node_modules/@dsh-wfxm/gateway')
+    symlinkSync('../../plugins/gateway', link, 'dir')
+    writeRuntimeVerifyFixture(stage)
+    const archive = join(dir, 'internal-runtime.tar.gz')
+    const tar = spawnSync('tar', ['-czf', archive, '-C', join(dir, 'stage'), 'dsh-wfxm-runtime'], { encoding: 'utf8' })
+    equal(tar.status, 0, `create runtime archive: ${tar.stderr}`)
+    const accepted = run(['verify', '--archive', archive])
+    equal(accepted.status, 0, `internal link accepted: ${accepted.stdout}${accepted.stderr}`)
+
+    const escaping = join(dir, 'escaping-stage', 'dsh-wfxm-runtime')
+    mkdirSync(join(escaping, 'node_modules/@dsh-wfxm'), { recursive: true })
+    symlinkSync('/etc', join(escaping, 'node_modules/@dsh-wfxm/gateway'), 'dir')
+    writeRuntimeVerifyFixture(escaping)
+    const badArchive = join(dir, 'escaping-runtime.tar.gz')
+    const badTar = spawnSync('tar', ['-czf', badArchive, '-C', join(dir, 'escaping-stage'), 'dsh-wfxm-runtime'], { encoding: 'utf8' })
+    equal(badTar.status, 0, `create escaping archive: ${badTar.stderr}`)
+    const rejected = run(['verify', '--archive', badArchive])
+    equal(rejected.status, 1, 'absolute symlink rejected')
   })
 
   console.log(`\n${passed} passed · ${failed} failed`)

@@ -105,9 +105,21 @@ try {
   // 4. The drill's real assertion: the restored data can carry a full startup.
   const env = { ...process.env }
   delete env.LD_LIBRARY_PATH
+  // Never let a caller's production DB/path overrides redirect this startup
+  // away from the freshly extracted copy under `target`.
+  for (const key of [
+    'DSH_WFXM_DB', 'DSH_WFXM_WORKDIR', 'DSH_WFXM_SNAPSHOT_DIR',
+    'DSH_WFXM_ATTACHMENT_DIR', 'DSH_WFXM_OUTBOX_FILES', 'DSH_WFXM_MEDIA_DIR',
+    'DSH_WFXM_READINESS', 'DSH_WFXM_LOCK', 'DSH_WFXM_CONFIG_DIR',
+  ]) delete env[key]
   const output = execFileSync(process.execPath, [serveScript, '--check'], {
     encoding: 'utf8',
-    env: { ...env, DSH_WFXM_DATA_DIR: target, DSH_WFXM_CHANNEL: 'loopback', DSH_WFXM_FOREGROUND: 'rule' },
+    env: {
+      ...env,
+      DSH_WFXM_DATA_DIR: target,
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   if (!output.includes('[startup] 8/8')) fail(`restored data failed startup:\n${output}`)

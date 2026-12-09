@@ -63,8 +63,12 @@ export function pluginPackages(root) {
 export function ensureWorkspaceLinks(root, { dryRun = false } = {}) {
   const scopeDir = join(root, 'node_modules', '@dsh-wfxm')
   const results = []
-  for (const name of pluginPackages(root)) {
-    const packageDir = join(root, 'plugins', name)
+  const pluginsDir = join(root, 'plugins')
+  const names = readdirSync(pluginsDir)
+    .filter((name) => existsSync(join(pluginsDir, name, 'package.json')))
+    .sort()
+  for (const name of names) {
+    const packageDir = join(pluginsDir, name)
     const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'))
     const bundle = typeof pkg.name === 'string' ? pkg.name : `@dsh-wfxm/${name}`
     if (!bundle.startsWith('@dsh-wfxm/')) {

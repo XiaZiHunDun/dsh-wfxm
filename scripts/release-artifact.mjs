@@ -8,6 +8,8 @@
  *          [--commit HEAD] [--out artifacts/release] [--allow-dirty]
  *   node scripts/release-artifact.mjs verify --archive <tar.gz>
  *          [--checksum <SHA256SUMS>] [--extract-dir <dir>]
+ *   node scripts/release-artifact.mjs runtime --version <v> [--out dir]
+ *          [--commit HEAD] [--allow-dirty] [--skip-prod-install]
  *   node scripts/release-artifact.mjs smoke --archive <tar.gz>
  *          [--work-dir <dir>] [--skip-install]
  *
@@ -33,6 +35,8 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { realpathSync, readlinkSync } from 'node:fs'
+import { assembleRuntimeTree, missingRuntimeScriptImports } from './lib/runtime-package.mjs'
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 let repoRoot = defaultRepoRoot
@@ -60,6 +64,7 @@ function usage() {
     'usage:',
     '  release-artifact.mjs build --version <YYYY.MM.DD-N> [--commit HEAD] [--out dir] [--allow-dirty]',
     '  release-artifact.mjs verify --archive <file.tar.gz> [--checksum SHA256SUMS] [--extract-dir dir]',
+    '  release-artifact.mjs runtime --version <v> [--commit HEAD] [--out dir] [--allow-dirty]',
     '  release-artifact.mjs smoke --archive <file.tar.gz> [--work-dir dir] [--skip-install]',
   ].join('\n')
 }
@@ -84,6 +89,8 @@ function parseArgs(argv) {
     else if (arg === '--work-dir') options.workDir = resolve(next())
     else if (arg === '--allow-dirty') options.allowDirty = true
     else if (arg === '--skip-install') options.skipInstall = true
+    else if (arg === '--skip-prod-install') options.skipProdInstall = true
+    else if (arg === '--skip-build') options.skipBuild = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else throw new Error(`unknown argument: ${arg}`)
   }
@@ -110,13 +117,20 @@ function sha256File(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
 }
 
-function assertSafeMember(name) {
+function assertSafeMember(name, { runtime = false } = {}) {
   if (!name || name.startsWith('/') || name.includes('\\')) throw new Error(`unsafe archive path: ${name}`)
   const parts = name.split('/').filter(Boolean)
   if (parts.some((part) => part === '..')) throw new Error(`archive escapes extraction root: ${name}`)
-  if (parts.some((part) => FORBIDDEN_PARTS.has(part))) throw new Error(`forbidden path in source artifact: ${name}`)
+  const forbidden = runtime ? new Set(['.git', '.wfxm']) : FORBIDDEN_PARTS
+  if (parts.some((part) => forbidden.has(part))) throw new Error(`forbidden path in artifact: ${name}`)
+  // Do not match third-party lib/credentials directories. Actual local secret
+  // locations are repository/config roots, not arbitrary package source.
+  if (parts.includes('.env') || parts.includes('credentials')) {
+    const dependency = parts.includes('node_modules')
+    if (!dependency || parts.includes('.wfxm')) throw new Error(`credential-like path in artifact: ${name}`)
+  }
   if (FORBIDDEN_SUFFIXES.some((suffix) => name.endsWith(suffix))) {
-    throw new Error(`runtime/secret-like file in source artifact: ${name}`)
+    throw new Error(`runtime/secret-like file in artifact: ${name}`)
   }
 }
 
@@ -190,6 +204,96 @@ function build(options) {
   }
 }
 
+function runtime(options) {
+  repoRoot = options.repo
+  if (!VERSION_RE.test(options.version ?? '')) throw new Error('--version must match YYYY.MM.DD-N')
+  if (!options.allowDirty) {
+    const dirty = run('git', ['status', '--porcelain']).trim()
+    if (dirty !== '') throw new Error('working tree is dirty; commit changes first or pass --allow-dirty for a local test artifact')
+  }
+  const commit = run('git', ['rev-parse', `${options.commit}^{commit}`]).trim()
+  if (!options.skipBuild) run(process.execPath, ['scripts/build.mjs'], { cwd: repoRoot, timeout: 600_000 })
+
+  const outDir = options.out
+  mkdirSync(outDir, { recursive: true, mode: 0o700 })
+  const base = `dsh-wfxm-${options.version}`
+  const archive = join(outDir, `${base}-runtime.tar.gz`)
+  const staging = mkdtempSync(join(tmpdir(), 'wfxm-runtime-stage-'))
+  try {
+    const root = join(staging, base)
+    const assembled = assembleRuntimeTree(repoRoot, root, { version: options.version, commit })
+    const missingImports = missingRuntimeScriptImports(root)
+    if (missingImports.length > 0) throw new Error(`runtime script import closure incomplete: ${missingImports.join(', ')}`)
+    const missingBuild = assembled.plugins.filter((name) => !existsSync(join(root, 'plugins', name, 'lib', 'index.js')))
+    if (missingBuild.length > 0) throw new Error(`missing compiled plugin entries: ${missingBuild.join(', ')}`)
+
+    let dependencies = { installed: false }
+    if (!options.skipProdInstall) {
+      const pnpm = findPnpm()
+      const installOutput = run(pnpm.command, [
+        ...pnpm.prefix, 'install', '--prod', '--frozen-lockfile', '--node-linker=hoisted',
+      ], { cwd: root, timeout: 600_000 })
+      run(process.execPath, ['scripts/build.mjs', '--links-only'], { cwd: root, timeout: 120_000 })
+      // CLI shims are not used by systemd or the documented Node entrypoints.
+      // Removing them keeps the archive to regular files plus @dsh-wfxm links.
+      rmSync(join(root, 'node_modules/.bin'), { recursive: true, force: true })
+      rmSync(join(root, 'node_modules/.pnpm'), { recursive: true, force: true })
+      for (const name of assembled.plugins) {
+        rmSync(join(root, 'plugins', name, 'node_modules/.bin'), { recursive: true, force: true })
+      }
+      const dataDir = join(staging, 'data')
+      const dshStub = join(staging, 'dsh-stub')
+      writeFileSync(dshStub, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.2.1-rc.2; fi\nexit 0\n', { mode: 0o700 })
+      chmodSync(dshStub, 0o700)
+      const env = {
+        HOME: join(staging, 'home'),
+        DSH_HOME: join(staging, 'home', '.dsh'),
+        DSH_WFXM_DATA_DIR: dataDir,
+        DSH_WFXM_CHANNEL: 'loopback',
+        DSH_WFXM_FOREGROUND: 'rule',
+        DSH_WFXM_DSH_BIN: dshStub,
+      }
+      mkdirSync(env.HOME, { recursive: true, mode: 0o700 })
+      const check = run(process.execPath, ['scripts/serve.mjs', '--check'], { cwd: root, env, timeout: 300_000 })
+      if (!check.includes('[startup] 8/8')) throw new Error('runtime serve --check did not reach startup step 8')
+      dependencies = { installed: true, mode: 'prod-hoisted', serveCheck: '8/8', installTail: installOutput.trim().split('\n').slice(-3) }
+    }
+
+    const manifest = {
+      schema: 1,
+      kind: 'dsh-wfxm-runtime-release',
+      version: options.version,
+      commit,
+      artifactSchema: 1,
+      node: '>=24.9.0 (verified with 24.11.0; linux/x64 ABI 137)',
+      dsh: '0.2.1-rc.2 (external runtime prerequisite)',
+      platform: 'linux/x64',
+      dependencies,
+      plugins: assembled.plugins,
+    }
+    writeFileSync(join(root, 'release-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    run('tar', [
+      '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
+      '--format=gnu', '-czf', archive, '-C', staging, base,
+    ], { timeout: 600_000 })
+    const digest = sha256File(archive)
+    writeFileSync(join(outDir, `${base}-runtime.tar.gz.sha256`), `${digest}  ${basename(archive)}\n`, { mode: 0o600 })
+    writeFileSync(join(outDir, `${base}-runtime.manifest.json`), `${JSON.stringify(manifest, null, 2)}\n`)
+    console.log(JSON.stringify({ ok: true, archive, sha256: digest, commit, ...dependencies }, null, 2))
+    return { archive, digest, manifest }
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+}
+
+function assembledPluginLinkDirs(root) {
+  const plugins = join(root, 'plugins')
+  if (!existsSync(plugins)) return []
+  return readdirSync(plugins)
+    .map((name) => join(plugins, name, 'node_modules', '@dsh-wfxm'))
+    .filter((path) => existsSync(path))
+}
+
 function readChecksumFile(path, archive) {
   if (!path) return null
   const text = readFileSync(path, 'utf8')
@@ -202,7 +306,7 @@ function readChecksumFile(path, archive) {
 function listArchive(archive) {
   // Verbose listing includes the mode first. Reject symlinks/hardlinks/devices
   // before extraction so a hostile archive cannot point outside the root.
-  const output = run('tar', ['-tvzf', archive], { timeout: 120_000 })
+  const output = run('tar', ['--quoting-style=literal', '-tvzf', archive], { timeout: 120_000 })
   return output.split('\n').filter(Boolean)
 }
 
@@ -221,20 +325,40 @@ function verify(options) {
   if (expected && expected !== actual) throw new Error(`SHA256 mismatch: expected ${expected}, got ${actual}`)
   const members = listArchive(options.archive)
   const normalized = []
+  const runtimeByName = options.archive.includes('-runtime.tar.gz')
+    || members.some((line) => archiveMemberName(line).includes('/runtime-manifest.json'))
   for (const line of members) {
     const mode = line.slice(0, 1)
-    if (!['-', 'd'].includes(mode)) {
-      throw new Error(`archive may contain only regular files/directories, found ${mode}: ${line.slice(0, 240)}`)
-    }
     const member = archiveMemberName(line)
+    const linkTarget = line.includes(' -> ')
+      ? line.slice(line.indexOf(' -> ') + 4)
+      : line.includes(' link to ') ? line.slice(line.indexOf(' link to ') + 9) : null
     const name = member.replace(/^\.\//, '').replace(/\/$/, '')
-    if (!name) continue
     const withoutRoot = name.includes('/') ? name.slice(name.indexOf('/') + 1) : name
-    assertSafeMember(withoutRoot)
+    let normalizedLinkTarget = null
+    if (linkTarget && !linkTarget.startsWith('/')) {
+      normalizedLinkTarget = resolve('/', dirname(withoutRoot), linkTarget).replace(/^\//, '')
+    }
+    const safeInternalLink = mode === 'l' && runtimeByName
+      && /^(?:node_modules|plugins\/[^/]+\/node_modules)\/@dsh-wfxm\/[^/]+$/.test(withoutRoot)
+      && normalizedLinkTarget !== null
+      && !normalizedLinkTarget.startsWith('../') && normalizedLinkTarget !== '..'
+    if (safeInternalLink) {
+      // pnpm hoisted workspace links are relative and stay inside the release.
+      // Extracted real paths are checked again below.
+    } else if (!(runtimeByName && mode === 'h') && !['-', 'd'].includes(mode)) {
+      throw new Error(`archive may contain only regular files/directories${runtimeByName ? ', hardlinked files and internal workspace links' : ''}, found ${mode}: ${line.slice(0, 240)}`)
+    }
+    if (!name) continue
+    assertSafeMember(withoutRoot, { runtime: runtimeByName })
+    if (linkTarget && mode === 'h') {
+      const targetName = linkTarget.replace(/^\.\//, '')
+      const targetWithoutRoot = targetName.includes('/') ? targetName.slice(targetName.indexOf('/') + 1) : targetName
+      assertSafeMember(targetWithoutRoot, { runtime: runtimeByName })
+    } else if (linkTarget && !safeInternalLink) {
+      assertSafeMember(`${withoutRoot} -> ${linkTarget}`, { runtime: runtimeByName })
+    }
     normalized.push(withoutRoot)
-  }
-  for (const required of REQUIRED_FILES) {
-    if (!normalized.includes(required)) throw new Error(`archive missing required file: ${required}`)
   }
   if (!normalized.includes('release-manifest.json')) throw new Error('archive missing release-manifest.json')
 
@@ -252,17 +376,44 @@ function verify(options) {
     if (roots.length !== 1) throw new Error(`archive must have exactly one top-level directory, got ${roots.length}`)
     const root = join(extractDir, roots[0])
     const manifest = JSON.parse(readFileSync(join(root, 'release-manifest.json'), 'utf8'))
-    if (manifest.kind !== 'dsh-wfxm-source-release') throw new Error('unexpected release manifest kind')
-    for (const required of REQUIRED_FILES) {
-      const path = join(root, required)
-      if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`extracted file missing: ${required}`)
+    const kind = manifest.kind === 'dsh-wfxm-runtime-release' ? 'runtime' : 'source'
+    if (manifest.kind !== `dsh-wfxm-${kind}-release`) throw new Error('unexpected release manifest kind')
+    const required = kind === 'runtime'
+      ? [
+          'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'runtime-manifest.json', 'release.json',
+          'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/release.mjs',
+          'plugins/host/lib/index.js', 'plugins/gateway/lib/index.js', 'plugins/tasks/lib/index.js',
+          'plugins/feishu/lib/index.js', 'plugins/orchestrator/assets/frontdesk.sdk.patch.yml',
+        ]
+      : REQUIRED_FILES
+    for (const file of required) {
+      const path = join(root, file)
+      if (!existsSync(path) || !statSync(path).isFile()) throw new Error(`extracted file missing: ${file}`)
+    }
+    if (kind === 'runtime') {
+      const missing = missingRuntimeScriptImports(root)
+      if (missing.length > 0) throw new Error(`runtime imports missing after extraction: ${missing.join(', ')}`)
+      const linksDir = join(root, 'node_modules', '@dsh-wfxm')
+      if (!existsSync(linksDir)) throw new Error('runtime production dependency links are missing')
+      const linkDirs = [linksDir, ...assembledPluginLinkDirs(root)]
+      const rootReal = realpathSync(root)
+      for (const dir of linkDirs) {
+        if (!existsSync(dir)) continue
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name)
+          const target = readlinkSync(path)
+          if (target.startsWith('/')) throw new Error(`absolute workspace link: ${path} -> ${target}`)
+          if (!realpathSync(path).startsWith(`${rootReal}/`)) throw new Error(`workspace link escapes release: ${path}`)
+        }
+      }
     }
     console.log(JSON.stringify({
       ok: true,
+      kind,
       archive: options.archive,
       sha256: actual,
       checksumVerified: Boolean(expected),
-      files: manifest.files,
+      files: manifest.files ?? manifest.plugins?.length,
       commit: manifest.commit,
       root,
       retained: temporary === null,
@@ -337,6 +488,10 @@ function main() {
   }
   if (options.command === 'verify') {
     verify(options)
+    return 0
+  }
+  if (options.command === 'runtime') {
+    runtime(options)
     return 0
   }
   if (options.command === 'smoke') {

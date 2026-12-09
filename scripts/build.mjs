@@ -4,6 +4,7 @@
  *
  *   node scripts/build.mjs            # emit lib/
  *   node scripts/build.mjs --noEmit   # same traversal, typecheck only
+ *   node scripts/build.mjs --links-only  # repair root workspace links, no tsc
  *
  * CI runs the same two commands; packages are built in dependency order so a
  * clean checkout (no `lib/`) works on the first pass.
@@ -16,11 +17,16 @@ import { ensureWorkspaceLinks, packageConfig, packageTsc, pluginPackages } from 
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const noEmit = process.argv.includes('--noEmit')
+const linksOnly = process.argv.includes('--links-only')
 const failures = []
 
 // Root-level imports are used by verification scripts and some CLIs. Keep the
 // links in sync on every build instead of requiring a CI-specific shell step.
 ensureWorkspaceLinks(root)
+if (linksOnly) {
+  console.log('workspace links ok')
+  process.exit(0)
+}
 
 for (const name of pluginPackages(root)) {
   const tsc = packageTsc(root, name)

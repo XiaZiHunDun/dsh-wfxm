@@ -113,6 +113,7 @@ const SUITES = [
   { name: 'release', file: 'scripts/verify-release.mjs', ci: true },
   { name: 'artifact', file: 'scripts/verify-artifact.mjs', ci: true },
   { name: 'upgrade-safety', file: 'scripts/verify-upgrade-safety.mjs', ci: true },
+  { name: 'upgrade', file: 'scripts/verify-upgrade.mjs', ci: true },
   { name: 'eval-loop', file: 'scripts/verify-eval-loop.mjs', ci: true },
   { name: 'serve', file: 'scripts/verify-serve.mjs', ci: true },
   { name: 'service', file: 'scripts/verify-service.mjs', ci: true },
