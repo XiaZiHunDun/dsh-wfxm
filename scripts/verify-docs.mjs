@@ -45,6 +45,8 @@ const HISTORICAL = new Set([
   'docs/01-决策背景与现状.md',
   'docs/03-渠道选型.md',
   'docs/04-WFXM-资产盘点.md',
+  'docs/22-第七阶段闭环检查.md',
+  'docs/26-现状与切片变更记录.md',
 ])
 
 /** Only current-status docs are held to the registered suite count. */
@@ -101,8 +103,10 @@ for (const file of files) {
       inFence = !inFence
       return
     }
-    for (const match of line.matchAll(/\bDSH_WFXM_[A-Z0-9_]+\b/g)) {
-      if (!envVars.has(match[0])) envVars.set(match[0], at)
+    if (!HISTORICAL.has(rel)) {
+      for (const match of line.matchAll(/\bDSH_WFXM_[A-Z0-9_]+\b/g)) {
+        if (!envVars.has(match[0])) envVars.set(match[0], at)
+      }
     }
     if (inFence) return
     for (const match of line.matchAll(/\[([^\]]*)\]\(([^)\s]+)\)/g)) {
@@ -139,13 +143,13 @@ for (const [name, at] of envVars) {
 for (const file of files) {
   const rel = file.slice(root.length + 1)
   const lines = readFileSync(file, 'utf8').split('\n')
+  if (HISTORICAL.has(rel)) continue
   lines.forEach((line, index) => {
     for (const match of line.matchAll(/\bnode\s+(scripts\/[\w./-]+\.mjs)/g)) {
       if (!existsSync(join(root, match[1]))) {
         problems.push(`${rel}:${index + 1}: missing script ${match[1]}`)
       }
     }
-    if (HISTORICAL.has(rel)) return
     for (const match of line.matchAll(/\bpnpm\s+([a-z][\w:-]*)/g)) {
       const name = match[1]
       if (PNPM_SKIP.has(name)) continue

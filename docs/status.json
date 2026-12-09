@@ -222,7 +222,6 @@
         "plugins/svcops/src/patrol.ts",
         "plugins/svcops/src/routing.ts",
         "scripts/eval/nightly.mjs",
-        "deploy/systemd/dsh-wfxm-eval.timer",
         "scripts/lib/notify-spool.mjs",
         "scripts/health-alert.mjs",
         "scripts/serve.mjs"

@@ -214,7 +214,7 @@ await check('deploy-user creates private dirs and keeps an edited env', async ()
   assert(existsSync(envPath), 'serve.env missing')
   assert((statSync(configDir).mode & 0o777) === 0o700, 'config dir is not 0700')
   assert((statSync(envPath).mode & 0o777) === 0o600, 'serve.env is not 0600')
-  assert((statSync(join(dataRoot, 'releases')).mode & 0o777) === 0o700, 'releases is not 0700')
+  assert((statSync(join(dataRoot, 'app')).mode & 0o777) === 0o700, 'app dir is not 0700')
   writeFileSync(envPath, `${readFileSync(envPath, 'utf8')}# owner edit\n`)
   const second = spawnSync(process.execPath, [deployUser, '--home', home], {
     cwd: repoRoot,

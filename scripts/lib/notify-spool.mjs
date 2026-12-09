@@ -1,7 +1,7 @@
 /**
  * 跨用户通知队列（P7-5）：发布门禁失败 → owner 飞书。
  *
- * 权限边界决定了不能让 `release.mjs` 直接发飞书：
+ * 权限边界决定了无凭据的维护/发布子进程不应直接发飞书：
  * - `release prepare` 以发布用户（ailearn）运行，读不到 `/etc/dsh-wfxm/env`
  *   里的飞书凭据，也不能写 0600 的 `ops.sqlite`；
  * - `scripts/health-alert.mjs` 以服务用户（dshwfxm）运行，凭据与 chat 都在它这边。

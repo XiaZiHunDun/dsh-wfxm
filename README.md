@@ -4,8 +4,8 @@
 飞书长连接是主通道，面向自有服务器，覆盖对话、项目任务、审批、运维巡检、提醒与知识记忆。
 
 - **执行内核**：dsh；本仓以 TypeScript 插件实现网关、治理、任务、知识和运维能力。
-- **部署形态**：当前推荐 Linux 用户级 supervisor；可选 systemd 加固、蓝绿发布与 Docker Compose 核心体验。
-- **尚未提供**：完整宿主机能力的一键 Docker 部署、Windows 原生支持、微信通道、托管云服务。
+- **部署形态**：只保障 **源码部署** 与 **GitHub Release 运行时包部署**；使用 Linux 用户级 supervisor，不需要 root。
+- **暂不提供**：Docker/Compose、systemd/polkit 安装器、自动蓝绿升级、Windows 原生支持、微信通道、托管云服务。
 - **项目状态**：核心能力已在 owner 的生产环境使用，但开源首次安装与版本化制品仍在完善，但这不等于已完成所有平台的通用安装验收；见 [开源部署方案](docs/30-开源部署与首次安装方案.md)。
 
 > AI 编码工具先读 [AGENTS.md](AGENTS.md)；接手开发先读 [docs/00-接续指南.md](docs/00-接续指南.md)。
@@ -20,7 +20,7 @@
 | dsh | `0.2.1-rc.2`；其他版本可能存在 profile 或插件 API 差异 |
 | 渠道 | 飞书自建应用，长连接；`loopback` 仅用于无渠道安装/启动冒烟 |
 | 模型 | 由 dsh 支持的模型供应商与凭据配置；预检不会验证模型调用 |
-| 可选能力 | systemd/svcops、浏览器、LSP、邮件、日历、RAG 等需各自额外配置 |
+| 可选能力 | svcops 的 systemd/Docker 查询、浏览器、LSP、邮件、日历、RAG 等需各自额外配置，不是基础部署前提 |
 
 Linux ARM64、Debian、macOS 与其他 Node 版本尚未形成完整支持结论。
 
@@ -93,20 +93,15 @@ node scripts/serve.mjs --check
 看到八步自检通过，说明源码、插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。
 `loopback` 没有真实入站，`rule` 不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
 
-### 可选：Docker Compose 核心版
+### 可选：GitHub Release 运行时包
 
-已有 Docker 与 Compose 时，可直接构建一个含 Node、生产依赖、固定 dsh 和编译插件的非 root 镜像：
+不想在服务器安装 pnpm/编译工具时，可从 GitHub Release 下载
+`dsh-wfxm-<version>-runtime.tar.gz`。它包含编译产物和生产依赖，但仍需 Node 24 与 dsh
+`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后直接执行 `install-profiles`、
+`doctor`、`serve --check` 和 `service`，无需 `pnpm install` 或 `pnpm build`。
 
-```bash
-cp deploy/docker/compose.env.example .env
-docker compose up -d --build
-docker compose ps
-```
-
-默认数据保存在命名卷，根文件系统只读、`cap_drop: ALL`、不发布端口、不挂载 Docker socket，
-并以 `loopback/rule` 启动。它适合空卷体验和备份/恢复演练；**不默认支持**宿主机 systemd/svcops、
-Docker、浏览器、LSP、项目 worktree 和 Web 控制台。真实飞书/模型配置、备份、镜像升级/回滚及
-能力边界见 [部署手册 §6.3](docs/16-部署与运行.md)。
+完整下载、校验、解包与升级步骤见 [部署手册 §1.2 和 §六](docs/16-部署与运行.md)。
+runtime 包按 linux/x64 与构建时 Node ABI 提供；其他平台请使用源码部署。
 
 ## 正式使用：用户级部署 + 飞书
 
@@ -152,8 +147,8 @@ node scripts/service.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
 ```
 
 supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
-按 [部署手册 §1.1](docs/16-部署与运行.md) 配置用户级 cron；需要沙箱、journald 和系统级备份时，
-再评估可选 systemd 加固路径。
+按 [部署手册 §1.3](docs/16-部署与运行.md) 配置用户级 cron。基础部署不安装系统级服务、
+journald 配置或备份 timer；备份可用用户 cron 或外部调度器执行。
 
 ### 4. 绑定第一个飞书用户
 
@@ -186,7 +181,7 @@ node scripts/verify-live.mjs --matrix
 `--dry-run` 只使用假 Feishu client 走 host/outbox/transport 路径，不能替代真实消息和人工观感。
 固定回归项与改动面映射见 [发布验收模型](docs/06-风险与待验证.md) §六。
 
-## 备份、升级与发布
+## 备份、升级与 Release
 
 ```bash
 # 显式指定数据目录与输出目录；先执行 --help 可查看全部参数。
@@ -197,24 +192,13 @@ node scripts/backup.mjs \
 node scripts/restore-drill.mjs --archive <backup.tar.gz>
 ```
 
-- 升级前必须备份数据库；含迁移的版本不能只靠切回旧代码回滚，旧版本可能无法读取新 schema。
-- 蓝绿发布、`release.json`、tag 与回滚步骤见 [部署手册 §六](docs/16-部署与运行.md)。
-- `release-artifact.mjs` 可从固定 git commit 生成**源码发布包**、SHA256 和 manifest：
-
-  ```bash
-  node scripts/release-artifact.mjs build --version 2026.12.08-1
-  node scripts/release-artifact.mjs verify \
-    --archive artifacts/release/dsh-wfxm-2026.12.08-1-source.tar.gz \
-    --checksum artifacts/release/dsh-wfxm-2026.12.08-1-source.tar.gz.sha256
-  ```
-
-  正式构建要求工作区干净且 commit 可追溯；`--allow-dirty` 只用于本地测试。制品不包含
-  `node_modules`、构建产物、数据库、`.env`、`.wfxm` 或未跟踪文件，目标机仍需按“快速开始”
-  安装锁定依赖并构建。`smoke --archive <tar.gz>` 可执行解包、安装、构建和隔离 doctor，
-  但会联网下载依赖；`--skip-install` 只验证已有源码树的后续步骤。
-- 本机蓝绿 `release prepare` 面向已有 checkout 和依赖树，与上述源码制品是两种形态。
-  统一 upgrade、自动备份回滚、含生产依赖的运行时包仍在完善，见
-  [开源部署方案 P1](docs/30-开源部署与首次安装方案.md)。
+- 升级前必须停服并备份；Release 部署请解压到新的版本目录，再对新目录执行 doctor 和八步检查。
+- 含迁移的版本**不能只靠切回旧代码回滚**；旧版本无法接受新 schema 时，需要恢复匹配的升级前备份。
+- 当前不提供自动蓝绿切换、`upgrade.mjs` 或系统级安装器；完整步骤见 [部署手册 §六](docs/16-部署与运行.md)。
+- 维护者可用 `release-artifact.mjs` 生成源码包、含生产依赖的 runtime 包、SHA256 和 manifest；
+  推送 `vYYYY.MM.DD-N` tag 后由 GitHub Actions 构建并上传 Release 资产。详见
+  [部署手册 §6.1](docs/16-部署与运行.md)。
+- 应用备份不是完整的用户目录镜像；dsh profile/凭据、workspace 等需另行做停服后的目录级备份。
 
 ## 开发与验证
 

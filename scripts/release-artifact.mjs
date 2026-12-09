@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Reproducible source-release artifacts for open-source distribution
- * (docs/30 P1). This is separate from `release.mjs prepare`, which creates a
- * local blue-green directory including a dependency tree.
+ * Reproducible source and runtime artifacts for GitHub Release distribution
+ * (docs/30). The archive is an ordinary extracted release directory; there is
+ * no blue-green `current` symlink or in-place self-upgrade orchestration.
  *
  *   node scripts/release-artifact.mjs build --version 2026.12.08-1
  *          [--commit HEAD] [--out artifacts/release] [--allow-dirty]
@@ -234,7 +234,7 @@ function runtime(options) {
         ...pnpm.prefix, 'install', '--prod', '--frozen-lockfile', '--node-linker=hoisted',
       ], { cwd: root, timeout: 600_000 })
       run(process.execPath, ['scripts/build.mjs', '--links-only'], { cwd: root, timeout: 120_000 })
-      // CLI shims are not used by systemd or the documented Node entrypoints.
+      // CLI shims are not used by the documented Node entrypoints.
       // Removing them keeps the archive to regular files plus @dsh-wfxm links.
       rmSync(join(root, 'node_modules/.bin'), { recursive: true, force: true })
       rmSync(join(root, 'node_modules/.pnpm'), { recursive: true, force: true })
@@ -381,7 +381,7 @@ function verify(options) {
     const required = kind === 'runtime'
       ? [
           'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'runtime-manifest.json', 'release.json',
-          'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/release.mjs',
+          'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/service.mjs',
           'plugins/host/lib/index.js', 'plugins/gateway/lib/index.js', 'plugins/tasks/lib/index.js',
           'plugins/feishu/lib/index.js', 'plugins/orchestrator/assets/frontdesk.sdk.patch.yml',
         ]

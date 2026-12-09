@@ -3,8 +3,8 @@
   "assets": [
     {
       "id": "agent.instructions",
-      "version": 4,
-      "hash": "4894d02478b8bfc36333a0233e47b5a61a1270b56ca2bd384909b63c5a579c52"
+      "version": 5,
+      "hash": "47040dabf290812c17dc41aef27f41829ba304211f68b37ac2b440ab31cf67a2"
     },
     {
       "id": "frontdesk.decision",

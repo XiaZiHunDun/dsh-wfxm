@@ -1,0 +1,91 @@
+name: Release assets
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  artifacts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Validate version and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]+$ ]]; then
+            echo "release tag must look like vYYYY.MM.DD-N, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Install and build
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/build.mjs
+
+      - name: Build source and runtime archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release
+          node scripts/release-artifact.mjs build \
+            --version "$VERSION" --commit "$GITHUB_SHA" --out artifacts/release
+          node scripts/release-artifact.mjs runtime \
+            --version "$VERSION" --commit "$GITHUB_SHA" --out artifacts/release
+
+      - name: Verify archives and generate combined checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          for archive in artifacts/release/*.tar.gz; do
+            node scripts/release-artifact.mjs verify \
+              --archive "$archive" --checksum "$archive.sha256"
+          done
+          (
+            cd artifacts/release
+            sha256sum ./*.tar.gz > SHA256SUMS
+          )
+          cat artifacts/release/SHA256SUMS
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(
+            artifacts/release/*.tar.gz
+            artifacts/release/*.sha256
+            artifacts/release/*.manifest.json
+            artifacts/release/SHA256SUMS
+          )
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --verify-tag \
+              --title "dsh-wfxm $GITHUB_REF_NAME" \
+              --generate-notes \
+              "${assets[@]}"
+          fi

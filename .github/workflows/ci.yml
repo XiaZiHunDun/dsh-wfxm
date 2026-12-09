@@ -54,5 +54,5 @@ jobs:
       - run: node scripts/build.mjs
       - run: node scripts/build.mjs --noEmit
 
-      # Host-only suites (credentials, systemd, docker, live ops DB) are skipped.
+      # Host-only suites (real credentials, live Feishu/ops DB) are skipped.
       - run: node scripts/verify-all.mjs --ci

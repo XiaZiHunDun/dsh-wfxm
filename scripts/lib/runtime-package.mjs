@@ -30,9 +30,6 @@ const SCRIPT_ENTRIES = [
   'attachments.mjs',
   'media.mjs',
   'health-alert.mjs',
-  'release.mjs',
-  'upgrade.mjs',
-  'upgrade-preflight.mjs',
   'projects.mjs',
   'tools.mjs',
   'trace.mjs',
@@ -81,8 +78,8 @@ function relativeImportDependencies(sourceRoot, file) {
 export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } = {}) {
   mkdirSync(targetRoot, { recursive: true, mode: 0o700 })
   for (const file of ROOT_FILES) copyFile(sourceRoot, targetRoot, file)
-  for (const dir of ['deploy', 'config']) {
-    if (existsSync(join(sourceRoot, dir))) cpSync(join(sourceRoot, dir), join(targetRoot, dir), { recursive: true })
+  if (existsSync(join(sourceRoot, 'config'))) {
+    cpSync(join(sourceRoot, 'config'), join(targetRoot, 'config'), { recursive: true })
   }
   copyFile(sourceRoot, targetRoot, 'docs/16-部署与运行.md')
   copyFile(sourceRoot, targetRoot, 'docs/30-开源部署与首次安装方案.md')
@@ -132,10 +129,6 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
     service: 'node scripts/service.mjs',
     backup: 'node scripts/backup.mjs',
     'restore:drill': 'node scripts/restore-drill.mjs',
-    release: 'node scripts/release.mjs',
-    'release:migrations': 'node scripts/release.mjs migrations',
-    'upgrade': 'node scripts/upgrade.mjs',
-    'upgrade:preflight': 'node scripts/upgrade-preflight.mjs',
   }
   pkg.private = true
   pkg.dshWfxmRuntime = {

@@ -1,7 +1,7 @@
 /**
  * `/eval` 硬门禁开关（P2-4）：观察期截止前 advisory，之后默认硬门禁。
  *
- * `scripts/eval/snapshot.mjs` 与 `scripts/release.mjs` 共用同一判定，
+ * `scripts/eval/snapshot.mjs` 与相关测评流程共用同一判定，
  * 避免观察期日期与环境变量口径在两处漂移。
  */
 export const EVAL_HARD_GATE_AFTER = Date.parse('2026-12-08T00:00:00+08:00')

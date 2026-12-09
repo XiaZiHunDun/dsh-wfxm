@@ -248,6 +248,8 @@ export function resolveTaskCompaction(
   if (thresholdRatio !== undefined && thresholdRatio > 0 && thresholdRatio <= 1) merged.thresholdRatio = thresholdRatio
   const retainRatio = finiteNumber(env.DSH_WFXM_TASK_COMPACT_RETAIN_RATIO) ?? base?.retainRatio
   if (retainRatio !== undefined && retainRatio > 0 && retainRatio <= 1) merged.retainRatio = retainRatio
+  // Reads DSH_WFXM_TASK_COMPACT_RETAIN_TOKENS,
+  // DSH_WFXM_TASK_COMPACT_HEADROOM_TOKENS and DSH_WFXM_TASK_COMPACT_MAX_TOKENS.
   for (const key of ['retainTokens', 'headroomTokens', 'maxTokens'] as const) {
     const value = finiteNumber(env[`DSH_WFXM_TASK_COMPACT_${key.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`]) ?? base?.[key]
     if (value !== undefined && Number.isInteger(value) && value > 0) merged[key] = value

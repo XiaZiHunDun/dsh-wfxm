@@ -7,7 +7,7 @@
  * chat, then stays quiet for a cooldown so a crash loop does not spam.
  *
  * P7-5: the same timer drains `<release root>/notify/` — release-gate failures
- * are queued by `release.mjs` (which runs without Feishu credentials) and sent
+ * may be queued by maintenance jobs (which run without Feishu credentials) and sent
  * here on the next tick.
  *
  * Exported pieces are dependency-injected so the unit test never touches

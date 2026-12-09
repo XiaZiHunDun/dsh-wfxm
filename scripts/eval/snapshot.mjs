@@ -9,7 +9,7 @@
  * - 找不到：保留已有快照；确实没有才写 `source: "unavailable"`，绝不伪造通过。
  * - 门禁模式：默认按 `EVAL_HARD_GATE` / 观察期截止（2026-12-08）判定；硬门禁时
  *   不传 `--advisory`，gate 未通过或引擎不可用都以非 0 退出，`release prepare` 会阻断。
- * - `release.mjs prepare` 会调用本脚本；advisory 期失败只告警。
+ * - 发布前测评可手动调用本脚本；advisory 期失败只告警。
  */
 
 import { execFileSync } from 'node:child_process'

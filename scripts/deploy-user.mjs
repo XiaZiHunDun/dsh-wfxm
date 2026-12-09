@@ -31,7 +31,7 @@ const directories = [
   configDir,
   join(configDir, 'credentials'),
   dataRoot,
-  join(dataRoot, 'releases'),
+  join(dataRoot, 'app'),
   join(dataRoot, 'data'),
 ]
 
@@ -94,7 +94,7 @@ process.stdout.write(
     '',
     'next steps:',
     `  1) put Feishu credentials under ${join(configDir, 'credentials')} and uncomment the paths in serve.env`,
-    `  2) publish a release into ${dataRoot}: node scripts/release.mjs prepare --root ${dataRoot} ...`,
+    `  2) extract the source/runtime release of this checkout under ${join(dataRoot, 'app')} (skip if using this source checkout)`,
     `  3) start: ${startCommand}`,
     `  4) optional boot start (crontab -e): ${cronLine}`,
     '',

@@ -31,7 +31,7 @@ logs/
 # 评测运行记录（A6 归档物，含执行环境信息，不入库）
 bench/results/
 
-# release prepare 生成的安装清单（含本机路径/依赖信息，不属于源码）
+# 解包后的 runtime 发行标记（含构建 commit/时间，不属于源码）
 release.json
 # 本地生成的发布制品与校验文件
 artifacts/
