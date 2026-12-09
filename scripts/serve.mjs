@@ -2,7 +2,7 @@
  * Production entry (docs/16): one long-running process, no browser, no human.
  *
  *   node scripts/serve.mjs            # start (Feishu long connection + worker + outbox)
- *   node scripts/serve.mjs --check    # run all eight startup steps, then exit 0
+ *   node scripts/serve.mjs --check [--env-file PATH]  # eight startup steps, then exit 0
  *
  * Composition only — the same modules the dev harnesses use, wired once:
  *   ① ingest → orchestrator foreground → ⑤ worker → executor → Verifier
@@ -22,7 +22,8 @@
 
 import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { loadEnvFile } from './lib/env-file.mjs'
 
 import { createDshExecutor, createExpertExecutor } from '@dsh-wfxm/executor'
 import { createChangeStore } from '@dsh-wfxm/changes'
@@ -121,7 +122,29 @@ import {
 // better-sqlite3 / dsh both break when Trae injects an old libstdc++ path.
 delete process.env.LD_LIBRARY_PATH
 
-const checkOnly = process.argv.includes('--check')
+const args = process.argv.slice(2)
+const checkOnly = args.includes('--check')
+const envFileIndex = args.indexOf('--env-file')
+const envFileArgument = envFileIndex === -1
+  ? args.find((arg) => arg.startsWith('--env-file='))
+  : null
+const envFile = envFileIndex !== -1
+  ? args[envFileIndex + 1]
+  : envFileArgument?.slice('--env-file='.length)
+if (envFile !== undefined) {
+  if (!envFile) {
+    console.error('serve: --env-file needs a path')
+    process.exit(2)
+  }
+  const resolvedEnvFile = resolve(envFile)
+  if (!existsSync(resolvedEnvFile)) {
+    console.error(`serve: env file not found: ${resolvedEnvFile}`)
+    process.exit(2)
+  }
+  // Explicit operator intent only; unlike service/doctor, serve does not
+  // auto-load ~/.config. Current process env wins over file values.
+  Object.assign(process.env, loadEnvFile(resolvedEnvFile), process.env)
+}
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 /** docs/25 I-5c: how often pending install proposals are turned into cards. */
 const CAPABILITY_APPROVAL_SCAN_MS = 15_000

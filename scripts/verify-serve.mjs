@@ -135,6 +135,42 @@ await check('--check 八步全过，readiness 与锁被清理', async () => {
   return 'steps 1-8'
 })
 
+await check('--check --env-file 加载隔离数据目录与 loopback 配置', async () => {
+  const dataDir = tempDir('env-file')
+  const configDir = tempDir('env-config')
+  const envPath = join(configDir, 'serve.env')
+  writeFileSync(envPath, [
+    `DSH_WFXM_DATA_DIR=${dataDir}`,
+    `DSH_WFXM_CHANNEL=loopback`,
+    `DSH_WFXM_FOREGROUND=rule`,
+    `DSH_WFXM_DSH_BIN=${dshStub}`,
+    '',
+  ].join('\n'), { mode: 0o600 })
+  const env = { ...baseEnv }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('DSH_WFXM_')) delete env[key]
+  }
+  const run = runServe(['--check', '--env-file', envPath], env)
+  const { code } = await run.done
+  const out = run.output()
+  assert(code === 0, `exit=${code}\n${out}`)
+  assert(out.includes(`"dataDir":"${dataDir}"`), `did not use env-file dataDir\n${out}`)
+  assert(out.includes('channel loopback'), `did not use env-file channel\n${out}`)
+  assert(existsSync(join(dataDir, 'ops.sqlite')), 'database not created in env-file dataDir')
+})
+
+await check('--check --env-file 不存在时拒绝启动，不回退默认配置', async () => {
+  const missing = join(tempDir('missing-env'), 'absent.env')
+  const run = runServe(['--check', '--env-file', missing], envFor(tempDir('missing-env-data')))
+  const { code } = await run.done
+  const out = run.output()
+  // Node 24 preflights --env-file even after the script path and exits 9 for
+  // a missing file before this module runs; older/newer hosts may reach our
+  // explicit check and exit 2. Both refuse before opening the database.
+  assert(code === 9 || code === 2, `expected refusal exit 9 or 2, got ${code}\n${out}`)
+  assert(out.includes('not found'), `missing-file error not explicit\n${out}`)
+})
+
 // ---- 2. 迁移真的落库 ---------------------------------------------------------------
 
 await check('H4：serve 把全局停止文件传给 host 并在恢复步记录状态', async () => {
