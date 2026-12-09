@@ -11,11 +11,12 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  existsSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assembleRuntimeTree, missingRuntimeScriptImports } from './lib/runtime-package.mjs'
+import { assembleRuntimeTree, missingRuntimeScriptImports, removeDependencyBinDirectories } from './lib/runtime-package.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const script = join(root, 'scripts', 'release-artifact.mjs')
@@ -263,6 +264,28 @@ try {
     const pkg = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'))
     assert(!('verify:all' in pkg.scripts), 'development scripts removed')
     equal(pkg.dshWfxmRuntime.kind, 'dsh-wfxm-runtime', 'runtime marker')
+  })
+
+  check('runtime bin cleanup removes nested shims and does not follow workspace links', () => {
+    const tree = temp('nested-bin')
+    const external = temp('linked-target')
+    const bins = [
+      join(tree, 'node_modules/.bin'),
+      join(tree, 'node_modules/@deepseek-ai/dsh-subprocess-local/node_modules/.bin'),
+      join(tree, 'plugins/calendar/node_modules/.bin'),
+    ]
+    for (const bin of bins) {
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(join(bin, 'cordis'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    }
+    mkdirSync(join(external, 'node_modules/.bin'), { recursive: true })
+    writeFileSync(join(external, 'node_modules/.bin/keep'), 'keep')
+    mkdirSync(join(tree, 'plugins'), { recursive: true })
+    symlinkSync(external, join(tree, 'plugins/gateway'), 'dir')
+    const removed = removeDependencyBinDirectories(tree)
+    equal(removed, 3, 'root, nested and plugin bin directories removed')
+    for (const bin of bins) assert(!existsSync(bin), `still exists: ${bin}`)
+    assert(existsSync(join(external, 'node_modules/.bin/keep')), 'external link target must not be traversed')
   })
 
   check('runtime verifier rejects escaping workspace symlink and accepts internal links', () => {

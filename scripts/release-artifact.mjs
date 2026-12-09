@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, readlinkSync } from 'node:fs'
-import { assembleRuntimeTree, missingRuntimeScriptImports } from './lib/runtime-package.mjs'
+import { assembleRuntimeTree, missingRuntimeScriptImports, removeDependencyBinDirectories } from './lib/runtime-package.mjs'
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 let repoRoot = defaultRepoRoot
@@ -234,13 +234,14 @@ function runtime(options) {
         ...pnpm.prefix, 'install', '--prod', '--frozen-lockfile', '--node-linker=hoisted',
       ], { cwd: root, timeout: 600_000 })
       run(process.execPath, ['scripts/build.mjs', '--links-only'], { cwd: root, timeout: 120_000 })
-      // CLI shims are not used by the documented Node entrypoints.
-      // Removing them keeps the archive to regular files plus @dsh-wfxm links.
-      rmSync(join(root, 'node_modules/.bin'), { recursive: true, force: true })
+      // CLI shims are not used by the documented Node entrypoints. pnpm may
+      // create nested node_modules/.bin links inside third-party packages too
+      // (for example dsh-subprocess-local -> cordis), and those relative links
+      // are not part of the supported runtime contract. Walk the real tree,
+      // never following @dsh-wfxm workspace directory links.
       rmSync(join(root, 'node_modules/.pnpm'), { recursive: true, force: true })
-      for (const name of assembled.plugins) {
-        rmSync(join(root, 'plugins', name, 'node_modules/.bin'), { recursive: true, force: true })
-      }
+      const removedBinDirs = removeDependencyBinDirectories(root)
+      if (removedBinDirs === 0) throw new Error('runtime tree has no node_modules/.bin directories to clean')
       const dataDir = join(staging, 'data')
       const dshStub = join(staging, 'dsh-stub')
       writeFileSync(dshStub, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.2.1-rc.2; fi\nexit 0\n', { mode: 0o700 })

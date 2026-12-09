@@ -7,7 +7,30 @@
  * fixtures. Relative script imports are followed to their dependency closure.
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
+
+/**
+ * Remove dependency CLI shims throughout the real runtime tree. pnpm can put
+ * node_modules/.bin links inside third-party packages as well as the root.
+ * Symlinked workspace directories are not followed.
+ */
+export function removeDependencyBinDirectories(root) {
+  let removed = 0
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+      const path = join(directory, entry.name)
+      if (entry.name === '.bin' && basename(directory) === 'node_modules') {
+        rmSync(path, { recursive: true, force: true })
+        removed += 1
+        continue
+      }
+      visit(path)
+    }
+  }
+  visit(root)
+  return removed
+}
 
 const ROOT_FILES = [
   'package.json',
