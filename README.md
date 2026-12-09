@@ -4,8 +4,8 @@
 飞书长连接是主通道，面向自有服务器，覆盖对话、项目任务、审批、运维巡检、提醒与知识记忆。
 
 - **执行内核**：dsh；本仓以 TypeScript 插件实现网关、治理、任务、知识和运维能力。
-- **部署形态**：当前推荐 Linux 用户级 supervisor；可选 systemd 加固与蓝绿发布。
-- **尚未提供**：一键 Docker 部署、Windows 原生支持、微信通道、托管云服务。
+- **部署形态**：当前推荐 Linux 用户级 supervisor；可选 systemd 加固、蓝绿发布与 Docker Compose 核心体验。
+- **尚未提供**：完整宿主机能力的一键 Docker 部署、Windows 原生支持、微信通道、托管云服务。
 - **项目状态**：核心能力已在 owner 的生产环境使用，但开源首次安装与版本化制品仍在完善，但这不等于已完成所有平台的通用安装验收；见 [开源部署方案](docs/30-开源部署与首次安装方案.md)。
 
 > AI 编码工具先读 [AGENTS.md](AGENTS.md)；接手开发先读 [docs/00-接续指南.md](docs/00-接续指南.md)。
@@ -92,6 +92,21 @@ node scripts/serve.mjs --check
 
 看到八步自检通过，说明源码、插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。
 `loopback` 没有真实入站，`rule` 不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
+
+### 可选：Docker Compose 核心版
+
+已有 Docker 与 Compose 时，可直接构建一个含 Node、生产依赖、固定 dsh 和编译插件的非 root 镜像：
+
+```bash
+cp deploy/docker/compose.env.example .env
+docker compose up -d --build
+docker compose ps
+```
+
+默认数据保存在命名卷，根文件系统只读、`cap_drop: ALL`、不发布端口、不挂载 Docker socket，
+并以 `loopback/rule` 启动。它适合空卷体验和备份/恢复演练；**不默认支持**宿主机 systemd/svcops、
+Docker、浏览器、LSP、项目 worktree 和 Web 控制台。真实飞书/模型配置、备份、镜像升级/回滚及
+能力边界见 [部署手册 §6.3](docs/16-部署与运行.md)。
 
 ## 正式使用：用户级部署 + 飞书
 
