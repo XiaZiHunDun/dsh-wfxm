@@ -21,7 +21,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { applyModelBlock, readModelBlock } from './lib/profile-patch.mjs'
+import {
+  CREDENTIALS_BLOCK_BEGIN,
+  applyCredentialsBlock,
+  applyModelBlock,
+  readModelBlock,
+} from './lib/profile-patch.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const setupScript = join(root, 'scripts', 'setup.mjs')
@@ -182,6 +187,18 @@ try {
     equal(applyModelBlock(second, { provider: 'p', model: 'm2' }), second, 'idempotent')
   })
 
+  check('credentials block enables the local store without touching user entries', () => {
+    const empty = '# profile layer\n[]\n'
+    const first = applyCredentialsBlock(empty)
+    assert(first.includes(CREDENTIALS_BLOCK_BEGIN), 'managed marker written')
+    assert(first.includes('- id: credentials\n  disabled: false'), 'credentials enabled')
+    assert(!first.includes('\n[]\n'), 'empty document placeholder is removed')
+    equal(applyCredentialsBlock(first), first, 'idempotent')
+
+    const handwritten = '# profile layer\n- id: credentials\n  disabled: false\n'
+    equal(applyCredentialsBlock(handwritten), handwritten, 'hand-written entry is left untouched')
+  })
+
   check('--manifest lists every stage as JSON', () => {
     const fixture = makeFixture('manifest')
     const result = run(fixture, ['--manifest'])
@@ -226,6 +243,8 @@ try {
     const headless = readFileSync(join(fixture.dshHome, 'profiles', 'headless', 'cordis.patch.yml'), 'utf8')
     equal(readModelBlock(sdk).model, answers.models.frontdesk.model, 'sdk role')
     equal(readModelBlock(headless).model, answers.models.task.model, 'headless role')
+    assert(headless.includes(CREDENTIALS_BLOCK_BEGIN), 'headless local credentials enabled')
+    assert(!sdk.includes(CREDENTIALS_BLOCK_BEGIN), 'sdk keeps its shipped credentials setting')
     assert(existsSync(join(fixture.configDir, 'credentials', 'feishu.json')), 'Feishu bot written')
     const refs = readFileSync(join(fixture.configDir, 'credentials', 'credentials.yaml'), 'utf8')
     assert(refs.includes('MINIMAX_API_KEY'), 'media ref stored')
@@ -241,7 +260,9 @@ try {
     const second = run(fixture, ['--non-interactive', '--answers', fixture.answers, '--json'])
     equal(second.status, 0, `second run: ${second.stderr}`)
     equal(readFileSync(file, 'utf8'), before, 'profile patch unchanged')
-    equal((readFileSync(file, 'utf8').match(/wfxm managed/g) ?? []).length, 2, 'still one block')
+    const text = readFileSync(file, 'utf8')
+    equal((text.match(/wfxm managed: agent-default-model/g) ?? []).length, 2, 'one model block')
+    equal((text.match(/wfxm managed: local credentials/g) ?? []).length, 2, 'one credentials block')
     equal(stage(parse(second), 'feishu').status, 'skipped', 'configured Feishu skipped')
   })
 
@@ -257,6 +278,17 @@ try {
     equal(stage(report, 'models').status, 'ok', 'models ok')
     assert(readFileSync(fixture.yamlFile, 'utf8').includes('deepseek-chat'), 'model written')
     assert(!readFileSync(fixture.yamlFile, 'utf8').includes('cli_'), 'Feishu untouched')
+  })
+
+  check('a bare dsh command is pinned to the resolved absolute path', () => {
+    const fixture = makeFixture('pin-dsh')
+    writeAnswers(fixture)
+    fixture.env.DSH_WFXM_DSH_BIN = 'dsh'
+    fixture.env.PATH = `${dirname(fixture.dsh)}:${fixture.env.PATH ?? ''}`
+    const result = run(fixture, ['--non-interactive', '--answers', fixture.answers, '--json'])
+    equal(result.status, 0, `pinned run: ${result.stdout}\n${result.stderr}`)
+    const envText = readFileSync(fixture.envFile, 'utf8')
+    assert(envText.includes(`DSH_WFXM_DSH_BIN=${fixture.dsh}`), `serve.env pins ${fixture.dsh}`)
   })
 } finally {
   for (const dir of temps) {

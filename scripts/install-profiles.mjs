@@ -10,12 +10,14 @@
  * It does not call a model, install npm packages, or overwrite profile patches.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
+import { resolveExecutable } from './lib/executable.mjs'
+import { applyCredentialsBlock } from './lib/profile-patch.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -50,6 +52,26 @@ function parseArgs(argv) {
   return options
 }
 
+/**
+ * Fresh headless profiles disable the shared credentials store, so a user who
+ * configured `$DSH_HOME/.credentials.yaml` still gets MISSING_CREDENTIAL on
+ * the first task. Keep the enable entry in the profile's own patch layer.
+ */
+function ensureHeadlessCredentials(profileDir, apply) {
+  const file = join(profileDir, 'cordis.patch.yml')
+  const previous = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const next = applyCredentialsBlock(previous)
+  if (next === previous) return 'ok'
+  if (!apply) return 'wire'
+  if (previous !== '') {
+    const backup = `${file}.bak-${new Date().toISOString().replace(/[:.]/g, '')}`
+    copyFileSync(file, backup)
+    chmodSync(backup, 0o600)
+  }
+  writeFileSync(file, next, { mode: 0o644 })
+  return 'wired'
+}
+
 function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
@@ -63,7 +85,8 @@ function main() {
   const env = { ...fileEnv, ...process.env }
   const home = env.HOME?.trim() || homedir()
   const dshHome = options.dshHome ?? env.DSH_HOME?.trim() ?? join(home, '.dsh')
-  const dshBin = options.dshBin ?? env.DSH_WFXM_DSH_BIN ?? 'dsh'
+  const requestedDsh = options.dshBin ?? env.DSH_WFXM_DSH_BIN ?? 'dsh'
+  const dshBin = resolveExecutable(requestedDsh, env) ?? requestedDsh
   const names = options.profile === 'all' ? Object.keys(PROFILE_BUNDLES) : [options.profile]
   const apply = options.fix && !options.dryRun
   const failures = []
@@ -86,6 +109,13 @@ function main() {
         failures.push(`${name}: dsh profile initialization failed (exit ${init.status ?? 'null'})`)
         continue
       }
+    }
+
+    if (name === 'headless') {
+      const state = ensureHeadlessCredentials(profileDir, apply)
+      if (state === 'wired') console.log('WIRED headless: local credentials store')
+      else if (state === 'wire') console.log('WIRE  headless: local credentials store (run --fix)')
+      else console.log('OK    headless: local credentials store')
     }
 
     for (const shortName of PROFILE_BUNDLES[name]) {

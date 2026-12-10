@@ -45,6 +45,7 @@ import {
   writePrivateFile,
 } from './lib/feishu-config.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
+import { resolveExecutable as resolveCommand } from './lib/executable.mjs'
 import { userConfigDir, userDataRoot } from './lib/paths.mjs'
 import { applyModelBlock } from './lib/profile-patch.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
@@ -147,6 +148,10 @@ function buildContext() {
   if (dshHomeOption) env.DSH_HOME = resolve(dshHomeOption)
   const dshHome = env.DSH_HOME?.trim() || join(env.HOME, '.dsh')
   env.DSH_HOME = dshHome
+  // Pin the validated executable now; a bare `dsh` would be re-resolved by
+  // cron/systemd later and could select a different installation.
+  const dshResolved = resolveCommand(env.DSH_WFXM_DSH_BIN?.trim() || 'dsh', env)
+  if (dshResolved !== null) env.DSH_WFXM_DSH_BIN = dshResolved
   const envFile = resolve(option('env-file', join(configDir, 'serve.env')))
   env.DSH_WFXM_ENV_FILE = envFile
   const yamlFile = configFilePath(env)
@@ -188,28 +193,6 @@ function runScript(ctx, script, scriptArgs, { input = null, inherit = false, tim
 
 function tail(result, limit = 800) {
   return `${result.stderr || ''}\n${result.stdout || ''}`.trim().slice(-limit)
-}
-
-function resolveCommand(name, env) {
-  if (name.includes('/')) {
-    try {
-      accessSync(name, constants.X_OK)
-      return resolve(name)
-    } catch {
-      return null
-    }
-  }
-  for (const dir of (env.PATH ?? '').split(':')) {
-    if (dir === '') continue
-    const candidate = join(dir, name)
-    try {
-      accessSync(candidate, constants.X_OK)
-      return candidate
-    } catch {
-      // keep looking
-    }
-  }
-  return null
 }
 
 function expandPath(value, env) {
