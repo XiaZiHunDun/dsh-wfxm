@@ -128,7 +128,15 @@ try {
   console.log(`counts ${JSON.stringify(counts)}`)
   console.log('startup 8/8 ok on restored data')
 } catch (error) {
-  fail(error instanceof Error ? error.message : String(error))
+  // execFileSync puts the child's stderr on error.stderr; include it so an
+  // upgrade failure does not collapse to "exit status 1" in CI.
+  const childOutput = [error?.stdout, error?.stderr]
+    .filter((part) => part !== undefined && part !== null)
+    .map((part) => Buffer.isBuffer(part) ? part.toString('utf8') : String(part))
+    .join('\n')
+    .trim()
+    .slice(-6000)
+  fail(`${error instanceof Error ? error.message : String(error)}${childOutput ? `\n${childOutput}` : ''}`)
 } finally {
   if (!keep) rmSync(target, { recursive: true, force: true })
   else console.log(`kept restored copy at ${target}`)

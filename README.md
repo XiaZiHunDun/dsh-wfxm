@@ -98,7 +98,11 @@ node scripts/serve.mjs --check
 不想在服务器安装 pnpm/编译工具时，可从 GitHub Release 下载
 `dsh-wfxm-<version>-runtime.tar.gz`。它包含编译产物和生产依赖，但仍需 Node 24 与 dsh
 `0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后直接执行 `install-profiles`、
-`doctor`、`serve --check` 和 `service`，无需 `pnpm install` 或 `pnpm build`。
+`deploy-user`、`doctor`、`serve --check` 和 `service`，无需 `pnpm install` 或 `pnpm build`。
+尚未配置飞书时，用单次命令环境变量
+`DSH_WFXM_CHANNEL=loopback DSH_WFXM_FOREGROUND=rule node scripts/doctor.mjs --fix --env-file …`
+做离线检查；正式启动前仍需完成下面的模型与飞书配置。`serve --check` 自身会强制
+loopback/rule，不建立飞书长连接、不调用模型，但会迁移并恢复指定数据库。
 
 完整下载、校验、解包与升级步骤见 [部署手册 §1.2 和 §六](docs/16-部署与运行.md)。
 runtime 包按 linux/x64 与构建时 Node ABI 提供；其他平台请使用源码部署。

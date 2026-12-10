@@ -61,6 +61,10 @@ function fixture(label) {
     `DSH_WFXM_BACKUP_DIR=${backupDir}`,
     'DSH_WFXM_CHANNEL=loopback',
     'DSH_WFXM_FOREGROUND=rule',
+    // The restore drill starts serve with the parent environment, not this
+    // test's process env. Keep the dsh stub in the isolated env-file so CI
+    // without a global dsh exercises the same path as local development.
+    `DSH_WFXM_DSH_BIN=${process.env.DSH_WFXM_DSH_BIN ?? process.execPath}`,
     '',
   ].join('\n'), { mode: 0o600 })
   return { dir, dataDir, configDir, backupDir, targetDir, envFile }

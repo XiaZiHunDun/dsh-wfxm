@@ -3,8 +3,9 @@
  * order, clean up after themselves, and **refuse to start** when one breaks.
  *
  * Real child processes, real SQLite, real loopback channel — only Feishu is out
- * of scope here (that needs the owner's bot, and `--check` on the real channel
- * would open a second long connection). Every case that claims "refused" checks
+ * of scope here (that needs the owner's bot). `--check` must force loopback/rule
+ * even when the supplied env-file configures Feishu, so it cannot open a second
+ * long connection or invoke a model. Every case that claims "refused" checks
  * the exit code *and* which step refused.
  *
  *   node scripts/verify-serve.mjs
@@ -157,6 +158,30 @@ await check('--check --env-file 加载隔离数据目录与 loopback 配置', as
   assert(out.includes(`"dataDir":"${dataDir}"`), `did not use env-file dataDir\n${out}`)
   assert(out.includes('channel loopback'), `did not use env-file channel\n${out}`)
   assert(existsSync(join(dataDir, 'ops.sqlite')), 'database not created in env-file dataDir')
+})
+
+await check('--check 强制 loopback/rule，忽略 env-file 中的真实飞书配置', async () => {
+  const dataDir = tempDir('check-forced-loopback')
+  const configDir = tempDir('check-feishu-env')
+  const envPath = join(configDir, 'serve.env')
+  writeFileSync(envPath, [
+    `DSH_WFXM_DATA_DIR=${dataDir}`,
+    'DSH_WFXM_CHANNEL=feishu',
+    'DSH_WFXM_FOREGROUND=orchestrator',
+    `DSH_WFXM_DSH_BIN=${dshStub}`,
+    '',
+  ].join('\n'), { mode: 0o600 })
+  const env = { ...baseEnv }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('DSH_WFXM_')) delete env[key]
+  }
+  const run = runServe(['--check', '--env-file', envPath], env)
+  const { code } = await run.done
+  const out = run.output()
+  assert(code === 0, `exit=${code}\n${out}`)
+  assert(out.includes('"channel":"loopback","foreground":"rule"'), `check contacted real channel/model\n${out}`)
+  assert(out.includes('channel loopback'), `missing loopback startup\n${out}`)
+  assert(!out.includes('pairing {'), `must not mint/send pairing codes during --check\n${out}`)
 })
 
 await check('--check --env-file 不存在时拒绝启动，不回退默认配置', async () => {

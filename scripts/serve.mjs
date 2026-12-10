@@ -145,6 +145,13 @@ if (envFile !== undefined) {
   // auto-load ~/.config. Current process env wins over file values.
   Object.assign(process.env, loadEnvFile(resolvedEnvFile), process.env)
 }
+if (checkOnly) {
+  // `--check` may migrate/recover the configured DB, but it must never open a
+  // Feishu WS, send messages or invoke a model. Operator environment wins over
+  // the env-file above, so force the inbound-free/rule-only mode explicitly.
+  process.env.DSH_WFXM_CHANNEL = 'loopback'
+  process.env.DSH_WFXM_FOREGROUND = 'rule'
+}
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 /** docs/25 I-5c: how often pending install proposals are turned into cards. */
 const CAPABILITY_APPROVAL_SCAN_MS = 15_000
