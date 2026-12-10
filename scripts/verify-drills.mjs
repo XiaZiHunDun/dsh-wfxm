@@ -601,5 +601,42 @@ await check('11 进程崩溃：租约过期收敛为 lease-expired，/diag 与�
     return 'code=lease-expired'
   }))
 
+await check('12 运行中重启：回收租约后第 2 次尝试接着跑并成功', () =>
+  withEnv(async (ctx) => {
+    const startedAt = new Date(NOW - 60_000)
+    const task = ctx.tasks.createTask({
+      intent: 'resume after restart', riskLevel: 'R1', maxAttempts: 2, correlationId: 'trace-resume',
+    })
+    const claimed = ctx.tasks.claimTask({
+      owner: 'dead-worker', leaseMs: 1_000, taskId: task.id, now: startedAt,
+    })
+    assert.ok(claimed !== null)
+    ctx.telemetry.beginAttempt({
+      taskId: task.id, attempt: claimed.attempt, traceId: 'trace-resume',
+      executor: 'dsh', startedAt,
+    })
+
+    // Startup on a new process: sweep the abandoned lease, then serve normally.
+    const worker = createTaskWorker({
+      store: ctx.tasks,
+      execute: async () => ({ status: 'succeeded', summary: 'resumed after restart' }),
+      telemetry: ctx.telemetry,
+      now: () => new Date(NOW),
+    })
+    const recovered = worker.recover()
+    assert.deepEqual(recovered.requeued, [task.id], JSON.stringify(recovered))
+    assert.equal(ctx.tasks.getTask(task.id).status, 'queued')
+
+    const events = ctx.tasks.listEvents(task.id).map((event) => event.type)
+    assert.ok(events.includes('task.recovered'), 'recovery event recorded')
+    assert.ok(events.includes('task.retried'), 'retry event recorded')
+
+    await worker.runOnce()
+    const final = ctx.tasks.getTask(task.id)
+    assert.equal(final.status, 'succeeded')
+    assert.equal(final.attempt, 2, 'continued on the second attempt')
+    return 'attempt=2 succeeded'
+  }))
+
 console.log(`\n${pass} passed, ${fail} failed`)
 if (fail > 0) process.exit(1)

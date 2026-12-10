@@ -10,11 +10,16 @@
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -33,6 +38,7 @@ const setupScript = join(root, 'scripts', 'setup.mjs')
 const temps = []
 let passed = 0
 let failed = 0
+let skipped = 0
 
 function temp(label) {
   const dir = mkdtempSync(join(tmpdir(), `wfxm-setup-${label}-`))
@@ -303,11 +309,116 @@ try {
     const envText = readFileSync(fixture.envFile, 'utf8')
     assert(envText.includes(`DSH_WFXM_DSH_BIN=${fixture.dsh}`), `serve.env pins ${fixture.dsh}`)
   })
+  check('install-cli links the launcher and refuses to clobber', () => {
+    const bin = join(temp('cli'), 'bin')
+    const installer = join(root, 'scripts', 'install-cli.mjs')
+    const install = (...args) => spawnSync(process.execPath, [installer, ...args], {
+      cwd: root,
+      env: process.env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+
+    const first = install('--dir', bin, '--json')
+    equal(first.status, 0, `install: ${first.stderr}`)
+    const target = join(bin, 'dsh-wfxm')
+    const report = JSON.parse(first.stdout)
+    equal(report.target, target, 'target path')
+    equal(readlinkSync(target), join(root, 'dsh-wfxm'), 'links this checkout')
+
+    const linked = spawnSync(target, ['--help'], { encoding: 'utf8', timeout: 30_000, env: process.env })
+    equal(linked.status, 0, `symlinked launcher: ${linked.stderr}`)
+    assert(linked.stdout.includes('usage: dsh-wfxm'), 'symlink resolution finds scripts/wfxm.mjs')
+
+    const again = install('--dir', bin, '--json')
+    equal(again.status, 0, `idempotent: ${again.stderr}`)
+    equal(JSON.parse(again.stdout).replaced, false, 'existing link is kept')
+
+    unlinkSync(target)
+    writeFileSync(target, '#!/bin/sh\nexit 7\n', { mode: 0o755 })
+    const refused = install('--dir', bin)
+    equal(refused.status, 1, 'foreign file is not overwritten')
+    assert(refused.stderr.includes('--force'), 'suggests --force')
+    const forced = install('--dir', bin, '--force', '--json')
+    equal(forced.status, 0, `force: ${forced.stderr}`)
+    equal(JSON.parse(forced.stdout).replaced, true, 'replaced flag recorded')
+    assert(lstatSync(target).isSymbolicLink(), 'target is a symlink again')
+  })
+
+  check('install-cli keeps release layouts on the current symlink', () => {
+    const dir = temp('cli-release')
+    const release = join(dir, 'releases', 'v1')
+    mkdirSync(join(release, 'scripts'), { recursive: true })
+    copyFileSync(join(root, 'dsh-wfxm'), join(release, 'dsh-wfxm'))
+    chmodSync(join(release, 'dsh-wfxm'), 0o755)
+    copyFileSync(join(root, 'scripts', 'install-cli.mjs'), join(release, 'scripts', 'install-cli.mjs'))
+    symlinkSync(release, join(dir, 'current'))
+    const bin = join(dir, 'bin')
+    const result = spawnSync(process.execPath, [
+      join(release, 'scripts', 'install-cli.mjs'), '--dir', bin, '--json',
+    ], { cwd: release, env: process.env, encoding: 'utf8', timeout: 30_000 })
+    equal(result.status, 0, `release install: ${result.stderr}`)
+    equal(readlinkSync(join(bin, 'dsh-wfxm')), join(dir, 'current', 'dsh-wfxm'),
+      'upgrades move current, not the release path')
+  })
+
+  check('interactive prompts keep pre-buffered lines and stop at EOF instead of hanging', () => {
+    const probe = spawnSync('script', ['--version'], { encoding: 'utf8' })
+    if (process.platform !== 'linux' || probe.status !== 0 || !/util-linux/i.test(probe.stdout)) {
+      skipped += 1
+      console.log('SKIP  no util-linux script(1) for a pty test')
+      return
+    }
+    const fixture = makeFixture('eof')
+    const prompts = [
+      '前台/管家模型 provider',
+      '前台/管家模型 model',
+      '任务模型与前台相同？',
+      '任务模型 provider',
+      '任务模型 model',
+    ]
+    const invoke = (lines, label, expected) => {
+      const command = [
+        'env',
+        `HOME=${fixture.home}`,
+        process.execPath,
+        setupScript,
+        '--home', fixture.home,
+        '--config', join(fixture.dir, 'cfg'),
+        '--data', join(fixture.dir, 'data'),
+        '--dsh-home', fixture.dshHome,
+        '--dry-run',
+      ].join(' ')
+      const result = spawnSync('script', ['-qec', command, '/dev/null'], {
+        cwd: root,
+        env: fixture.env,
+        input: lines,
+        encoding: 'utf8',
+        timeout: 120_000,
+      })
+      const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+      assert(result.status !== 13, `${label}: exit 13 (unsettled await)\n${output}`)
+      assert(!output.includes('unsettled top-level await'), `${label}: await left unsettled`)
+      for (const prompt of expected) assert(output.includes(prompt), `${label}: missing prompt ${prompt}`)
+      assert(output.includes('models'), `${label}: models stage not reached`)
+      return output
+    }
+    // Pasting several answers at once used to lose everything after the first
+    // line: each question built a fresh readline interface, so the rest stayed
+    // buffered in the closed one.
+    invoke([
+      'cli_abcdefg', 'deepseek-official', 'deepseek-flash',
+      'n', 'deepseek-official', 'deepseek-reasoner', '',
+    ].join('\n'), 'pasted', prompts)
+    // A closed pipe / Ctrl-D must fall back to the defaults, not hang. The
+    // default answer inherits the task model, so its two prompts are skipped.
+    invoke('cli_abcdefg\n', 'early-eof', prompts.slice(0, 3))
+  })
 } finally {
   for (const dir of temps) {
     spawnSync('rm', ['-rf', dir])
   }
 }
 
-console.log(`\n${passed} passed · ${failed} failed`)
+console.log(`\n${passed} passed · ${failed} failed${skipped > 0 ? ` · ${skipped} skipped` : ''}`)
 if (failed > 0) process.exit(1)

@@ -18,6 +18,7 @@ const commands = {
   config: ['config.mjs'],
   setup: ['setup.mjs'],
   'setup-feishu': ['setup-feishu.mjs'],
+  'install-cli': ['install-cli.mjs'],
   doctor: ['doctor.mjs'],
   pair: ['pair.mjs'],
   start: ['service.mjs', 'start'],
@@ -41,6 +42,7 @@ commands:
   config         show|validate|render|migrate the wfxm.yaml config
   setup          staged first install: preflight|dirs|profiles|feishu|models|doctor
   setup-feishu   write/merge Feishu app config and secretRef (no network)
+  install-cli    symlink this launcher into ~/.local/bin (optional)
   doctor         local checks; --probe-feishu performs read-only bot validation
   start          start the user-level background service (add --supervise)
   stop           graceful stop
@@ -64,6 +66,7 @@ Examples:
   dsh-wfxm config render --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm setup --non-interactive --answers setup.json
   dsh-wfxm setup --manifest --json
+  dsh-wfxm install-cli  # optional: use dsh-wfxm from any directory
   dsh-wfxm setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
   dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env

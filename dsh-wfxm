@@ -4,6 +4,13 @@
 #   ./dsh-wfxm status
 #   ./dsh-wfxm stop
 #   ./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
+# `dsh-wfxm install-cli` may symlink this file into ~/.local/bin.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+self=$0
+# Follow the symlink so an installed ~/.local/bin/dsh-wfxm still finds the tree.
+if command -v readlink >/dev/null 2>&1; then
+  resolved=$(readlink -f -- "$self" 2>/dev/null || true)
+  if [ -n "$resolved" ]; then self=$resolved; fi
+fi
+root=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
 exec "${DSH_WFXM_NODE_BIN:-node}" "$root/scripts/wfxm.mjs" "$@"

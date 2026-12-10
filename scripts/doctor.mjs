@@ -547,7 +547,7 @@ function checkModelCredential(report, env) {
       'model-credential',
       'FAIL',
       detail,
-      '运行 `node scripts/wfxm.mjs doctor --fix`（或 install-profiles --fix）为 headless 启用 credentials；-6 起全新安装会自动写入。',
+      '运行 `./dsh-wfxm doctor --fix`（或 install-profiles --fix）为 headless 启用 credentials；-6 起全新安装会自动写入。',
     )
     return
   }

@@ -57,7 +57,7 @@ corepack pnpm build
 初始化 dsh 的 `sdk` 与 `headless` profile，并接入 WFXM bundles：
 
 ```bash
-node scripts/wfxm.mjs setup
+./dsh-wfxm setup
 ```
 
 `setup` 是源码与 runtime 包共用的唯一主路径：依次执行前置检查、目录创建、profile 接线、
@@ -69,7 +69,7 @@ feishu|models|doctor>`。
 `headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有
 `cordis.patch.yml` 中手写内容会被保留（模型角色写入一个带标记的托管块）。
 
-安装完成后用仓库根目录的 `./dsh-wfxm` 控制服务；它与 `node scripts/wfxm.mjs` 等价，
+安装完成后用仓库根目录的 `./dsh-wfxm` 控制服务（等价于 `node scripts/wfxm.mjs`），
 Release 解包目录里同样可用：
 
 ```bash
@@ -80,8 +80,9 @@ Release 解包目录里同样可用：
 ./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
 ```
 
-`package.json` 也声明了 `dsh-wfxm`/`wfxm` 两个 bin；需要全局命令时可在 checkout 里执行
-`npm link`，不要求 root。
+需要在任意目录直接使用 `dsh-wfxm` 时执行一次 `./dsh-wfxm install-cli`：默认链接到
+`~/.local/bin`，不需要 root，`--dir` 可换位置；目录不在 PATH 时会打印导出提示。
+`package.json` 也声明了 `dsh-wfxm`/`wfxm` 两个 bin，`npm link` 同样可用。
 
 ### 3. 运行安装预检
 
@@ -120,7 +121,7 @@ node scripts/serve.mjs --check
 无需 `pnpm install` 或 `pnpm build`：
 
 ```bash
-node scripts/wfxm.mjs setup
+./dsh-wfxm setup
 ```
 
 尚未配置飞书时，它会停在该阶段并打印下一条 `setup-feishu` 命令；也可用单次命令环境变量
@@ -153,7 +154,7 @@ node scripts/deploy-user.mjs
 推荐直接运行引导命令，它会把前台/任务模型、飞书和可选的图片/语音能力一次问清：
 
 ```bash
-node scripts/wfxm.mjs setup
+./dsh-wfxm setup
 ```
 
 - 前台（管家）模型写 dsh `sdk` profile，任务模型写 `headless` profile；任务缺省与前台相同。
@@ -163,7 +164,7 @@ node scripts/wfxm.mjs setup
 - 只想配置飞书时仍可用：
 
 ```bash
-node scripts/wfxm.mjs setup-feishu --app-id cli_你的AppID \
+./dsh-wfxm setup-feishu --app-id cli_你的AppID \
   --env-file ~/.config/dsh-wfxm/serve.env
 # 按提示粘贴 App Secret（输入不回显）；自动化管道使用 --app-secret-stdin
 ```
@@ -186,14 +187,14 @@ DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
 ### 3. 启动与停止
 
 ```bash
-node scripts/wfxm.mjs doctor --fix --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm doctor --fix --env-file ~/.config/dsh-wfxm/serve.env
 # 可选但推荐：只读校验 App ID/Secret 和 bot info；不启动长连接、不发消息
-node scripts/wfxm.mjs doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs status --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs logs --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs restart --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm status --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm logs --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm restart --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm stop --env-file ~/.config/dsh-wfxm/serve.env
 ```
 
 `start` 不加 `--supervise` 时是普通后台进程；生产长期运行建议加 `--supervise`。
@@ -215,8 +216,8 @@ journald 配置或备份 timer；备份可用用户 cron 或外部调度器执�
 输出一次性 `/bind <code>`。在飞书私聊中发送该命令；配对码默认 5 分钟有效，只保存哈希。
 
 ```bash
-node scripts/wfxm.mjs pair status --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/wfxm.mjs pair code --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm pair status --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm pair code --env-file ~/.config/dsh-wfxm/serve.env
 # 将输出的 /bind <code> 发到机器人私聊；过期后重新执行 pair code
 ```
 

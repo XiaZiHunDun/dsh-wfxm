@@ -298,18 +298,61 @@ function feishuReady(ctx, config) {
   }
 }
 
+// One shared reader for the whole run. A fresh readline interface per question
+// loses every line that was already buffered (pasted or piped input) when the
+// first interface closes: later questions wait for input that can never arrive
+// and the process exits with 13 (unsettled top-level await).
+const lineInput = { rl: null, lines: [], closed: false, waiters: [] }
+
+function inputInterface() {
+  if (lineInput.rl !== null) return lineInput
+  lineInput.rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: Boolean(process.stdin.isTTY),
+  })
+  lineInput.rl.on('line', (line) => {
+    const waiter = lineInput.waiters.shift()
+    if (waiter) waiter(line)
+    else lineInput.lines.push(line)
+  })
+  lineInput.rl.on('close', () => {
+    lineInput.closed = true
+    lineInput.rl = null
+    for (const waiter of lineInput.waiters.splice(0)) waiter(null)
+  })
+  return lineInput
+}
+
+// Detach without marking the input as ended: used by askSecret, which needs
+// raw stdin. Queued lines are kept for the next question.
+function closeInputInterface() {
+  const rl = lineInput.rl
+  if (rl === null) return
+  lineInput.rl = null
+  rl.removeAllListeners('line')
+  rl.removeAllListeners('close')
+  rl.close()
+}
+
+function nextLine() {
+  if (lineInput.lines.length > 0) return Promise.resolve(lineInput.lines.shift())
+  if (lineInput.closed) return Promise.resolve(null)
+  inputInterface()
+  if (lineInput.lines.length > 0) return Promise.resolve(lineInput.lines.shift())
+  if (lineInput.closed) return Promise.resolve(null)
+  return new Promise((resolveAnswer) => lineInput.waiters.push(resolveAnswer))
+}
+
 async function ask(ctx, question, defaultValue = '') {
   if (ctx.nonInteractive) return defaultValue
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    const suffix = defaultValue === '' ? '' : ` [${defaultValue}]`
-    const answer = await new Promise((resolveAnswer) => {
-      rl.question(`${question}${suffix}: `, resolveAnswer)
-    })
-    return answer.trim() === '' ? defaultValue : answer.trim()
-  } finally {
-    rl.close()
-  }
+  const suffix = defaultValue === '' ? '' : ` [${defaultValue}]`
+  process.stdout.write(`${question}${suffix}: `)
+  const raw = await nextLine()
+  // EOF (Ctrl-D or closed pipe) keeps the default instead of hanging.
+  if (raw === null) return defaultValue
+  const answer = raw.trim()
+  return answer === '' ? defaultValue : answer
 }
 
 async function askYesNo(ctx, question, defaultValue = true) {
@@ -320,6 +363,7 @@ async function askYesNo(ctx, question, defaultValue = true) {
 
 async function askSecret(ctx, label) {
   if (ctx.nonInteractive || !process.stdin.isTTY) return ''
+  closeInputInterface()
   process.stdout.write(`${label} (input hidden): `)
   return new Promise((resolveSecret) => {
     let value = ''
@@ -494,7 +538,7 @@ async function feishu(ctx) {
   if (!/^cli_[A-Za-z0-9]+$/.test(appId)) {
     return result('pending',
       appId === '' ? '尚未提供飞书 App ID' : `App ID 格式不合法：${appId}`,
-      { next: `node scripts/wfxm.mjs setup-feishu --app-id cli_... --env-file ${ctx.envFile}` })
+      { next: `./dsh-wfxm setup-feishu --app-id cli_... --env-file ${ctx.envFile}` })
   }
 
   if (state.ready && state.bot.appId === appId) {
@@ -524,7 +568,7 @@ async function feishu(ctx) {
     if (secretInput === '') return result('failed', `飞书 secret 文件为空：${secretFile}`)
   } else if (ctx.nonInteractive) {
     return result('pending', '非交互模式缺少 feishu.appSecretFile',
-      { next: `在 answers 文件提供 feishu.appSecretFile，或运行 node scripts/wfxm.mjs setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
+      { next: `在 answers 文件提供 feishu.appSecretFile，或运行 ./dsh-wfxm setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
   }
 
   if (ctx.dryRun) {
@@ -671,7 +715,7 @@ async function models(ctx) {
     const taskPatch = applyRolePatch(ctx, 'headless', task ?? frontdesk)
     if (frontdeskPatch.missing || taskPatch.missing) {
       return result('pending', 'dsh profile 尚未初始化；先运行 wfxm setup --stage profiles',
-        { next: `node scripts/wfxm.mjs setup --stage profiles --env-file ${ctx.envFile}` })
+        { next: `./dsh-wfxm setup --stage profiles --env-file ${ctx.envFile}` })
     }
     notes.push(`frontdesk → sdk (${frontdesk.provider}/${frontdesk.model})`)
     notes.push(`task → headless (${(task ?? frontdesk).provider}/${(task ?? frontdesk).model})`)
@@ -776,17 +820,17 @@ function summary(ctx, results) {
   const state = feishuReady(ctx, config)
   const next = []
   if (!state.ready) {
-    next.push(`node scripts/wfxm.mjs setup-feishu --app-id cli_... --env-file ${ctx.envFile}`)
+    next.push(`./dsh-wfxm setup-feishu --app-id cli_... --env-file ${ctx.envFile}`)
   }
   if (!config.models?.frontdesk) {
-    next.push(`node scripts/wfxm.mjs setup --stage models --env-file ${ctx.envFile}`)
+    next.push(`./dsh-wfxm setup --stage models --env-file ${ctx.envFile}`)
   }
   if (state.ready && config.models?.frontdesk) {
-    next.push(`node scripts/wfxm.mjs doctor --probe-feishu --env-file ${ctx.envFile}`)
-    next.push(`node scripts/wfxm.mjs pair code --env-file ${ctx.envFile}`)
-    next.push(`node scripts/wfxm.mjs start --supervise --env-file ${ctx.envFile}`)
+    next.push(`./dsh-wfxm doctor --probe-feishu --env-file ${ctx.envFile}`)
+    next.push(`./dsh-wfxm pair code --env-file ${ctx.envFile}`)
+    next.push(`./dsh-wfxm start --supervise --env-file ${ctx.envFile}`)
   }
-  if (next.length === 0) next.push(`node scripts/wfxm.mjs doctor --env-file ${ctx.envFile}`)
+  if (next.length === 0) next.push(`./dsh-wfxm doctor --env-file ${ctx.envFile}`)
   const pending = results.some((item) => item.status === 'pending')
   const failed = results.some((item) => item.status === 'failed')
   return result(failed ? 'failed' : pending ? 'pending' : 'ok',
@@ -922,4 +966,6 @@ try {
   process.exitCode = await main()
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error))
+} finally {
+  closeInputInterface()
 }

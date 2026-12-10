@@ -54,6 +54,7 @@ const SCRIPT_ENTRIES = [
   'doctor.mjs',
   'wfxm.mjs',
   'setup-feishu.mjs',
+  'install-cli.mjs',
   'pair.mjs',
   'upgrade.mjs',
   'install-profiles.mjs',
