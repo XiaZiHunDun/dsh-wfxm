@@ -104,6 +104,7 @@ const SUITES = [
   { name: 'doctor', file: 'scripts/verify-doctor.mjs', ci: true },
   { name: 'onboarding', file: 'scripts/verify-onboarding.mjs', ci: true },
   { name: 'upgrade', file: 'scripts/verify-upgrade.mjs', ci: true },
+  { name: 'upgrade-drill', file: 'scripts/verify-upgrade-drill.mjs', ci: false, manual: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },
   { name: 'live', file: 'scripts/verify-live.mjs', ci: false, env: {
@@ -144,13 +145,16 @@ if (missing.length > 0) {
   process.exit(1)
 }
 
+const onlyExact = only === null ? false : SUITES.some((suite) => suite.name === only)
 const selected = SUITES
   .filter((suite) => (ci ? suite.ci : true))
-  .filter((suite) => liveEnabled || suite.name !== 'live')
-  .filter((suite) => only === null || suite.file.includes(only))
+  .filter((suite) => only !== null || suite.manual !== true)
+  .filter((suite) => liveEnabled || suite.name !== 'live' || only === 'live')
+  .filter((suite) => only === null
+    || (onlyExact ? suite.name === only : suite.file.includes(only)))
 
 if (listOnly) {
-  for (const suite of selected) console.log(`${suite.ci ? 'ci' : 'host'}  ${suite.name}  ${suite.file}`)
+  for (const suite of selected) console.log(`${suite.manual ? 'manual' : suite.ci ? 'ci' : 'host'}  ${suite.name}  ${suite.file}`)
   process.exit(0)
 }
 
@@ -189,6 +193,10 @@ const passed = results.filter((item) => item.status === 'PASS')
 console.log(`\n${passed.length} passed · ${failed.length} failed · ${advisory.length} advisory · ${Date.now() - startedAll}ms`)
 if (!liveEnabled && !ci && only === null) {
   console.log('  skipped: live — 会往真实飞书会话发消息；设 DSH_WFXM_VERIFY_LIVE=1 才跑')
+}
+if (only === null) {
+  const manual = SUITES.filter((suite) => suite.manual === true)
+  if (manual.length > 0) console.log(`  skipped: manual — ${manual.map((suite) => suite.name).join(', ')}（需显式 --only 并提供演练参数）`)
 }
 for (const item of advisory) console.log(`  advisory: ${item.suite.name} (${item.suite.file})`)
 
