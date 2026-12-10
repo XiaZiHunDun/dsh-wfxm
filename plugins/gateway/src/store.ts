@@ -289,6 +289,8 @@ export interface GatewayStore {
 
   createActor(input?: CreateActorInput): Actor
   getActor(id: string): Actor | null
+  /** Actor directory for local operator tooling; no channel identities included. */
+  listActors(): Actor[]
   bindChannel(input: BindChannelInput): ChannelBinding
   unbindChannel(input: { channelId: string; externalUserId: string }): ChannelBinding
   resolveActor(channelId: string, externalUserId: string): { actor: Actor; binding: ChannelBinding } | null
@@ -727,6 +729,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     'INSERT INTO actors(id, kind, display_name, created_at) VALUES (?, ?, ?, ?)',
   )
   const selectActor = db.prepare('SELECT * FROM actors WHERE id = ?')
+  const listActorsStatement = db.prepare('SELECT * FROM actors ORDER BY created_at ASC, rowid ASC')
 
   const insertBinding = db.prepare(`
     INSERT INTO channel_bindings(id, actor_id, channel_id, external_user_id, bound_at, revoked_at)
@@ -1132,6 +1135,10 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     getActor(id) {
       const row = selectActor.get(id) as ActorRow | undefined
       return row === undefined ? null : toActor(row)
+    },
+
+    listActors() {
+      return (listActorsStatement.all() as ActorRow[]).map(toActor)
     },
 
     bindChannel(input) {
