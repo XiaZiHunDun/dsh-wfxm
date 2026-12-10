@@ -15,6 +15,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
+import { DatabaseSync } from 'node:sqlite'
 import {
   appendFileSync,
   closeSync,
@@ -159,6 +160,19 @@ function tailLog(lines) {
     .join('\n')
 }
 
+function pairingHint(ready) {
+  if (ready?.pairingRequired !== true) return
+  let bound = false
+  try {
+    // status is an operator command; refresh the startup snapshot so a completed
+    // /bind does not keep showing the first-run hint until the next restart.
+    const dbPath = resolve(env.DSH_WFXM_DB ?? join(dataDir, 'ops.sqlite'))
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try { bound = db.prepare('SELECT COUNT(*) AS n FROM channel_bindings WHERE revoked_at IS NULL').get().n > 0 } finally { db.close() }
+  } catch { /* keep the startup hint if the DB cannot be inspected */ }
+  if (!bound) process.stdout.write('next: no Feishu user is bound; run `node scripts/pair.mjs` to mint /bind code\n')
+}
+
 function status() {
   const supervisor = aliveSupervisor()
   const holder = readLock()
@@ -171,6 +185,7 @@ function status() {
     if (holder !== null && isAlive(holder.pid)) process.stdout.write(` pid ${holder.pid}`)
     if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
     process.stdout.write(` (${dataDir})\n`)
+    pairingHint(ready)
     return 0
   }
   if (holder === null) {
@@ -185,6 +200,7 @@ function status() {
   if (holder.startedAt) process.stdout.write(` since ${holder.startedAt}`)
   if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
   process.stdout.write(`\n`)
+  pairingHint(ready)
   return 0
 }
 
@@ -239,6 +255,7 @@ async function startDirect() {
     return 1
   }
   process.stdout.write(`started pid ${child.pid} (${dataDir})\n`)
+  pairingHint(readReadiness())
   return 0
 }
 
@@ -280,6 +297,7 @@ async function startSupervised() {
   process.stdout.write(
     `supervised pid ${state?.pid ?? child.pid} child ${state?.childPid ?? 'starting'} (${dataDir})\n`,
   )
+  pairingHint(readReadiness())
   return 0
 }
 

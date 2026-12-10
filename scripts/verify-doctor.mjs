@@ -231,6 +231,41 @@ try {
     equal(report.checks.find((item) => item.id === 'dsh')?.status, 'FAIL', 'dsh failure')
   })
 
+  check('doctor validates selected Feishu config/secretRef without network by default', () => {
+    const rootFixture = fixtureRoot('doctor-feishu')
+    const home = temp('doctor-feishu-home')
+    const dir = temp('doctor-feishu-config')
+    const configPath = join(dir, 'feishu.json')
+    const credentialsPath = join(dir, 'credentials.yaml')
+    writeFileSync(configPath, JSON.stringify({
+      bots: [{ appId: 'cli_doctor123', secretRef: 'MISSING_REF' }],
+    }))
+    writeFileSync(credentialsPath, 'refs:\n  OTHER: not-the-secret\n')
+    const env = {
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DATA_DIR: temp('doctor-feishu-data'),
+      DSH_WFXM_CHANNEL: 'feishu',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DSH_BIN: dshStub,
+      DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX: '1',
+      DSH_WFXM_FEISHU_CONFIG: configPath,
+      DSH_WFXM_CREDENTIALS: credentialsPath,
+      PATH: `${dirname(dshStub)}:${process.env.PATH ?? ''}`,
+    }
+    const failed = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(failed.status, 1, 'missing secretRef fails doctor')
+    const report = JSON.parse(failed.stdout)
+    const feishu = report.checks.find((item) => item.id === 'feishu-config')
+    equal(feishu?.status, 'FAIL', 'feishu config failed')
+    assert(/MISSING_REF/.test(feishu.detail), 'names missing ref without printing values')
+    assert(report.checks.some((item) => item.id === 'feishu-probe' && item.status === 'SKIP'), 'no network by default')
+    writeFileSync(credentialsPath, 'refs:\n  MISSING_REF: fake-secret\n')
+    const passed = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(passed.status, 0, `valid local config passes: ${passed.stdout}${passed.stderr}`)
+    assert(!passed.stdout.includes('fake-secret'), 'secret never printed')
+  })
+
   check('doctor startup check is hermetic and never reuses the real DB/channel', () => {
     const source = readFileSync(join(root, 'scripts', 'doctor.mjs'), 'utf8')
     const start = source.indexOf('function runStartupCheck')

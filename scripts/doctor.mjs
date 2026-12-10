@@ -4,9 +4,13 @@
  *
  *   node scripts/doctor.mjs [--fix] [--json] [--root <dir>]
  *                           [--env-file <path>] [--skip-startup-check]
+ *                           [--probe-feishu]
  *
- * Checks local prerequisites only: no model call, no Feishu message, and no
- * credential contents are printed. `--fix` only performs reversible local
+ * By default checks local prerequisites only: no model call, no Feishu
+ * message/long connection, and no credential contents are printed.
+ * `--probe-feishu` additionally makes two read-only HTTPS requests to verify
+ * app credentials and bot info; it never starts WSClient.
+ * `--fix` only performs reversible local
  * setup: root workspace links and private data directories. It never installs
  * global packages, edits shell profiles, writes credentials, or starts a
  * long-running service.
@@ -30,6 +34,12 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
+import {
+  FeishuConfigError,
+  inspectFeishuConfig,
+  readRefsFile,
+} from './lib/feishu-config.mjs'
+import { probeFeishuBot } from './lib/feishu-probe.mjs'
 import { ensureWorkspaceLinks } from './lib/packages.mjs'
 import { defaultDataDir, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
 import { parseServeConfig } from './lib/startup.mjs'
@@ -47,6 +57,7 @@ function parseArgs(argv) {
     root: null,
     envFile: null,
     skipStartupCheck: false,
+    probeFeishu: false,
   }
   const value = (index, arg) => {
     if (argv[index + 1] === undefined) throw new Error(`${arg} needs a value`)
@@ -58,6 +69,7 @@ function parseArgs(argv) {
     else if (arg === '--json') options.json = true
     else if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--skip-startup-check') options.skipStartupCheck = true
+    else if (arg === '--probe-feishu') options.probeFeishu = true
     else if (arg === '--root') {
       options.root = resolve(value(index, arg))
       index += 1
@@ -321,27 +333,89 @@ function checkDataDirs(report, config, fix) {
   )
 }
 
-function checkFeishu(report, env, config) {
-  if (config.channel !== 'feishu') {
-    report.add('feishu', 'SKIP', `channel=${config.channel}；本地模式不验证飞书`)
-    return
-  }
+function feishuPaths(report, env, config) {
   const home = env.HOME?.trim() || homedir()
   const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
-  const configPath = config.feishuConfigPath
-    ?? env.DSH_WFXM_FEISHU_CONFIG?.trim()
-    ?? join(dshHome, 'integrations', 'dsh-feishu', 'config.json')
-  const credentialsPath = config.credentialsPath
-    ?? env.DSH_WFXM_CREDENTIALS?.trim()
-    ?? join(dshHome, '.credentials.yaml')
-  const missing = [configPath, credentialsPath].filter((path) => !existsSync(path))
+  const configDir = userConfigDir(env)
+  const configured = config.feishuConfigPath ?? env.DSH_WFXM_FEISHU_CONFIG?.trim()
+  const credentials = config.credentialsPath ?? env.DSH_WFXM_CREDENTIALS?.trim()
+  return {
+    configPath: configured
+      ?? (existsSync(join(configDir, 'credentials', 'feishu.json'))
+        ? join(configDir, 'credentials', 'feishu.json')
+        : join(dshHome, 'integrations', 'dsh-feishu', 'config.json')),
+    credentialsPath: credentials
+      ?? (existsSync(join(configDir, 'credentials', 'credentials.yaml'))
+        ? join(configDir, 'credentials', 'credentials.yaml')
+        : join(dshHome, '.credentials.yaml')),
+  }
+}
+
+function checkFeishu(report, env, config, { probe = false } = {}) {
+  if (config.channel !== 'feishu' && !probe) {
+    report.add('feishu', 'SKIP', `channel=${config.channel}；本地模式不验证飞书`)
+    return null
+  }
+  const paths = feishuPaths(report, env, config)
+  const appId = config.feishuAppId ?? env.DSH_WFXM_FEISHU_APP_ID ?? null
+  try {
+    const summary = inspectFeishuConfig({ ...paths, appId })
+    const modeWarning = [summary.configMode, summary.credentialsMode]
+      .some((mode) => mode !== null && (mode & 0o077) !== 0)
+    report.add(
+      'feishu-config',
+      modeWarning ? 'WARN' : 'PASS',
+      `bot=${summary.appIdMasked}，secretRef=${summary.secretRef}，bots=${summary.botCount}`
+        + (modeWarning ? '，配置或凭据文件对组/其他用户可读' : ''),
+      modeWarning ? '执行 chmod 600 飞书配置和凭据文件；不要在日志中输出 secret。' : null,
+    )
+    if (summary.botCount > 1 && !appId) {
+      report.add('feishu-bot-selector', 'WARN', '配置中有多个 bot，当前隐式选择第一个',
+        '在 serve.env 设置 DSH_WFXM_FEISHU_APP_ID，避免误连测试/生产机器人。')
+    }
+    if (!probe) {
+      report.add('feishu-probe', 'SKIP', '未请求飞书；--probe-feishu 可做只读 App ID/Secret/bot info 校验',
+        '鉴权成功不代表长连接、事件订阅、卡片回调或收发权限正确。')
+    }
+    return summary
+  } catch (error) {
+    if (!(error instanceof FeishuConfigError)) throw error
+    report.add('feishu-config', 'FAIL', error.message, error.remediation
+      ?? '运行 node scripts/setup-feishu.mjs --help，或按 docs/14 的最小示例修复。')
+    if (!probe) report.add('feishu-probe', 'SKIP', '未请求飞书；本地配置未通过')
+    return null
+  }
+}
+
+async function probeFeishu(report, summary, credentialsPath) {
+  if (summary === null) {
+    report.add('feishu-probe', 'SKIP', '本地飞书配置未通过，跳过网络探测')
+    return
+  }
+  let appSecret
+  try {
+    appSecret = readRefsFile(credentialsPath).refs.get(summary.secretRef)
+  } catch (error) {
+    report.add('feishu-probe', 'FAIL', `读取 secretRef 失败：${error.message}`)
+    return
+  }
+  const result = await probeFeishuBot({
+    appId: summary.appId,
+    appSecret,
+    domain: summary.domain,
+  })
+  if (!result.ok) {
+    report.add('feishu-probe', 'FAIL', result.message,
+      result.kind === 'network'
+        ? '检查服务器出网、HTTP(S)_PROXY 和域名；不要通过启动长连接代替网络诊断。'
+        : '核对 App ID/App Secret、应用是否发布、机器人能力和应用可用范围。')
+    return
+  }
   report.add(
-    'feishu-credentials',
-    missing.length === 0 ? 'PASS' : 'FAIL',
-    missing.length === 0 ? `配置文件存在：${configPath}` : `缺少：${missing.join(', ')}`,
-    missing.length === 0
-      ? '文件存在不代表 appId/secretRef/网络可用；首次启动后再做真实收发验收。'
-      : '按 docs/14 创建飞书自建应用与凭据；不要把 app_secret 写进仓库或 serve.env。',
+    'feishu-probe',
+    'PASS',
+    `只读鉴权与 bot info 成功：${result.botName ?? 'bot name unavailable'} (${result.appIdMasked})`,
+    result.note,
   )
 }
 
@@ -424,15 +498,17 @@ function printText(report, root) {
   }
 }
 
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
     console.log([
       'usage: node scripts/doctor.mjs [--fix] [--json] [--root <dir>] [--env-file <path>]',
+      '                            [--skip-startup-check] [--probe-feishu]',
       '',
       '  --fix                 create missing data dirs and root @dsh-wfxm links',
       '  --json                machine-readable report; never includes credential values',
       '  --skip-startup-check  skip the real `serve.mjs --check` child process',
+      '  --probe-feishu        read-only tenant token + bot info; no WS connection or messages',
       '  --env-file <path>     defaults to .wfxm/serve.env then ~/.config/dsh-wfxm/serve.env',
     ].join('\n'))
     return 0
@@ -466,9 +542,14 @@ function main() {
       decideRunner: env.DSH_WFXM_DECIDE_RUNNER ?? 'sdk',
     }
   }
+  let feishuSummary = null
   if (config.dataDir) {
     checkDataDirs(report, config, options.fix)
-    checkFeishu(report, env, config)
+    feishuSummary = checkFeishu(report, env, config, { probe: options.probeFeishu })
+  }
+  if (options.probeFeishu) {
+    const paths = feishuPaths(report, env, config)
+    await probeFeishu(report, feishuSummary, paths.credentialsPath)
   }
   checkProfiles(report, root, env, config.decideRunner ?? 'sdk', options, dsh.version)
   checkModelCredential(report, env)
@@ -493,7 +574,7 @@ function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = main()
+    process.exitCode = await main()
   } catch (error) {
     console.error(`doctor: ${error instanceof Error ? error.message : String(error)}`)
     process.exitCode = 2

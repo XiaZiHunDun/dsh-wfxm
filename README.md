@@ -126,25 +126,44 @@ node scripts/deploy-user.mjs
 2. 按 [飞书接入方案](docs/14-飞书接入方案.md) 创建企业自建应用、开启机器人能力和长连接。
 3. 订阅 `im.message.receive_v1` 与 `card.action.trigger`；收发、卡片和附件所需权限均要勾选，
    附件还需要 `im:resource`。**权限变更后创建版本并发布**，否则可能不生效。
-4. 将飞书 bot 配置与 dsh 凭据放到私有目录，并在 `serve.env` 中设置：
+4. 推荐用引导命令写入飞书 App 配置（secret 从隐藏输入或 stdin 读取，不出现在命令行参数）：
+
+```bash
+node scripts/wfxm.mjs setup-feishu --app-id cli_你的AppID \
+  --env-file ~/.config/dsh-wfxm/serve.env
+# 按提示粘贴 App Secret（输入不回显）；自动化管道使用 --app-secret-stdin
+```
+
+它会合并而不是覆盖 `credentials.yaml` 中的模型供应商 key，已有 bot 默认拒绝覆盖（更新需 `--replace`）。
+也可以按 [飞书接入方案 §二](docs/14-飞书接入方案.md) 手工创建 `feishu.json` 与 `credentials.yaml`。
+最终 `serve.env` 至少包含：
 
 ```dotenv
 DSH_WFXM_FEISHU_CONFIG=/home/YOU/.config/dsh-wfxm/credentials/feishu.json
 DSH_WFXM_CREDENTIALS=/home/YOU/.config/dsh-wfxm/credentials/credentials.yaml
+DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
 ```
 
-凭据文件的具体格式见 [飞书接入方案](docs/14-飞书接入方案.md) 与 [部署手册 §二](docs/16-部署与运行.md)。
 不要把 app secret、API key 或整个凭据文件提交到 Git，也不要把它们写进 `DSH_WFXM_*` 环境变量。
+`DSH_WFXM_CREDENTIALS` 是飞书 `secretRef` 使用的 refs 文件；dsh 自身的模型凭据仍由 `DSH_HOME`
+（默认 `~/.dsh`）管理，两者可以是同一文件，但 setup 不会替你配置模型供应商。
 
 ### 3. 启动与停止
 
 ```bash
-node scripts/doctor.mjs --fix --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/service.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/service.mjs status --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/service.mjs logs --env-file ~/.config/dsh-wfxm/serve.env
-node scripts/service.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs doctor --fix --env-file ~/.config/dsh-wfxm/serve.env
+# 可选但推荐：只读校验 App ID/Secret 和 bot info；不启动长连接、不发消息
+node scripts/wfxm.mjs doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs status --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs logs --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs restart --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
 ```
+
+`start` 不加 `--supervise` 时是普通后台进程；生产长期运行建议加 `--supervise`。
+**不需要 root、系统级 systemd、Docker 或公网入站端口。** 开机自启只是可选项，见
+[部署手册 §1.3](docs/16-部署与运行.md)；未配置 cron/systemd 时，服务器重启后需手工 `start`。
 
 supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
 按 [部署手册 §1.3](docs/16-部署与运行.md) 配置用户级 cron。基础部署不安装系统级服务、
@@ -152,15 +171,17 @@ journald 配置或备份 timer；备份可用用户 cron 或外部调度器执�
 
 ### 4. 绑定第一个飞书用户
 
-未绑定身份的消息会被静默拒绝。首次启动且尚无绑定时，启动日志会输出一次性 `/bind <code>`；
-在飞书私聊中发送该命令。配对码 5 分钟有效，只保存哈希。
-
-也可由 owner 在数据库初始化后显式生成：
+未绑定身份的消息会被静默拒绝。首次启动且尚无绑定时，`status` 会提示执行 `pair`，启动日志也会
+输出一次性 `/bind <code>`。在飞书私聊中发送该命令；配对码默认 5 分钟有效，只保存哈希。
 
 ```bash
-node plugins/gateway/scripts/pairing-mint.mjs \
-  ~/.local/share/dsh-wfxm/data/ops.sqlite <actorId>
+node scripts/wfxm.mjs pair status --env-file ~/.config/dsh-wfxm/serve.env
+node scripts/wfxm.mjs pair code --env-file ~/.config/dsh-wfxm/serve.env
+# 将输出的 /bind <code> 发到机器人私聊；过期后重新执行 pair code
 ```
+
+已有多个 owner 时用 `--actor <actorId>` 指定。底层
+`plugins/gateway/scripts/pairing-mint.mjs` 仍保留给自动化/高级用户。
 
 ### 5. 安装后的真实验收
 

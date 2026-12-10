@@ -925,7 +925,7 @@ await check('bot config parses, selects by appId, and secretRef resolves from th
     '  something/else:',
     '    kind: grant',
     'refs:',
-    '  SECRET_ONE: plain-secret-one',
+    '  SECRET_ONE: plain-secret-one # inline comment',
     '  SECRET_TWO: "quoted-secret-two"',
     'other:',
     '  x: y',

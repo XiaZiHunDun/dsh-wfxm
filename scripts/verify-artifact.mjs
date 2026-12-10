@@ -75,6 +75,10 @@ function makeFixture() {
     'AGENTS.md',
     'scripts/serve.mjs',
     'scripts/doctor.mjs',
+    'scripts/wfxm.mjs',
+    'scripts/setup-feishu.mjs',
+    'scripts/pair.mjs',
+    'scripts/upgrade.mjs',
     'scripts/install-profiles.mjs',
     'scripts/lib/startup.mjs',
     'plugins/host/package.json',
@@ -254,6 +258,17 @@ try {
     equal(assembled.plugins.length, 5, 'five fixture plugins')
     deepEqual(missingRuntimeScriptImports(target), [], 'relative import closure complete')
     assert(requireExists(join(target, 'scripts/lib/startup.mjs')), 'transitive script library copied')
+    for (const file of ['wfxm.mjs', 'setup-feishu.mjs', 'pair.mjs', 'upgrade.mjs']) {
+      writeFileSync(join(source, 'scripts', file), "import './lib/startup.mjs'\n")
+    }
+    const assembledWithCli = assembleRuntimeTree(source, temp('runtime-target-cli'), {
+      version: '2026.12.08-9', commit: 'abc123',
+    })
+    for (const file of ['wfxm.mjs', 'setup-feishu.mjs', 'pair.mjs', 'upgrade.mjs']) {
+      assert(requireExists(join(assembledWithCli.targetRoot, 'scripts', file)), `${file} included in runtime`)
+    }
+    const cliPkg = JSON.parse(readFileSync(join(assembledWithCli.targetRoot, 'package.json'), 'utf8'))
+    assert(cliPkg.scripts.wfxm && cliPkg.scripts.pair && cliPkg.scripts.upgrade, 'operator npm scripts retained')
     assert(!requireExists(join(target, 'scripts/verify-secret.mjs')), 'verification entry excluded')
     assert(!requireExists(join(target, 'plugins/host/src/index.ts')), 'TypeScript source excluded')
     assert(!requireExists(join(target, 'plugins/host/tsconfig.json')), 'tsconfig excluded')

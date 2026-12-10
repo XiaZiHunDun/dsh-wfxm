@@ -96,7 +96,13 @@ export function resolveSecretRef(secretRef: string, options?: { credentialsPath?
     const match = /^(\S+):\s*(.*)$/.exec(line.trimStart())
     if (match === null) continue
     if (match[1] === secretRef) {
-      const value = (match[2] ?? '').trim().replace(/^['"]|['"]$/g, '')
+      let value = (match[2] ?? '').trim()
+      if ((value.startsWith('"') && value.endsWith('"'))
+        || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1)
+      } else {
+        value = value.replace(/\s+#.*$/, '').trim()
+      }
       if (value === '') fail(`secretRef ${secretRef} is empty in ${credentialsPath}`)
       return value
     }

@@ -48,7 +48,11 @@ writeFileSync(
 mkdirSync(dirname(readinessPath), { recursive: true })
 writeFileSync(
   readinessPath,
-  `${JSON.stringify({ stub: true, at: new Date().toISOString() })}\n`,
+  `${JSON.stringify({
+    stub: true,
+    at: new Date().toISOString(),
+    ...(process.env.STUB_PAIRING_REQUIRED === '1' ? { pairingRequired: true } : {}),
+  })}\n`,
 )
 
 const stop = () => {

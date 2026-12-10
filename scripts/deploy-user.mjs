@@ -55,6 +55,7 @@ function envTemplate() {
     `DSH_WFXM_DSH_BIN=${dshBin}`,
     `# DSH_WFXM_FEISHU_CONFIG=${join(configDir, 'credentials', 'feishu.json')}`,
     `# DSH_WFXM_CREDENTIALS=${join(configDir, 'credentials', 'credentials.yaml')}`,
+    '# DSH_WFXM_FEISHU_APP_ID=cli_REPLACE_ME',
     '',
   ].join('\n')
 }
@@ -93,10 +94,11 @@ process.stdout.write(
   [
     '',
     'next steps:',
-    `  1) put Feishu credentials under ${join(configDir, 'credentials')} and uncomment the paths in serve.env`,
-    `  2) extract the source/runtime release of this checkout under ${join(dataRoot, 'app')} (skip if using this source checkout)`,
+    `  1) configure model credentials for dsh, then run: node ${join(repoRoot, 'scripts', 'setup-feishu.mjs')} --app-id cli_...`,
+    `  2) validate: node ${join(repoRoot, 'scripts', 'doctor.mjs')} --probe-feishu --env-file ${envPath}`,
     `  3) start: ${startCommand}`,
-    `  4) optional boot start (crontab -e): ${cronLine}`,
+    '  4) first Feishu binding: node ' + join(repoRoot, 'scripts', 'pair.mjs') + ` code --env-file ${envPath}`,
+    `  5) optional boot start (crontab -e): ${cronLine}`,
     '',
   ].join('\n'),
 )

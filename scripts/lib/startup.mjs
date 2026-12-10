@@ -198,6 +198,7 @@ export function parseServeConfig(env = process.env, options = {}) {
     // Credentials normally live under `$HOME/.dsh`; the unit sets ProtectHome=yes
     // (docs/16 §三), so production points these at /etc/dsh-wfxm/credentials.
     feishuConfigPath: readString(env, 'DSH_WFXM_FEISHU_CONFIG', null),
+    feishuAppId: readString(env, 'DSH_WFXM_FEISHU_APP_ID', null),
     credentialsPath: readString(env, 'DSH_WFXM_CREDENTIALS', null),
     executorTimeoutMs: readInt(env, 'DSH_WFXM_EXECUTOR_TIMEOUT_MS', 600_000, problems, [1_000, 3_600_000]),
     // docs/25 B-1: after a successful code-writing task, run the project's own

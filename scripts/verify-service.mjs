@@ -109,6 +109,18 @@ function readJson(path) {
   }
 }
 
+await check('status/start expose first-pairing next action from readiness', async () => {
+  const { envFile, env } = fixture('pairing-hint', { STUB_PAIRING_REQUIRED: '1' })
+  const started = run(['start', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(started.status === 0, `start failed: ${started.stdout}${started.stderr}`)
+  assert(started.stdout.includes('pair.mjs'), `start lacks pair hint: ${started.stdout}`)
+  const status = run(['status', '--env-file', envFile], env)
+  assert(status.status === 0, `status failed: ${status.stderr}`)
+  assert(status.stdout.includes('no Feishu user is bound'), `status lacks pair hint: ${status.stdout}`)
+  const stopped = run(['stop', '--env-file', envFile], env)
+  assert(stopped.status === 0, `stop failed: ${stopped.stdout}${stopped.stderr}`)
+})
+
 await check('direct start/status/stop', async () => {
   const { dataDir, envFile, env } = fixture('direct', { STUB_EXIT_SEQUENCE: '0' })
   const started = run(['start', '--env-file', envFile, '--timeout', '15000'], env)

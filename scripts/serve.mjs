@@ -832,6 +832,7 @@ async function main() {
         }
         const credentials = loadFeishuCredentials({
           ...config.feishuConfigPath === null ? {} : { configPath: config.feishuConfigPath },
+          ...config.feishuAppId === null ? {} : { appId: config.feishuAppId },
           ...config.credentialsPath === null ? {} : { credentialsPath: config.credentialsPath },
         })
         const client = await createLarkClient({
@@ -878,7 +879,8 @@ async function main() {
         // Fresh install: print a one-time code instead of silently rejecting the
         // first stranger (docs/14 §四). The code is not logged after pairing.
         if (host.stores.gateway.listBindings().length === 0) {
-          const actor = host.stores.gateway.createActor({ kind: 'owner', displayName: 'owner' })
+          const actor = host.stores.gateway.listActors().find((item) => item.kind === 'owner')
+            ?? host.stores.gateway.createActor({ kind: 'owner', displayName: 'owner' })
           const minted = host.stores.gateway.mintPairingCode({
             actorId: actor.id,
             channelId: credentials.appId,
@@ -898,6 +900,8 @@ async function main() {
           channel: config.channel,
           foreground: config.foreground,
           dbPath: config.dbPath,
+          pairingRequired: config.channel === 'feishu'
+            && host.stores.gateway.listBindings().length === 0,
         })
         log('readiness', config.readinessPath)
       },
