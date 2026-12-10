@@ -44,6 +44,9 @@ jobs:
           pnpm install --frozen-lockfile
           node scripts/build.mjs
 
+      - name: Install Chromium for the browser suite
+        run: npx --yes playwright@1.65.2 install --with-deps chromium
+
       - name: Verify the tagged commit (same suites as CI)
         run: node scripts/verify-all.mjs --ci
 
