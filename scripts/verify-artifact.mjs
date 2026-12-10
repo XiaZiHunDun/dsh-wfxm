@@ -2,6 +2,7 @@
 /** Source release artifact safety tests (docs/30 P1). */
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -9,6 +10,7 @@ import {
   writeSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
   existsSync,
@@ -73,6 +75,7 @@ function makeFixture() {
     'pnpm-workspace.yaml',
     'README.md',
     'AGENTS.md',
+    'dsh-wfxm',
     'scripts/serve.mjs',
     'scripts/doctor.mjs',
     'scripts/version.mjs',
@@ -97,6 +100,7 @@ function makeFixture() {
       ? JSON.stringify({ name: 'artifact-fixture', packageManager: 'pnpm@11.28.5' })
       : `fixture ${rel}\n`)
   }
+  chmodSync(join(repo, 'dsh-wfxm'), 0o755)
   writeFileSync(join(repo, '.gitignore'), '.env\n.wfxm/\n*.sqlite\n')
   writeFileSync(join(repo, '中文说明.md'), 'UTF-8 paths must survive\n')
   writeFileSync(join(repo, 'src.txt'), 'tracked\n')
@@ -234,7 +238,12 @@ try {
 
   check('runtime assembly copies compiled runtime files and follows script imports', () => {
     const source = temp('runtime-source')
-    writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'runtime-fixture', scripts: { verify: 'should-be-removed' } }))
+    writeFileSync(join(source, 'package.json'), JSON.stringify({
+      name: 'runtime-fixture',
+      scripts: { verify: 'should-be-removed' },
+      bin: { 'dsh-wfxm': 'scripts/wfxm.mjs', wfxm: 'scripts/wfxm.mjs' },
+    }))
+    writeFileSync(join(source, 'dsh-wfxm'), '#!/bin/sh\n', { mode: 0o755 })
     for (const rel of ['pnpm-lock.yaml', 'pnpm-workspace.yaml']) writeFileSync(join(source, rel), 'fixture\n')
     mkdirSync(join(source, 'scripts/lib'), { recursive: true })
     writeFileSync(join(source, 'scripts/doctor.mjs'), "import './lib/startup.mjs'\nconsole.log('doctor')\n")
@@ -273,6 +282,11 @@ try {
     }
     const cliPkg = JSON.parse(readFileSync(join(assembledWithCli.targetRoot, 'package.json'), 'utf8'))
     assert(cliPkg.scripts.wfxm && cliPkg.scripts.pair && cliPkg.scripts.upgrade, 'operator npm scripts retained')
+    assert(requireExists(join(assembledWithCli.targetRoot, 'dsh-wfxm')), 'launcher included in runtime')
+    assert((statSync(join(assembledWithCli.targetRoot, 'dsh-wfxm')).mode & 0o111) !== 0,
+      'launcher stays executable')
+    assert(cliPkg.bin?.['dsh-wfxm'] === 'scripts/wfxm.mjs' && cliPkg.bin?.wfxm === 'scripts/wfxm.mjs',
+      'bin entries retained')
     assert(!requireExists(join(target, 'scripts/verify-secret.mjs')), 'verification entry excluded')
     assert(!requireExists(join(target, 'plugins/host/src/index.ts')), 'TypeScript source excluded')
     assert(!requireExists(join(target, 'plugins/host/tsconfig.json')), 'tsconfig excluded')

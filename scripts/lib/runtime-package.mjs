@@ -40,6 +40,7 @@ const ROOT_FILES = [
   'pnpm-workspace.yaml',
   'README.md',
   'AGENTS.md',
+  'dsh-wfxm',
 ]
 
 const SCRIPT_ENTRIES = [

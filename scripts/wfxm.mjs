@@ -33,7 +33,8 @@ const commands = {
 }
 
 if (!command || command === 'help' || command === '--help' || command === '-h') {
-  console.log(`usage: node scripts/wfxm.mjs <command> [args...]
+  console.log(`usage: dsh-wfxm <command> [args...]
+       (source checkout: node scripts/wfxm.mjs <command> [args...])
 
 commands:
   version        print release identity; --json for bug reports
@@ -54,16 +55,19 @@ commands:
   verify-live    explicit live verification; see --help before sending messages
 
 Examples:
-  node scripts/wfxm.mjs version --json
-  node scripts/wfxm.mjs config show --json
-  node scripts/wfxm.mjs config validate
-  node scripts/wfxm.mjs config render --env-file ~/.config/dsh-wfxm/serve.env
-  node scripts/wfxm.mjs setup --non-interactive --answers setup.json
-  node scripts/wfxm.mjs setup --manifest --json
-  node scripts/wfxm.mjs setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
-  node scripts/wfxm.mjs doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
-  node scripts/wfxm.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env
-  node scripts/wfxm.mjs pair code --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm version --json
+  dsh-wfxm status
+  dsh-wfxm stop
+  dsh-wfxm logs --lines 100
+  dsh-wfxm config show --json
+  dsh-wfxm config validate
+  dsh-wfxm config render --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm setup --non-interactive --answers setup.json
+  dsh-wfxm setup --manifest --json
+  dsh-wfxm setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
+  dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm pair code --env-file ~/.config/dsh-wfxm/serve.env
 
 All commands accept their underlying script options. Use '<command> --help'.
 Systemd, root and public inbound ports are not required.`)

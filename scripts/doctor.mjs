@@ -466,23 +466,113 @@ async function probeFeishu(report, summary, credentialsPath) {
   )
 }
 
+const MODEL_KEY_REFS = {
+  'deepseek-official': 'DEEPSEEK_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+}
+const STRICT_MODEL_PROVIDERS = new Set(['deepseek-official', 'deepseek'])
+
+function readHeadlessDump(dshBin, dshHome, env) {
+  const run = spawnSync(dshBin, ['--profile', 'headless', '--dump-config'], {
+    env: { ...env, DSH_HOME: dshHome, LD_LIBRARY_PATH: '' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  if (run.status !== 0 || !run.stdout) return null
+  const lines = String(run.stdout).split(/\r?\n/)
+  const block = (id) => {
+    const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+id:\\s*${id}\\s*$`).test(line))
+    if (start === -1) return null
+    const body = []
+    for (const line of lines.slice(start + 1)) {
+      if (/^\s*-\s+id:/.test(line)) break
+      body.push(line)
+    }
+    return body.join('\n')
+  }
+  const model = block('agent-default-model')
+  const credentials = block('credentials')
+  return {
+    provider: model?.match(/provider:\s*(\S+)/)?.[1] ?? null,
+    model: model?.match(/model:\s*(\S+)/)?.[1] ?? null,
+    credentialsDisabled: credentials === null ? null : /disabled:\s*true/.test(credentials),
+  }
+}
+
 function checkModelCredential(report, env) {
-  const configured = Boolean(
-    env.DEEPSEEK_API_KEY?.trim()
-    || env.OPENAI_API_KEY?.trim()
-    || env.ANTHROPIC_API_KEY?.trim(),
-  )
   const home = env.HOME?.trim() || homedir()
   const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
-  const credentialFile = join(dshHome, '.credentials.yaml')
-  const hasFile = existsSync(credentialFile)
+  let refs = new Map()
+  let refsNote = ''
+  try {
+    refs = readRefsFile(join(dshHome, '.credentials.yaml')).refs
+  } catch (error) {
+    refsNote = `凭据文件无法解析：${error instanceof Error ? error.message : String(error)}`
+  }
+
+  const envKeys = ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']
+  const present = envKeys.filter((key) => Boolean(env[key]?.trim()))
+  for (const key of envKeys) {
+    if (refs.get(key)) present.push(key)
+  }
+  const unique = [...new Set(present)]
+
+  const dshBin = env.DSH_WFXM_DSH_BIN?.trim() || 'dsh'
+  const resolved = resolveCommand(dshBin, env)
+  const headless = resolved === null ? null : readHeadlessDump(resolved, dshHome, env)
+  const provider = headless?.provider ?? null
+  const expected = provider ? MODEL_KEY_REFS[provider] ?? null : null
+  const keyPresent = expected ? unique.includes(expected) : unique.length > 0
+  const parts = [
+    headless
+      ? `headless ${provider ?? '未设置'}/${headless.model ?? '?'}`
+      : 'headless 配置未读取',
+    headless?.credentialsDisabled === true
+      ? '本地凭据服务未启用'
+      : headless?.credentialsDisabled === false
+        ? '本地凭据服务已启用'
+        : '本地凭据服务状态未知',
+    expected
+      ? `${expected} ${keyPresent ? '已配置' : '未找到'}`
+      : unique.length > 0
+        ? `已发现 ${unique.join(', ')}`
+        : '未发现常见模型 API key',
+  ]
+  const detail = parts.join('；')
+
+  if (headless?.credentialsDisabled === true) {
+    report.add(
+      'model-credential',
+      'FAIL',
+      detail,
+      '运行 `node scripts/wfxm.mjs doctor --fix`（或 install-profiles --fix）为 headless 启用 credentials；-6 起全新安装会自动写入。',
+    )
+    return
+  }
+  if (expected && !keyPresent && STRICT_MODEL_PROVIDERS.has(provider)) {
+    report.add(
+      'model-credential',
+      'FAIL',
+      detail,
+      `在 dsh 的 Models 页面配置 ${provider} 的 API key（写入 $DSH_HOME/.credentials.yaml 的 ${expected} ref），然后重新运行 doctor。`,
+    )
+    return
+  }
+  if (keyPresent) {
+    report.add('model-credential', 'PASS', detail,
+      '凭据存在不等于模型调用成功；安装后仍应跑一次最小任务。')
+    return
+  }
   report.add(
     'model-credential',
-    configured || hasFile ? 'PASS' : 'WARN',
-    configured ? '检测到模型供应商环境变量（值不输出）' : hasFile ? `发现 ${credentialFile}` : '未发现常见模型 API key 或 dsh credentials.yaml',
-    configured || hasFile ? '凭据存在不等于模型调用成功；安装后必须跑一次最小任务。' : '按所选模型供应商文档配置凭据，然后执行一次最小任务；loopback/rule 冒烟不需要模型。',
+    'WARN',
+    [detail, refsNote].filter(Boolean).join('；'),
+    '按所选模型供应商文档配置凭据，然后执行一次最小任务；loopback/rule 冒烟不需要模型。',
   )
 }
+
 
 function checkOptionalCapabilities(report, env, config) {
   const paths = feishuPaths(report, env, config)

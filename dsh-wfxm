@@ -1,0 +1,9 @@
+#!/bin/sh
+# dsh-wfxm operator CLI launcher. Works from a source checkout or an unpacked
+# runtime release without adding anything to PATH:
+#   ./dsh-wfxm status
+#   ./dsh-wfxm stop
+#   ./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "${DSH_WFXM_NODE_BIN:-node}" "$root/scripts/wfxm.mjs" "$@"

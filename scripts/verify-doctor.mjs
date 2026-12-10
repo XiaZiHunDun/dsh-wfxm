@@ -358,6 +358,43 @@ printf '{"name":"dsh-profile-%s","private":true,"dsh":{"profile":{"bundles":["@d
     equal(repinned.dependencies['@dsh-wfxm/media'], `link:${newDir}`, 'package.json repinned')
   })
 
+  check('doctor resolves the configured provider against credential refs', () => {
+    const home = temp('model-cred')
+    const dshHome = join(home, '.dsh')
+    mkdirSync(dshHome, { recursive: true })
+    const bin = join(temp('model-bin'), 'dsh')
+    mkdirSync(dirname(bin), { recursive: true })
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.2.1-rc.2"; exit 0; fi
+if [ "$1" = "--profile" ] && [ "$3" = "--dump-config" ]; then
+  cat <<'EOF'
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+- id: credentials
+  disabled: false
+EOF
+  exit 0
+fi
+exit 0
+`)
+    chmodSync(bin, 0o755)
+    const env = { HOME: home, DSH_HOME: dshHome, DSH_WFXM_DSH_BIN: bin }
+    writeFileSync(join(dshHome, '.credentials.yaml'), 'refs:\n  OTHER: unrelated\n', { mode: 0o600 })
+    const missing = runDoctor(['--json'], env)
+    const missingReport = JSON.parse(missing.stdout)
+    const missingCheck = missingReport.checks.find((item) => item.id === 'model-credential')
+    equal(missingCheck.status, 'FAIL', 'missing DeepSeek key is a required failure')
+    assert(missingCheck.detail.includes('DEEPSEEK_API_KEY 未找到'), 'detail names the missing ref')
+
+    writeFileSync(join(dshHome, '.credentials.yaml'),
+      'refs:\n  DEEPSEEK_API_KEY: dummy-not-a-real-key\n', { mode: 0o600 })
+    const present = runDoctor(['--json'], env)
+    const presentCheck = JSON.parse(present.stdout).checks.find((item) => item.id === 'model-credential')
+    equal(presentCheck.status, 'PASS', 'resolved ref passes')
+  })
+
   check('rootless install: deploy-user → supervise start → status → stop in isolated HOME', () => {
     const home = temp('rootless-home')
     const deploy = spawnSync(process.execPath, [join(root, 'scripts', 'deploy-user.mjs'), '--home', home], {

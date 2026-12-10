@@ -107,6 +107,10 @@ function makeFixture(label) {
   mkdirSync(bin, { recursive: true })
   const dsh = stubDsh(bin)
   seedProfiles(dshHome)
+  // The doctor now resolves the configured provider against credential refs.
+  // A dummy ref exercises that path without calling a model.
+  writeFileSync(join(dshHome, '.credentials.yaml'),
+    'refs:\n  DEEPSEEK_API_KEY: setup-smoke-dummy\n', { mode: 0o600 })
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
     if (key.startsWith('DSH_') || key.startsWith('MINIMAX_') || key.startsWith('GITHUB_')) delete env[key]
@@ -185,6 +189,15 @@ try {
     equal(readModelBlock(second).model, 'm2', 'role is replaced')
     assert(second.includes('- id: credentials\n  disabled: false'), 'hand-written entry survives')
     equal(applyModelBlock(second, { provider: 'p', model: 'm2' }), second, 'idempotent')
+  })
+
+  check('dsh-wfxm launcher exposes the operator CLI', () => {
+    const launcher = join(root, 'dsh-wfxm')
+    assert((statSync(launcher).mode & 0o111) !== 0, 'launcher is executable')
+    const result = spawnSync(launcher, ['--help'], { encoding: 'utf8', timeout: 30_000 })
+    equal(result.status, 0, `launcher exit: ${result.stderr}`)
+    assert(result.stdout.includes('usage: dsh-wfxm'), 'launcher prints the CLI usage')
+    assert(result.stdout.includes('stop'), 'stop is documented')
   })
 
   check('credentials block enables the local store without touching user entries', () => {

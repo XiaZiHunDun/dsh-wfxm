@@ -48,6 +48,7 @@ const REQUIRED_FILES = [
   'pnpm-workspace.yaml',
   'README.md',
   'AGENTS.md',
+  'dsh-wfxm',
   'scripts/serve.mjs',
   'scripts/doctor.mjs',
   'scripts/version.mjs',

@@ -134,10 +134,17 @@ function homeEnv(home) {
 }
 
 function install(rootDir, home, label) {
+  // Doctor resolves the configured provider against the credential refs. A
+  // dummy ref proves that wiring without ever calling a model; a real install
+  // must replace it with a working key.
+  const dshHome = join(home, '.dsh')
+  mkdirSync(dshHome, { recursive: true })
+  writeFileSync(join(dshHome, '.credentials.yaml'),
+    'refs:\n  DEEPSEEK_API_KEY: release-smoke-dummy\n', { mode: 0o600 })
   const answers = writeAnswers(work)
   const result = node(rootDir, 'setup.mjs', [
     '--home', home,
-    '--dsh-home', join(home, '.dsh'),
+    '--dsh-home', dshHome,
     '--answers', answers,
     '--non-interactive',
     '--json',

@@ -69,6 +69,20 @@ feishu|models|doctor>`。
 `headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有
 `cordis.patch.yml` 中手写内容会被保留（模型角色写入一个带标记的托管块）。
 
+安装完成后用仓库根目录的 `./dsh-wfxm` 控制服务；它与 `node scripts/wfxm.mjs` 等价，
+Release 解包目录里同样可用：
+
+```bash
+./dsh-wfxm status
+./dsh-wfxm stop
+./dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm logs --lines 100
+./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
+```
+
+`package.json` 也声明了 `dsh-wfxm`/`wfxm` 两个 bin；需要全局命令时可在 checkout 里执行
+`npm link`，不要求 root。
+
 ### 3. 运行安装预检
 
 ```bash
@@ -185,6 +199,11 @@ node scripts/wfxm.mjs stop --env-file ~/.config/dsh-wfxm/serve.env
 `start` 不加 `--supervise` 时是普通后台进程；生产长期运行建议加 `--supervise`。
 **不需要 root、系统级 systemd、Docker 或公网入站端口。** 开机自启只是可选项，见
 [部署手册 §1.3](docs/16-部署与运行.md)；未配置 cron/systemd 时，服务器重启后需手工 `start`。
+
+`doctor` 会读取 headless profile 实际生效的 provider/model，并在 `$DSH_HOME/.credentials.yaml`
+的 refs 中解析对应 key：已知 provider 缺 key 时 `model-credential` 直接 FAIL，不会等到第一条
+任务才报 `MISSING_CREDENTIAL`。模型 key 仍需在 dsh 的 Models 页面配置；`setup` 只写角色，
+不收集供应商密钥。
 
 supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
 按 [部署手册 §1.3](docs/16-部署与运行.md) 配置用户级 cron。基础部署不安装系统级服务、
