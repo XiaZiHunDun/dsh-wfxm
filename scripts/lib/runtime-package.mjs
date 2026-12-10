@@ -9,6 +9,8 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 
+import { ARTIFACT_SCHEMA, DSH_PINNED_VERSION, NODE_MIN_VERSION, SUPPORTED_PLATFORM } from './compat.mjs'
+
 /**
  * Remove dependency CLI shims throughout the real runtime tree. pnpm can put
  * node_modules/.bin links inside third-party packages as well as the root.
@@ -45,6 +47,9 @@ const SCRIPT_ENTRIES = [
   'serve.mjs',
   'service.mjs',
   'deploy-user.mjs',
+  'version.mjs',
+  'config.mjs',
+  'setup.mjs',
   'doctor.mjs',
   'wfxm.mjs',
   'setup-feishu.mjs',
@@ -153,6 +158,7 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
     doctor: 'node scripts/doctor.mjs',
     'doctor:fix': 'node scripts/doctor.mjs --fix',
     wfxm: 'node scripts/wfxm.mjs',
+    setup: 'node scripts/setup.mjs',
     'setup:feishu': 'node scripts/setup-feishu.mjs',
     pair: 'node scripts/pair.mjs',
     upgrade: 'node scripts/upgrade.mjs',
@@ -166,10 +172,11 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
     kind: 'dsh-wfxm-runtime',
     version: version ?? null,
     commit: commit ?? null,
-    node: '>=24.9.0',
+    node: `>=${NODE_MIN_VERSION}`,
     pnpm: '11.28.5',
-    dsh: '0.2.1-rc.2',
-    verifiedPlatform: 'linux/x64, Node ABI 137',
+    dsh: DSH_PINNED_VERSION,
+    artifactSchema: ARTIFACT_SCHEMA,
+    verifiedPlatform: SUPPORTED_PLATFORM,
   }
   writeFileSync(join(targetRoot, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
   const release = {
@@ -185,6 +192,10 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
     kind: 'dsh-wfxm-runtime',
     version: version ?? null,
     commit: commit ?? null,
+    artifactSchema: ARTIFACT_SCHEMA,
+    node: `>=${NODE_MIN_VERSION}`,
+    dsh: DSH_PINNED_VERSION,
+    platform: SUPPORTED_PLATFORM,
     scripts: [...scripts].sort(),
     plugins: copiedPlugins.sort(),
   }, null, 2)}\n`)

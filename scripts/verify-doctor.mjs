@@ -190,6 +190,10 @@ try {
     assert(report.checks.some((item) => item.id === 'dsh' && item.status === 'PASS'), 'dsh pass')
     assert(report.checks.some((item) => item.id === 'feishu' && item.status === 'SKIP'), 'feishu skipped')
     assert(report.checks.some((item) => item.id === 'data-dirs' && item.status === 'WARN'), 'missing dirs warn before --fix')
+    assert(report.checks.find((item) => item.id === 'dsh')?.level === 'required', 'dsh is required')
+    assert(report.checks.find((item) => item.id === 'vision')?.level === 'optional', 'vision is optional')
+    assert(report.checks.find((item) => item.id === 'vision')?.status === 'SKIP', 'missing vision is a skip')
+    equal(report.exitCode, 0, 'report exit code')
   })
 
   check('doctor --fix creates private data directories and then passes', () => {
@@ -226,9 +230,10 @@ try {
       DSH_WFXM_CHANNEL: 'loopback',
       DSH_WFXM_DSH_BIN: join(data, 'missing-dsh'),
     })
-    equal(result.status, 1, 'doctor exit 1')
+    equal(result.status, 2, 'missing dsh is a precondition failure (exit 2)')
     const report = JSON.parse(result.stdout)
     equal(report.checks.find((item) => item.id === 'dsh')?.status, 'FAIL', 'dsh failure')
+    equal(report.exitCode, 2, 'report exit code 2')
   })
 
   check('doctor validates selected Feishu config/secretRef without network by default', () => {

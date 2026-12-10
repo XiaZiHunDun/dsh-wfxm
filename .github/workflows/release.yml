@@ -14,7 +14,7 @@ concurrency:
 jobs:
   artifacts:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +44,17 @@ jobs:
           pnpm install --frozen-lockfile
           node scripts/build.mjs
 
+      - name: Verify the tagged commit (same suites as CI)
+        run: node scripts/verify-all.mjs --ci
+
+      - name: Install pinned dsh for the install smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          pinned=$(node -e "import('./scripts/lib/compat.mjs').then((m) => console.log(m.DSH_PINNED_VERSION))")
+          npm install --global "@deepseek-ai/dsh@${pinned}"
+          dsh --version
+
       - name: Build source and runtime archives
         shell: bash
         run: |
@@ -67,6 +78,30 @@ jobs:
             sha256sum ./*.tar.gz > SHA256SUMS
           )
           cat artifacts/release/SHA256SUMS
+
+      - name: Fetch the previous runtime for the upgrade drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/old
+          previous=$(git tag --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
+          if [ -n "${previous}" ]; then
+            gh release download "${previous}" --pattern '*-runtime.tar.gz' --dir artifacts/old \
+              || echo "::warning::no previous runtime asset for ${previous}"
+          fi
+          echo "OLD_RUNTIME=$(ls artifacts/old/*-runtime.tar.gz 2>/dev/null | head -1 || true)" >> "$GITHUB_ENV"
+
+      - name: Install smoke (runtime + source + upgrade) before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(ls artifacts/release/*-runtime.tar.gz | head -1)
+          source=$(ls artifacts/release/*-source.tar.gz | head -1)
+          args=(--runtime "$runtime" --source "$source" --json --work "$RUNNER_TEMP/install-smoke")
+          if [ -n "${OLD_RUNTIME:-}" ]; then args+=(--old-runtime "$OLD_RUNTIME"); fi
+          node scripts/verify-release-install.mjs "${args[@]}" | tee artifacts/release/install-smoke.json
 
       - name: Upload assets to GitHub Release
         env:

@@ -35,6 +35,14 @@ import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
 import {
+  DSH_PINNED_VERSION,
+  NODE_MIN_VERSION,
+  checkManifestCompat,
+  describePlatform,
+  isSupportedPlatform,
+  nodeSatisfies,
+} from './lib/compat.mjs'
+import {
   FeishuConfigError,
   inspectFeishuConfig,
   readRefsFile,
@@ -42,11 +50,9 @@ import {
 import { probeFeishuBot } from './lib/feishu-probe.mjs'
 import { ensureWorkspaceLinks } from './lib/packages.mjs'
 import { defaultDataDir, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
+import { readReleaseInfo } from './lib/release-info.mjs'
 import { parseServeConfig } from './lib/startup.mjs'
 
-const REQUIRED_NODE_MAJOR = 24
-const REQUIRED_NODE_MINOR = 9
-const PINNED_DSH = '0.2.1-rc.2'
 const CORE_BUNDLES = ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']
 
 function parseArgs(argv) {
@@ -101,7 +107,8 @@ export class DoctorReport {
     if (!['PASS', 'WARN', 'FAIL', 'SKIP'].includes(status)) {
       throw new Error(`invalid doctor status: ${status}`)
     }
-    this.checks.push({ id, status, detail, ...(remediation === null ? {} : { remediation }) })
+    const level = OPTIONAL_CHECKS.has(id) ? 'optional' : 'required'
+    this.checks.push({ id, level, status, detail, ...(remediation === null ? {} : { remediation }) })
   }
 
   get failed() {
@@ -111,30 +118,38 @@ export class DoctorReport {
   get warnings() {
     return this.checks.filter((check) => check.status === 'WARN').length
   }
+
+  get exitCode() {
+    if (this.checks.some((check) => check.status === 'FAIL' && PRECONDITION_CHECKS.has(check.id))) return 2
+    return this.failed ? 1 : 0
+  }
 }
 
+/** Optional capabilities never block the core path (docs/31 §4.5). */
+const OPTIONAL_CHECKS = new Set(['vision', 'speech', 'mail', 'agent-rag', 'systemd'])
+
+/** Missing preconditions are an environment problem, not an app failure. */
+const PRECONDITION_CHECKS = new Set(['node', 'platform', 'source', 'dsh'])
+
 function checkNode(report) {
-  const major = Number(process.versions.node.split('.')[0])
-  const minor = Number(process.versions.node.split('.')[1])
-  const supported = major > REQUIRED_NODE_MAJOR
-    || (major === REQUIRED_NODE_MAJOR && minor >= REQUIRED_NODE_MINOR)
+  const supported = nodeSatisfies(process.versions.node)
   report.add(
     'node',
     supported ? 'PASS' : 'FAIL',
     `${process.versions.node} (${process.execPath})`,
-    supported ? null : `使用 Node >= ${REQUIRED_NODE_MAJOR}.${REQUIRED_NODE_MINOR}；可用 DSH_WFXM_NODE_BIN 指定 Node 24。`,
+    supported ? null : `使用 Node >= ${NODE_MIN_VERSION}；可用 DSH_WFXM_NODE_BIN 指定 Node 24。`,
   )
 }
 
 function checkPlatform(report) {
-  const supported = process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch)
+  const supported = isSupportedPlatform()
   report.add(
     'platform',
     supported ? 'PASS' : 'WARN',
-    `${process.platform}/${process.arch}`,
+    describePlatform(),
     supported
       ? null
-      : '当前仅对 Linux x86_64 提供较完整验证；其他平台请先跑完整 verify-all，systemd/svcops 能力可能不可用。',
+      : '当前仅承诺 Linux x86_64；其他平台请先跑完整 verify-all，systemd/svcops 能力可能不可用。',
   )
 }
 
@@ -205,7 +220,7 @@ function checkDsh(report, env) {
   const resolved = resolveCommand(bin, env)
   if (resolved === null) {
     report.add('dsh', 'FAIL', `找不到可执行的 dsh：${bin}`,
-      `安装 @deepseek-ai/dsh@${PINNED_DSH}，或设置 DSH_WFXM_DSH_BIN 为绝对路径。`)
+      `安装 @deepseek-ai/dsh@${DSH_PINNED_VERSION}，或设置 DSH_WFXM_DSH_BIN 为绝对路径。`)
     return { path: null, version: null }
   }
   const run = spawnSync(resolved, ['--version'], {
@@ -221,11 +236,43 @@ function checkDsh(report, env) {
   }
   report.add(
     'dsh',
-    version === PINNED_DSH ? 'PASS' : 'WARN',
+    version === DSH_PINNED_VERSION ? 'PASS' : 'WARN',
     `${version} (${resolved})`,
-    version === PINNED_DSH ? null : `当前验证基线为 ${PINNED_DSH}；其他版本可能出现 profile/API 不兼容。`,
+    version === DSH_PINNED_VERSION ? null : `当前验证基线为 ${DSH_PINNED_VERSION}；其他版本可能出现 profile/API 不兼容。`,
   )
   return { path: resolved, version }
+}
+
+function checkRelease(report, root, dshVersion) {
+  const info = readReleaseInfo(root)
+  const commit = info.commit ? `, ${info.commit.slice(0, 12)}` : ''
+  if (info.kind === 'checkout' && info.version === null) {
+    report.add('release', 'WARN', `源码 checkout，未找到版本标签或 manifest：${root}`,
+      '从 Release 包运行或 git fetch --tags；源码 checkout 可继续开发，但升级预检无法比较版本。')
+  } else {
+    report.add('release', 'PASS',
+      `${info.version ?? 'unknown'} (${info.kind}${commit})`, info.manifestPath)
+  }
+  if (info.artifactSchema === null && info.platform === null && info.node === null) {
+    report.add('compat', 'SKIP', '源码 checkout 无发布 manifest，跳过制品兼容声明',
+      '从 GitHub Release 安装时 manifest 会声明 platform/Node/dsh/artifactSchema。')
+    return info
+  }
+  const compat = checkManifestCompat({
+    artifactSchema: info.artifactSchema,
+    platform: info.platform,
+    node: info.node,
+    dsh: info.dsh,
+  }, { dshVersion })
+  for (const problem of compat.problems) {
+    report.add(`compat-${problem.id}`, problem.level, problem.message,
+      problem.level === 'FAIL' ? '使用与当前平台/Node/dsh 匹配的 Release 制品，或升级 Node/dsh。' : null)
+  }
+  if (compat.problems.length === 0) {
+    report.add('compat', 'PASS',
+      `artifact schema ${info.artifactSchema ?? 'n/a'} 与当前平台/Node/dsh 兼容`)
+  }
+  return info
 }
 
 function readJson(path) {
@@ -241,7 +288,7 @@ function checkProfiles(report, root, env, decideRunner, options, dshVersion) {
   const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
   const names = [...new Set(['headless', decideRunner === 'headless' ? 'headless' : 'sdk'])]
   const canFix = options.fix && env.DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX !== '1'
-    && dshVersion === PINNED_DSH
+    && dshVersion === DSH_PINNED_VERSION
   if (canFix) {
     const run = spawnSync(process.execPath, [
       join(root, 'scripts', 'install-profiles.mjs'), '--fix', '--dsh-home', dshHome,
@@ -437,6 +484,56 @@ function checkModelCredential(report, env) {
   )
 }
 
+function checkOptionalCapabilities(report, env, config) {
+  const paths = feishuPaths(report, env, config)
+  let refs = new Map()
+  try {
+    refs = readRefsFile(paths.credentialsPath).refs
+  } catch {
+    // A broken credentials file is reported by the required Feishu check.
+  }
+
+  const mediaKey = Boolean(env.MINIMAX_API_KEY?.trim() || refs.has('MINIMAX_API_KEY'))
+  report.add(
+    'vision',
+    mediaKey ? 'PASS' : 'SKIP',
+    mediaKey ? 'MINIMAX_API_KEY 已配置（图片理解/生成可用）' : '未配置图片/视觉能力（可选）',
+    mediaKey ? null : '需要时在 wfxm.yaml 配 media，并把 MiniMax key 写入 credentials refs。',
+  )
+
+  const asrFile = env.DSH_WFXM_ASR_API_KEY_FILE?.trim()
+  const speechConfigured = Boolean(env.DSH_WFXM_ASR_BASE_URL?.trim() && asrFile)
+  report.add(
+    'speech',
+    speechConfigured ? (existsSync(asrFile) ? 'PASS' : 'WARN') : 'SKIP',
+    speechConfigured
+      ? (existsSync(asrFile) ? 'ASR baseUrl 与 key 文件已配置' : `ASR key 文件不存在：${asrFile}`)
+      : '未配置语音转写（可选；飞书转文字仍可直接使用）',
+    speechConfigured && !existsSync(asrFile) ? '修正 DSH_WFXM_ASR_API_KEY_FILE，或删除 ASR 配置。' : null,
+  )
+
+  const memory = env.DSH_WFXM_MEMORY_PROVIDER?.trim() || 'local'
+  report.add(
+    'agent-rag',
+    memory === 'agent-rag' ? 'WARN' : 'SKIP',
+    memory === 'agent-rag'
+      ? 'DSH_WFXM_MEMORY_PROVIDER=agent-rag；外部记忆服务不在本仓安装范围'
+      : 'local 记忆（默认，无需外部服务）',
+    memory === 'agent-rag' ? '确认 agent-rag 可用；否则改回 local。' : null,
+  )
+
+  const home = env.HOME?.trim() || homedir()
+  const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
+  const mailConfig = join(dshHome, 'integrations', 'dsh-mail', 'config.json')
+  const mailConfigured = existsSync(mailConfig) || Boolean(env.DSH_WFXM_MAIL_DIGEST_AT?.trim())
+  report.add(
+    'mail',
+    mailConfigured ? 'PASS' : 'SKIP',
+    mailConfigured ? '邮件集成已配置' : '未配置邮件（可选）',
+    mailConfigured ? null : '需要时按 docs/16 配置 dsh-mail。',
+  )
+}
+
 function runStartupCheck(report, root, env, enabled) {
   if (!enabled) {
     report.add('startup-check', 'SKIP', '--skip-startup-check')
@@ -465,6 +562,12 @@ function runStartupCheck(report, root, env, enabled) {
     DSH_WFXM_PATROL_INTERVAL_MINUTES: '0',
     DSH_WFXM_DIGEST_HOUR: '-1',
   }
+  // Step 5 of serve rejects configured-but-missing Feishu paths even in
+  // loopback mode, so the disposable smoke must not inherit them: it proves
+  // modules/dirs/db/dsh wiring, not Feishu readiness (which checkFeishu owns).
+  delete startupEnv.DSH_WFXM_FEISHU_CONFIG
+  delete startupEnv.DSH_WFXM_CREDENTIALS
+  delete startupEnv.DSH_WFXM_FEISHU_APP_ID
   try {
     const run = spawnSync(process.execPath, [join(root, 'scripts', 'serve.mjs'), '--check'], {
       cwd: root,
@@ -488,7 +591,8 @@ function runStartupCheck(report, root, env, enabled) {
 
 function printText(report, root) {
   for (const check of report.checks) {
-    console.log(`${check.status.padEnd(4)} ${check.id}: ${check.detail}`)
+    const tag = check.level === 'optional' ? '可选' : '必需'
+    console.log(`${check.status.padEnd(4)} [${tag}] ${check.id}: ${check.detail}`)
     if (check.remediation) console.log(`     → ${check.remediation}`)
   }
   console.log('')
@@ -526,6 +630,7 @@ async function main() {
   checkWorkspace(report, root, options.fix)
   checkBuild(report, root)
   const dsh = checkDsh(report, env)
+  const release = checkRelease(report, root, dsh.version)
   let config
   try {
     config = parseServeConfig(env, { root })
@@ -553,6 +658,7 @@ async function main() {
   }
   checkProfiles(report, root, env, config.decideRunner ?? 'sdk', options, dsh.version)
   checkModelCredential(report, env)
+  checkOptionalCapabilities(report, env, config)
   // The disposable startup check is independent of missing real Feishu/model
   // credentials (it forces loopback/rule), so run it even when production
   // readiness has a FAIL. The final exit code still reflects that FAIL.
@@ -563,13 +669,17 @@ async function main() {
       ok: !report.failed,
       root,
       envFile,
+      version: release.version,
+      kind: release.kind,
+      commit: release.commit,
       warnings: report.warnings,
+      exitCode: report.exitCode,
       checks: report.checks,
     }, null, 2))
   } else {
     printText(report, root)
   }
-  return report.failed ? 1 : 0
+  return report.exitCode
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

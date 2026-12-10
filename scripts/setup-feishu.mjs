@@ -10,6 +10,7 @@
  * touching model-provider keys. No network connection or service restart.
  */
 import { chmodSync, existsSync, readFileSync, copyFileSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 

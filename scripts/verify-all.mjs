@@ -102,6 +102,11 @@ const SUITES = [
   { name: 'drills', file: 'scripts/verify-drills.mjs', ci: true },
   { name: 'backup', file: 'scripts/verify-backup.mjs', ci: true },
   { name: 'doctor', file: 'scripts/verify-doctor.mjs', ci: true },
+  { name: 'release-info', file: 'scripts/verify-release-info.mjs', ci: true },
+  { name: 'wfxm-config', file: 'scripts/verify-wfxm-config.mjs', ci: true },
+  { name: 'setup', file: 'scripts/verify-setup.mjs', ci: true },
+  // Needs real dsh and real release archives; the tag workflow runs it explicitly.
+  { name: 'release-install', file: 'scripts/verify-release-install.mjs', ci: false },
   { name: 'onboarding', file: 'scripts/verify-onboarding.mjs', ci: true },
   { name: 'upgrade', file: 'scripts/verify-upgrade.mjs', ci: true },
   { name: 'upgrade-drill', file: 'scripts/verify-upgrade-drill.mjs', ci: false, manual: true },

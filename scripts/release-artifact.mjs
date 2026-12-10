@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { realpathSync, readlinkSync } from 'node:fs'
+import { compatManifestFields, DSH_PINNED_VERSION } from './lib/compat.mjs'
 import { assembleRuntimeTree, missingRuntimeScriptImports, removeDependencyBinDirectories } from './lib/runtime-package.mjs'
 
 const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -49,6 +50,10 @@ const REQUIRED_FILES = [
   'AGENTS.md',
   'scripts/serve.mjs',
   'scripts/doctor.mjs',
+  'scripts/version.mjs',
+  'scripts/config.mjs',
+  'scripts/setup.mjs',
+  'scripts/lib/profile-patch.mjs',
   'scripts/wfxm.mjs',
   'scripts/setup-feishu.mjs',
   'scripts/pair.mjs',
@@ -182,10 +187,8 @@ function build(options) {
       // Keep the manifest reproducible for the same commit/version. Build
       // time is intentionally not recorded here; the outer .manifest.json is
       // also deterministic and suitable for comparing two builds.
-      artifactSchema: 1,
-      node: '>=24.9.0 (verified with 24.11.0)',
+      ...compatManifestFields(),
       pnpm: '11.28.5',
-      dsh: '0.2.1-rc.2',
       files: tracked.length,
       trackedSha256: createHash('sha256').update(tracked.join('\n')).digest('hex'),
     }
@@ -248,7 +251,7 @@ function runtime(options) {
       if (removedBinDirs === 0) throw new Error('runtime tree has no node_modules/.bin directories to clean')
       const dataDir = join(staging, 'data')
       const dshStub = join(staging, 'dsh-stub')
-      writeFileSync(dshStub, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.2.1-rc.2; fi\nexit 0\n', { mode: 0o700 })
+      writeFileSync(dshStub, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${DSH_PINNED_VERSION}; fi\nexit 0\n`, { mode: 0o700 })
       chmodSync(dshStub, 0o700)
       const env = {
         HOME: join(staging, 'home'),
@@ -269,10 +272,7 @@ function runtime(options) {
       kind: 'dsh-wfxm-runtime-release',
       version: options.version,
       commit,
-      artifactSchema: 1,
-      node: '>=24.9.0 (verified with 24.11.0; linux/x64 ABI 137)',
-      dsh: '0.2.1-rc.2 (external runtime prerequisite)',
-      platform: 'linux/x64',
+      ...compatManifestFields(),
       dependencies,
       plugins: assembled.plugins,
     }
@@ -456,7 +456,7 @@ function smoke(options) {
     }
     const dataDir = join(workDir, 'data')
     const dshStub = join(workDir, 'dsh-stub')
-    writeFileSync(dshStub, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.2.1-rc.2; fi\nexit 0\n', { mode: 0o700 })
+    writeFileSync(dshStub, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo ${DSH_PINNED_VERSION}; fi\nexit 0\n`, { mode: 0o700 })
     chmodSync(dshStub, 0o700)
     const env = {
       HOME: join(workDir, 'home'),

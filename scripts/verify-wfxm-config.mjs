@@ -1,0 +1,355 @@
+#!/usr/bin/env node
+/**
+ * wfxm.yaml config model tests (docs/31 S2).
+ *
+ * Fixtures only: temporary HOME/XDG dirs, no network and no owner data. Covers
+ * the YAML subset parser, field-level validation, env precedence, serve.env
+ * render/merge permissions, and serve.env → yaml migration.
+ */
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  WfxmConfigError,
+  parseYaml,
+  resolveWfxmConfig,
+  validateWfxmConfig,
+} from './lib/wfxm-config.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const configScript = join(root, 'scripts', 'config.mjs')
+const temps = []
+let passed = 0
+let failed = 0
+
+function temp(label) {
+  const dir = mkdtempSync(join(tmpdir(), `wfxm-config-${label}-`))
+  temps.push(dir)
+  return dir
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+function equal(actual, expected, message) {
+  if (actual !== expected) {
+    throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
+  }
+}
+
+function check(name, fn) {
+  try {
+    fn()
+    passed += 1
+    console.log(`PASS  ${name}`)
+  } catch (error) {
+    failed += 1
+    console.error(`FAIL  ${name}\n${error?.stack ?? error}`)
+  }
+}
+
+function cleanEnv(home, extra = {}) {
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('DSH_WFXM_') || key.startsWith('MINIMAX_') || key === 'XDG_CONFIG_HOME' || key === 'XDG_DATA_HOME') {
+      delete env[key]
+    }
+  }
+  delete env.LD_LIBRARY_PATH
+  return {
+    ...env,
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, 'config'),
+    XDG_DATA_HOME: join(home, 'data'),
+    ...extra,
+  }
+}
+
+function run(args, env) {
+  return spawnSync(process.execPath, [configScript, ...args], {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+}
+
+function writeYaml(dir, text) {
+  const path = join(dir, 'wfxm.yaml')
+  writeFileSync(path, text)
+  return path
+}
+
+function errorFields(result) {
+  return result.errors.map((error) => error.field)
+}
+
+try {
+  check('parser keeps nested maps, comments, inline maps and quoted scalars', () => {
+    const parsed = parseYaml([
+      '# top comment',
+      'schemaVersion: 1',
+      'runtime:',
+      '  channel: "loopback"  # trailing comment',
+      '  dataDir: /srv/wfxm',
+      'models:',
+      '  frontdesk: { provider: deepseek, model: deepseek-chat }',
+      '  speech:',
+      "    provider: 'openai-compatible'",
+      '    model: whisper-1',
+    ].join('\n'))
+    equal(parsed.schemaVersion, 1, 'schemaVersion')
+    equal(parsed.runtime.channel, 'loopback', 'quoted value with comment')
+    equal(parsed.models.frontdesk.provider, 'deepseek', 'inline map provider')
+    equal(parsed.models.speech.provider, 'openai-compatible', 'single-quoted value')
+  })
+
+  check('parser handles booleans, numbers, null and inline lists', () => {
+    const parsed = parseYaml([
+      'optional:',
+      '  mail: { enabled: false }',
+      '  systemd: { enabled: true }',
+      'limits: [1, 2, 3]',
+      'note: null',
+      'quotedHash: "a#b"',
+    ].join('\n'))
+    equal(parsed.optional.mail.enabled, false, 'boolean')
+    equal(parsed.optional.systemd.enabled, true, 'boolean')
+    equal(parsed.limits.join(','), '1,2,3', 'inline list')
+    equal(parsed.note, null, 'null')
+    equal(parsed.quotedHash, 'a#b', 'hash inside quotes')
+  })
+
+  check('parser rejects tab indentation with the line number', () => {
+    try {
+      parseYaml('schemaVersion: 1\nruntime:\n\tchannel: loopback\n')
+      throw new Error('expected a parse error')
+    } catch (error) {
+      assert(error instanceof WfxmConfigError, 'WfxmConfigError')
+      equal(error.line, 3, 'reported line')
+      assert(error.message.includes('Tab'), 'mentions tab')
+    }
+  })
+
+  check('parser rejects inconsistent indentation and duplicate keys', () => {
+    let messages = []
+    try {
+      parseYaml('runtime:\n  channel: loopback\n   foreground: rule\n')
+    } catch (error) {
+      messages.push(error.message)
+    }
+    try {
+      parseYaml('schemaVersion: 1\nschemaVersion: 1\n')
+    } catch (error) {
+      messages.push(error.message)
+    }
+    equal(messages.length, 2, 'both rejected')
+    assert(messages[0].includes('缩进'), 'indentation message')
+    assert(messages[1].includes('重复键'), 'duplicate key message')
+  })
+
+  check('valid loopback config passes and notes task inheritance', () => {
+    const result = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback, foreground: rule }',
+      'models:',
+      '  frontdesk: { provider: deepseek, model: deepseek-chat }',
+    ].join('\n')))
+    equal(result.ok, true, `errors: ${JSON.stringify(result.errors)}`)
+    equal(result.errors.length, 0, 'no errors')
+    assert(result.notes.some((note) => note.includes('继承')), 'inheritance note')
+  })
+
+  check('unknown keys are field-level errors', () => {
+    const result = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtimes: {}',
+      'runtime: { channel: loopback }',
+      'models: { frontdesk: { provider: p, model: m } }',
+    ].join('\n')))
+    equal(result.ok, false, 'rejected')
+    assert(errorFields(result).includes('$.runtimes'), 'unknown root key field')
+  })
+
+  check('missing frontdesk model and bad enum/path report exact fields', () => {
+    const result = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: wechat, dataDir: relative/path }',
+      'models:',
+      '  task: { provider: p, model: m }',
+    ].join('\n')))
+    const fields = errorFields(result).sort()
+    equal(fields.join(','), 'models.frontdesk,runtime.channel,runtime.dataDir', 'error fields')
+    assert(result.errors.find((error) => error.field === 'models.frontdesk').message.includes('前台'), 'frontdesk message')
+  })
+
+  check('channel=feishu requires appId and secretRef in the file', () => {
+    const result = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'models: { frontdesk: { provider: p, model: m } }',
+    ].join('\n')))
+    const fields = errorFields(result).sort()
+    equal(fields.join(','), 'feishu.appId,feishu.secretRef', 'feishu fields')
+  })
+
+  check('speech baseUrl without apiKeyFile and non-minimax media ref are rejected', () => {
+    const result = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models:',
+      '  frontdesk: { provider: p, model: m }',
+      '  speech: { baseUrl: https://asr.example/v1 }',
+      'media: { apiKeyRef: OTHER_KEY }',
+    ].join('\n')))
+    const fields = errorFields(result).sort()
+    equal(fields.join(','), 'media.apiKeyRef,models.speech', 'fields')
+  })
+
+  check('env overrides yaml and task inherits frontdesk', () => {
+    const fileConfig = parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models:',
+      '  frontdesk: { provider: deepseek, model: deepseek-chat }',
+    ].join('\n'))
+    const env = { HOME: '/tmp/wfxm-env-home', DSH_WFXM_CHANNEL: 'feishu' }
+    const { config, sources, roles } = resolveWfxmConfig(fileConfig, { env })
+    equal(config.runtime.channel, 'feishu', 'env wins')
+    equal(sources['runtime.channel'], 'env', 'env source')
+    equal(sources['runtime.foreground'], 'default', 'default source')
+    equal(roles.task.model, 'deepseek-chat', 'task inherits frontdesk')
+    equal(roles.taskInherited, true, 'inherited flag')
+  })
+
+  check('render merges serve.env, preserves unknown keys, backs up and writes 0600', () => {
+    const dir = temp('render')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, [
+      'schemaVersion: 1',
+      'runtime: { channel: loopback, foreground: rule }',
+      'models:',
+      '  frontdesk: { provider: deepseek, model: deepseek-chat }',
+    ].join('\n'))
+    const envPath = join(dir, 'serve.env')
+    writeFileSync(envPath, '# keep me\nCUSTOM_KEY=1\nDSH_WFXM_SPILL_CHARS=42\n', { mode: 0o600 })
+    const env = cleanEnv(home)
+    const result = run(['render', '--file', yamlPath, '--out', envPath], env)
+    equal(result.status, 0, `render exit: ${result.stderr}`)
+    const text = readFileSync(envPath, 'utf8')
+    assert(text.includes('CUSTOM_KEY=1'), 'keeps unknown key')
+    assert(text.includes('DSH_WFXM_SPILL_CHARS=42'), 'keeps unrelated managed-key file value')
+    assert(text.includes('DSH_WFXM_CHANNEL=loopback'), 'writes channel')
+    assert(text.includes('DSH_WFXM_FOREGROUND=rule'), 'writes foreground')
+    assert(text.includes('`wfxm config render`'), 'header marker')
+    equal(statSync(envPath).mode & 0o777, 0o600, 'mode')
+    const backups = readdirSync(dir).filter((name) => name.startsWith('serve.env.bak-'))
+    equal(backups.length, 1, 'backup created')
+    const second = run(['render', '--file', yamlPath, '--out', envPath], env)
+    equal(second.status, 0, 'second render')
+    const again = readFileSync(envPath, 'utf8')
+    equal((again.match(/`wfxm config render`/g) ?? []).length, 1, 'single header')
+  })
+
+  check('render --out - prints the env without writing', () => {
+    const dir = temp('stdout')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, [
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models: { frontdesk: { provider: p, model: m } }',
+      'media: { imageModel: image-01-live }',
+    ].join('\n'))
+    const result = run(['render', '--file', yamlPath, '--out', '-'], cleanEnv(home))
+    equal(result.status, 0, `render exit: ${result.stderr}`)
+    assert(result.stdout.includes('DSH_WFXM_CHANNEL=loopback'), 'prints channel')
+    assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=image-01-live'), 'prints media model')
+    assert(result.stdout.includes('MINIMAX_API_KEY=') === false, 'no secret value')
+    assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')
+  })
+
+  check('migrate builds yaml from serve.env, refuses overwrite, supports --force', () => {
+    const dir = temp('migrate')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const envPath = join(dir, 'serve.env')
+    writeFileSync(envPath, [
+      'DSH_WFXM_DATA_DIR=/srv/wfxm/data',
+      'DSH_WFXM_CHANNEL=feishu',
+      'DSH_WFXM_FEISHU_APP_ID=cli_test123456',
+      'MINIMAX_IMAGE_MODEL=image-01-live',
+      'MINIMAX_BASE_URL=https://api.minimaxi.com',
+      'DSH_WFXM_ASR_BASE_URL=https://asr.example/v1',
+      'DSH_WFXM_ASR_API_KEY_FILE=/etc/wfxm/asr.key',
+      '',
+    ].join('\n'), { mode: 0o600 })
+    const yamlPath = join(dir, 'wfxm.yaml')
+    const env = cleanEnv(home)
+    const dry = run(['migrate', '--from-env', envPath, '--out', '-', '--dry-run'], env)
+    equal(dry.status, 0, `dry-run exit: ${dry.stderr}`)
+    assert(dry.stdout.includes('appId: cli_test123456'), 'appId in yaml')
+    assert(dry.stdout.includes('imageModel: image-01-live'), 'media model in yaml')
+    assert(dry.stdout.includes('apiKeyFile: /etc/wfxm/asr.key'), 'speech file in yaml')
+    assert(!existsSync(yamlPath), 'dry-run writes nothing')
+
+    const first = run(['migrate', '--from-env', envPath, '--out', yamlPath], env)
+    equal(first.status, 0, `migrate exit: ${first.stderr}`)
+    equal(statSync(yamlPath).mode & 0o777, 0o600, 'yaml mode')
+    const refusal = run(['migrate', '--from-env', envPath, '--out', yamlPath], env)
+    equal(refusal.status, 1, 'refuses overwrite')
+    const forced = run(['migrate', '--from-env', envPath, '--out', yamlPath, '--force'], env)
+    equal(forced.status, 0, `force exit: ${forced.stderr}`)
+    assert(readdirSync(dir).some((name) => name.startsWith('wfxm.yaml.bak-')), 'backup created')
+  })
+
+  check('show --json masks appId; validate --json exits 1 with fields; bad command exits 2', () => {
+    const dir = temp('cli')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const good = writeYaml(dir, [
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'feishu: { appId: cli_abcdef123456 }',
+      'models: { frontdesk: { provider: p, model: m } }',
+    ].join('\n'))
+    const env = cleanEnv(home)
+    const show = run(['show', '--json', '--file', good], env)
+    equal(show.status, 0, `show exit: ${show.stderr}`)
+    const report = JSON.parse(show.stdout)
+    equal(report.exists, true, 'exists')
+    assert(report.config.feishu.appId.includes('…'), 'appId masked')
+    assert(!report.config.feishu.appId.includes('abcdef123456'), 'raw appId hidden')
+    equal(report.roles.taskInherited, true, 'task inheritance')
+
+    const badDir = temp('bad')
+    const bad = writeYaml(badDir, 'schemaVersion: 1\nruntime: { channel: nope }\n')
+    const invalid = run(['validate', '--json', '--file', bad], cleanEnv(join(badDir, 'home')))
+    equal(invalid.status, 1, 'validate exit 1')
+    const problems = JSON.parse(invalid.stdout)
+    equal(problems.ok, false, 'not ok')
+    assert(problems.errors.some((error) => error.field === 'runtime.channel'), 'field-level error')
+
+    const unknown = run(['nope'], env)
+    equal(unknown.status, 2, 'unknown command exit 2')
+  })
+
+  console.log(`\n${passed} passed · ${failed} failed`)
+} finally {
+  for (const dir of temps.reverse()) rmSync(dir, { recursive: true, force: true })
+}
+
+if (failed > 0) process.exitCode = 1

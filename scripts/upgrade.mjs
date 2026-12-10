@@ -22,7 +22,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
+import { checkManifestCompat } from './lib/compat.mjs'
 import { defaultBackupDir, defaultDataDir, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
+import { readReleaseInfo } from './lib/release-info.mjs'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const args = process.argv.slice(2)
@@ -90,13 +92,18 @@ function runNode(script, scriptArgs, { timeout = 600_000 } = {}) {
   if (result.error) throw result.error
   return result
 }
-function packageVersion(dir) {
-  try { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version ?? null } catch { return null }
+function releaseInfo(dir) {
+  return readReleaseInfo(dir)
+}
+function describeRelease(info) {
+  const commit = info.commit ? `, commit ${info.commit.slice(0, 12)}` : ''
+  return `${info.version ?? 'unknown'} (${info.kind}${commit})`
 }
 function processAlive(pid) {
   try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
 }
 
+const currentRelease = releaseInfo(root)
 const lockPath = resolve(env.DSH_WFXM_LOCK ?? join(dataDir, 'serve.lock'))
 let servicePid = null
 try {
@@ -104,7 +111,7 @@ try {
   if (typeof lock.pid === 'number' && processAlive(lock.pid)) servicePid = lock.pid
 } catch { /* no live lock */ }
 
-add('current-code', 'PASS', `${root} (version ${packageVersion(root) ?? 'unknown'})`)
+add('current-code', 'PASS', `${root} ${describeRelease(currentRelease)}`)
 add('data-dir', existsSync(dataDir) ? 'PASS' : 'WARN', dataDir,
   existsSync(dataDir) ? null : '首次安装可先运行 deploy-user/doctor；已有部署请确认 DSH_WFXM_DATA_DIR。')
 add('database', existsSync(dbPath) ? 'PASS' : 'WARN', dbPath,
@@ -141,9 +148,27 @@ if (targetDir === null) {
   const targetServe = join(targetDir, 'scripts', 'serve.mjs')
   const targetPackage = join(targetDir, 'package.json')
   const valid = existsSync(targetServe) && existsSync(targetPackage)
+  const targetRelease = valid ? releaseInfo(targetDir) : null
   add('target-dir', valid ? 'PASS' : 'FAIL',
-    valid ? `${targetDir} (version ${packageVersion(targetDir) ?? 'unknown'})` : targetDir,
+    valid ? `${targetDir} ${describeRelease(targetRelease)}` : targetDir,
     valid ? null : '目标目录必须包含 package.json 和 scripts/serve.mjs；Release 先校验 SHA256 并解包。')
+  if (valid && targetRelease.artifactSchema !== null) {
+    const compat = checkManifestCompat({
+      artifactSchema: targetRelease.artifactSchema,
+      platform: targetRelease.platform,
+      node: targetRelease.node,
+      dsh: targetRelease.dsh,
+    })
+    for (const problem of compat.problems) {
+      add(`target-compat-${problem.id}`, problem.level, problem.message,
+        problem.level === 'FAIL'
+          ? '选择与当前平台/Node 兼容的 Release，或先升级运行环境后再迁移。'
+          : null)
+    }
+    if (compat.problems.length === 0) {
+      add('target-compat', 'PASS', `artifact schema ${targetRelease.artifactSchema} 与当前平台/Node 兼容`)
+    }
+  }
   if (valid && resolve(targetDir) === resolve(root)) {
     add('target-separate', 'WARN', '目标就是当前代码目录；源码 checkout 可按文档先 fetch/build，Release 建议使用新目录',
       '不要用未提交改动或直接覆盖旧 Release 目录作为升级目标。')
@@ -170,9 +195,11 @@ const result = {
   ok: blocking.length === 0,
   apply,
   root,
-  currentVersion: packageVersion(root),
+  currentVersion: currentRelease.version,
+  currentKind: currentRelease.kind,
+  currentCommit: currentRelease.commit,
   targetDir,
-  targetVersion: targetDir ? packageVersion(targetDir) : null,
+  targetVersion: targetDir ? releaseInfo(targetDir).version : null,
   dataDir,
   dbPath,
   configDir,

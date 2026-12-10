@@ -14,7 +14,9 @@ import { dirname, join } from 'node:path'
 const scriptsDir = dirname(fileURLToPath(import.meta.url))
 const [command, ...rest] = process.argv.slice(2)
 const commands = {
-  setup: ['setup-feishu.mjs'],
+  version: ['version.mjs'],
+  config: ['config.mjs'],
+  setup: ['setup.mjs'],
   'setup-feishu': ['setup-feishu.mjs'],
   doctor: ['doctor.mjs'],
   pair: ['pair.mjs'],
@@ -34,6 +36,9 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   console.log(`usage: node scripts/wfxm.mjs <command> [args...]
 
 commands:
+  version        print release identity; --json for bug reports
+  config         show|validate|render|migrate the wfxm.yaml config
+  setup          staged first install: preflight|dirs|profiles|feishu|models|doctor
   setup-feishu   write/merge Feishu app config and secretRef (no network)
   doctor         local checks; --probe-feishu performs read-only bot validation
   start          start the user-level background service (add --supervise)
@@ -49,6 +54,12 @@ commands:
   verify-live    explicit live verification; see --help before sending messages
 
 Examples:
+  node scripts/wfxm.mjs version --json
+  node scripts/wfxm.mjs config show --json
+  node scripts/wfxm.mjs config validate
+  node scripts/wfxm.mjs config render --env-file ~/.config/dsh-wfxm/serve.env
+  node scripts/wfxm.mjs setup --non-interactive --answers setup.json
+  node scripts/wfxm.mjs setup --manifest --json
   node scripts/wfxm.mjs setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
   node scripts/wfxm.mjs doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
   node scripts/wfxm.mjs start --supervise --env-file ~/.config/dsh-wfxm/serve.env

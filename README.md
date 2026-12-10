@@ -57,12 +57,17 @@ corepack pnpm build
 初始化 dsh 的 `sdk` 与 `headless` profile，并接入 WFXM bundles：
 
 ```bash
-node scripts/install-profiles.mjs --fix
+node scripts/wfxm.mjs setup
 ```
 
-该命令只修改当前用户 `~/.dsh/profiles/`（可用 `--dsh-home` 指定隔离目录），不会调用模型。
-`headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有 `cordis.patch.yml`
-不会被覆盖，重复执行是幂等的。只查看当前接线状态可去掉 `--fix`。
+`setup` 是源码与 runtime 包共用的唯一主路径：依次执行前置检查、目录创建、profile 接线、
+飞书配置、模型角色、doctor 汇总。未配置/未输入的阶段会明确标为 `next` 并给出下一条命令，
+已配置项自动跳过；重复执行幂等。只想做其中一步时用 `--stage <preflight|dirs|profiles|
+feishu|models|doctor>`。
+
+它只修改当前用户 `~/.dsh/profiles/`、`~/.config/dsh-wfxm/` 与数据目录，不会调用模型。
+`headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有
+`cordis.patch.yml` 中手写内容会被保留（模型角色写入一个带标记的托管块）。
 
 ### 3. 运行安装预检
 
@@ -97,11 +102,16 @@ node scripts/serve.mjs --check
 
 不想在服务器安装 pnpm/编译工具时，可从 GitHub Release 下载
 `dsh-wfxm-<version>-runtime.tar.gz`。它包含编译产物和生产依赖，但仍需 Node 24 与 dsh
-`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后直接执行 `install-profiles`、
-`deploy-user`、`doctor`、`serve --check` 和 `service`，无需 `pnpm install` 或 `pnpm build`。
-尚未配置飞书时，用单次命令环境变量
+`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后执行同一条引导命令即可，
+无需 `pnpm install` 或 `pnpm build`：
+
+```bash
+node scripts/wfxm.mjs setup
+```
+
+尚未配置飞书时，它会停在该阶段并打印下一条 `setup-feishu` 命令；也可用单次命令环境变量
 `DSH_WFXM_CHANNEL=loopback DSH_WFXM_FOREGROUND=rule node scripts/doctor.mjs --fix --env-file …`
-做离线检查；正式启动前仍需完成下面的模型与飞书配置。`serve --check` 自身会强制
+做离线检查。正式启动前仍需完成下面的模型与飞书配置。`serve --check` 自身会强制
 loopback/rule，不建立飞书长连接、不调用模型，但会迁移并恢复指定数据库。
 
 完整下载、校验、解包与升级步骤见 [部署手册 §1.2 和 §六](docs/16-部署与运行.md)。
@@ -126,11 +136,17 @@ node scripts/deploy-user.mjs
 
 ### 2. 配置模型与飞书
 
-1. 按 dsh 支持的方式配置模型供应商凭据，并确认至少能完成一次最小模型调用。
-2. 按 [飞书接入方案](docs/14-飞书接入方案.md) 创建企业自建应用、开启机器人能力和长连接。
-3. 订阅 `im.message.receive_v1` 与 `card.action.trigger`；收发、卡片和附件所需权限均要勾选，
-   附件还需要 `im:resource`。**权限变更后创建版本并发布**，否则可能不生效。
-4. 推荐用引导命令写入飞书 App 配置（secret 从隐藏输入或 stdin 读取，不出现在命令行参数）：
+推荐直接运行引导命令，它会把前台/任务模型、飞书和可选的图片/语音能力一次问清：
+
+```bash
+node scripts/wfxm.mjs setup
+```
+
+- 前台（管家）模型写 dsh `sdk` profile，任务模型写 `headless` profile；任务缺省与前台相同。
+- 图片/视觉与语音是可选项，不配置不会阻塞核心收发；对应工具会明确提示未配置。
+- 飞书 App Secret 只从隐藏输入或 stdin 读取，不进入命令行参数；模型 key 只写
+  `credentials.yaml` 的 refs，不写入 `wfxm.yaml`。
+- 只想配置飞书时仍可用：
 
 ```bash
 node scripts/wfxm.mjs setup-feishu --app-id cli_你的AppID \
@@ -138,7 +154,8 @@ node scripts/wfxm.mjs setup-feishu --app-id cli_你的AppID \
 # 按提示粘贴 App Secret（输入不回显）；自动化管道使用 --app-secret-stdin
 ```
 
-它会合并而不是覆盖 `credentials.yaml` 中的模型供应商 key，已有 bot 默认拒绝覆盖（更新需 `--replace`）。
+飞书应用创建与权限要求见 [飞书接入方案](docs/14-飞书接入方案.md)。它会合并而不是覆盖
+`credentials.yaml` 中的模型供应商 key，已有 bot 默认拒绝覆盖（更新需 `--replace`）。
 也可以按 [飞书接入方案 §二](docs/14-飞书接入方案.md) 手工创建 `feishu.json` 与 `credentials.yaml`。
 最终 `serve.env` 至少包含：
 
@@ -150,7 +167,7 @@ DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
 
 不要把 app secret、API key 或整个凭据文件提交到 Git，也不要把它们写进 `DSH_WFXM_*` 环境变量。
 `DSH_WFXM_CREDENTIALS` 是飞书 `secretRef` 使用的 refs 文件；dsh 自身的模型凭据仍由 `DSH_HOME`
-（默认 `~/.dsh`）管理，两者可以是同一文件，但 setup 不会替你配置模型供应商。
+（默认 `~/.dsh`）管理，两者可以是同一文件，但 setup 不会替你创建模型供应商账号。
 
 ### 3. 启动与停止
 

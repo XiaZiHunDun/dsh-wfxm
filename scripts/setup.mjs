@@ -1,0 +1,942 @@
+#!/usr/bin/env node
+/**
+ * Staged first-install guide (docs/31 S3).
+ *
+ *   node scripts/setup.mjs [--stage <name>] [--manifest] [--json]
+ *                          [--non-interactive] [--answers <file>] [--dry-run]
+ *                          [--home <dir>] [--config <dir>] [--data <dir>]
+ *                          [--dsh-home <dir>] [--env-file <path>] [--root <dir>]
+ *
+ * Stages run in order and reuse the existing scripts: `deploy-user`,
+ * `install-profiles`, `setup-feishu`, `config render/validate` and `doctor`.
+ * Every stage inspects first, so a second run skips what is already configured.
+ * A pending stage means "needs input" (exit 2), a failed stage means the
+ * environment is broken (exit 1). Secrets are read from a TTY or a file, never
+ * from argv, and are never printed.
+ */
+import { spawnSync } from 'node:child_process'
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+import {
+  DSH_PINNED_VERSION,
+  NODE_MIN_VERSION,
+  describePlatform,
+  isSupportedPlatform,
+  nodeSatisfies,
+} from './lib/compat.mjs'
+import {
+  FeishuConfigError,
+  defaultFeishuPaths,
+  inspectFeishuConfig,
+  mergeRefSecret,
+  readRefsFile,
+  writePrivateFile,
+} from './lib/feishu-config.mjs'
+import { loadEnvFile } from './lib/env-file.mjs'
+import { userConfigDir, userDataRoot } from './lib/paths.mjs'
+import { applyModelBlock } from './lib/profile-patch.mjs'
+import { readReleaseInfo } from './lib/release-info.mjs'
+import {
+  MEDIA_API_KEY_REF,
+  backupPathFor,
+  configFilePath,
+  configFromEnv,
+  parseYaml,
+  readWfxmConfig,
+  resolveWfxmConfig,
+  stringifyWfxmConfig,
+} from './lib/wfxm-config.mjs'
+
+const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const STAGES = ['preflight', 'dirs', 'profiles', 'feishu', 'models', 'doctor', 'summary']
+const DEFAULT_MEDIA = {
+  baseUrl: 'https://api.minimaxi.com',
+  imageModel: 'image-01',
+  understandModel: 'MiniMax-M3',
+}
+
+const args = process.argv.slice(2)
+function option(name, fallback = null) {
+  const index = args.indexOf(`--${name}`)
+  if (index === -1) return fallback
+  const value = args[index + 1]
+  if (value === undefined || value.startsWith('--')) throw new Error(`--${name} needs a value`)
+  return value
+}
+function has(name) {
+  return args.includes(`--${name}`)
+}
+
+function usage() {
+  return [
+    'usage: node scripts/setup.mjs [--stage <name>] [options]',
+    '',
+    'stages (default: all):',
+    '  preflight  Node/platform/dsh/(pnpm for source) and writable config dirs',
+    '  dirs       create ~/.config/dsh-wfxm, data dirs and wfxm.yaml (deploy-user)',
+    '  profiles   build (source only) and wire the dsh sdk/headless profiles',
+    '  feishu     write Feishu app id + hidden secret (setup-feishu)',
+    '  models     front-desk/task roles via profile patch; image and speech optional',
+    '  doctor     run doctor --json and report what is still missing',
+    '  summary    machine-readable result and the next commands',
+    '',
+    'options:',
+    '  --manifest           print the stage list as JSON and exit',
+    '  --json               one JSON result; child output is captured',
+    '  --non-interactive    never prompt; missing answers become "pending"',
+    '  --answers <file>     JSON/YAML answers (see docs/31 §4.4)',
+    '  --dry-run            inspect and report, write nothing',
+    '  --home <dir>         HOME to install into (isolated tests)',
+    '  --config <dir>       DSH_WFXM_CONFIG_DIR (default ~/.config/dsh-wfxm)',
+    '  --data <dir>         DSH_WFXM_DATA_DIR (default per install shape)',
+    '  --dsh-home <dir>     DSH_HOME (default ~/.dsh)',
+    '  --env-file <path>    serve.env to render/read (default <configDir>/serve.env)',
+    '  --root <dir>         repository or extracted release root',
+  ].join('\n')
+}
+
+function fail(message, code = 2) {
+  console.error(`setup: ${message}`)
+  process.exit(code)
+}
+
+/* --------------------------------------------------------------- context */
+
+function parseAnswers(path) {
+  if (!path) return {}
+  const file = resolve(path)
+  if (!existsSync(file)) fail(`--answers not found: ${file}`)
+  const parsed = parseYaml(readFileSync(file, 'utf8'), { file })
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    fail(`--answers must be a mapping: ${file}`)
+  }
+  return parsed
+}
+
+function buildContext() {
+  const root = resolve(option('root', moduleRoot))
+  const env = { ...process.env }
+  delete env.LD_LIBRARY_PATH
+  const homeOption = option('home')
+  const home = homeOption ? resolve(homeOption) : (env.HOME?.trim() || homedir())
+  env.HOME = home
+  if (homeOption) {
+    delete env.XDG_CONFIG_HOME
+    delete env.XDG_DATA_HOME
+  }
+  const configDir = resolve(option('config', env.DSH_WFXM_CONFIG_DIR ?? userConfigDir(env)))
+  const dataOption = option('data')
+  const dataRoot = dataOption
+    ? resolve(dataOption)
+    : (env.DSH_WFXM_DATA_DIR ? resolve(env.DSH_WFXM_DATA_DIR) : userDataRoot(env))
+  env.DSH_WFXM_CONFIG_DIR = configDir
+  if (dataOption) env.DSH_WFXM_DATA_DIR = dataRoot
+  const dshHomeOption = option('dsh-home')
+  if (dshHomeOption) env.DSH_HOME = resolve(dshHomeOption)
+  const dshHome = env.DSH_HOME?.trim() || join(env.HOME, '.dsh')
+  env.DSH_HOME = dshHome
+  const envFile = resolve(option('env-file', join(configDir, 'serve.env')))
+  env.DSH_WFXM_ENV_FILE = envFile
+  const yamlFile = configFilePath(env)
+  return {
+    root,
+    home,
+    configDir,
+    dataRoot,
+    dshHome,
+    envFile,
+    yamlFile,
+    env,
+    dryRun: has('dry-run'),
+    json: has('json'),
+    nonInteractive: has('non-interactive') || has('json') || !process.stdin.isTTY,
+    answers: parseAnswers(option('answers')),
+    command: process.argv.slice(0, 2).join(' '),
+  }
+}
+
+/* ------------------------------------------------------------- utilities */
+
+function runScript(ctx, script, scriptArgs, { input = null, inherit = false, timeout = 600_000 } = {}) {
+  const result = spawnSync(process.execPath, [join(ctx.root, 'scripts', script), ...scriptArgs], {
+    cwd: ctx.root,
+    env: ctx.env,
+    encoding: 'utf8',
+    timeout,
+    ...(inherit ? { stdio: 'inherit' } : {}),
+    ...(input === null || inherit ? {} : { input }),
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    error: result.error ?? null,
+  }
+}
+
+function tail(result, limit = 800) {
+  return `${result.stderr || ''}\n${result.stdout || ''}`.trim().slice(-limit)
+}
+
+function resolveCommand(name, env) {
+  if (name.includes('/')) {
+    try {
+      accessSync(name, constants.X_OK)
+      return resolve(name)
+    } catch {
+      return null
+    }
+  }
+  for (const dir of (env.PATH ?? '').split(':')) {
+    if (dir === '') continue
+    const candidate = join(dir, name)
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {
+      // keep looking
+    }
+  }
+  return null
+}
+
+function expandPath(value, env) {
+  if (typeof value !== 'string') return value
+  if (value === '~') return env.HOME
+  if (value.startsWith('~/')) return join(env.HOME, value.slice(2))
+  return value
+}
+
+function ensureDir(path) {
+  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 })
+  chmodSync(path, 0o700)
+}
+
+function loadConfig(ctx) {
+  const read = readWfxmConfig({ file: ctx.yamlFile, env: ctx.env })
+  const resolved = resolveWfxmConfig(read.fileConfig, { env: ctx.env, repoRoot: ctx.root })
+  return { ...read, resolved }
+}
+
+function baseFileConfig(ctx) {
+  const read = readWfxmConfig({ file: ctx.yamlFile, env: ctx.env })
+  if (read.exists) return JSON.parse(JSON.stringify(read.fileConfig))
+  return resolveWfxmConfig({}, { env: ctx.env, repoRoot: ctx.root }).config
+}
+
+function saveYaml(ctx, config) {
+  config.schemaVersion = 1
+  const text = stringifyWfxmConfig(config)
+  if (existsSync(ctx.yamlFile) && readFileSync(ctx.yamlFile, 'utf8') === text) return { written: false, unchanged: true }
+  if (ctx.dryRun) return { written: false }
+  if (existsSync(ctx.yamlFile)) {
+    const backup = backupPathFor(ctx.yamlFile)
+    copyFileSync(ctx.yamlFile, backup)
+    chmodSync(backup, 0o600)
+  }
+  writePrivateFile(ctx.yamlFile, text, { mode: 0o600 })
+  return { written: true }
+}
+
+function ensureEnvFile(ctx) {
+  if (ctx.dryRun || existsSync(ctx.envFile)) return
+  // Node 24 rejects a missing `--env-file` value before the script starts, so
+  // the render target must exist even when it is still empty.
+  writePrivateFile(ctx.envFile, '# dsh-wfxm runtime env (created by wfxm setup)\n', { mode: 0o600 })
+}
+
+function renderServeEnv(ctx) {
+  ensureEnvFile(ctx)
+  const run = runScript(ctx, 'config.mjs', [
+    'render', '--file', ctx.yamlFile, '--env-file', ctx.envFile,
+  ], { timeout: 60_000 })
+  return { ok: run.status === 0, detail: run.status === 0 ? '' : tail(run) }
+}
+
+function validateYaml(ctx) {
+  const run = runScript(ctx, 'config.mjs', [
+    'validate', '--file', ctx.yamlFile, '--json',
+  ], { timeout: 60_000 })
+  let report
+  try {
+    report = JSON.parse(run.stdout)
+  } catch {
+    return { ok: false, errors: [{ field: '$', message: tail(run) }], warnings: [] }
+  }
+  return { ...report, ok: report.ok === true }
+}
+
+function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function feishuPaths(ctx, config) {
+  const defaults = defaultFeishuPaths({ env: ctx.env })
+  return {
+    configPath: resolve(expandPath(config.feishu?.configPath ?? defaults.configPath, ctx.env)),
+    credentialsPath: resolve(expandPath(config.feishu?.credentialsPath ?? defaults.credentialsPath, ctx.env)),
+  }
+}
+
+function readBot(configPath, appId = null) {
+  const parsed = readJsonFile(configPath)
+  const bots = Array.isArray(parsed?.bots) ? parsed.bots : []
+  if (appId) return bots.find((bot) => bot?.appId === appId) ?? null
+  return bots[0] ?? null
+}
+
+function feishuReady(ctx, config) {
+  const paths = feishuPaths(ctx, config)
+  const appId = config.feishu?.appId ?? null
+  const bot = readBot(paths.configPath, appId)
+  if (bot === null) return { ready: false, paths, bot: null, refsReady: false }
+  const refs = readRefsFile(paths.credentialsPath).refs
+  return {
+    ready: typeof bot.secretRef === 'string' && refs.has(bot.secretRef),
+    paths,
+    bot,
+    refsReady: typeof bot.secretRef === 'string' && refs.has(bot.secretRef),
+  }
+}
+
+async function ask(ctx, question, defaultValue = '') {
+  if (ctx.nonInteractive) return defaultValue
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    const suffix = defaultValue === '' ? '' : ` [${defaultValue}]`
+    const answer = await new Promise((resolveAnswer) => {
+      rl.question(`${question}${suffix}: `, resolveAnswer)
+    })
+    return answer.trim() === '' ? defaultValue : answer.trim()
+  } finally {
+    rl.close()
+  }
+}
+
+async function askYesNo(ctx, question, defaultValue = true) {
+  if (ctx.nonInteractive) return defaultValue
+  const answer = await ask(ctx, `${question} (${defaultValue ? 'Y/n' : 'y/N'})`, defaultValue ? 'y' : 'n')
+  return /^y(es)?$/i.test(answer)
+}
+
+async function askSecret(ctx, label) {
+  if (ctx.nonInteractive || !process.stdin.isTTY) return ''
+  process.stdout.write(`${label} (input hidden): `)
+  return new Promise((resolveSecret) => {
+    let value = ''
+    const onData = (chunk) => {
+      const text = chunk.toString('utf8')
+      for (const char of text) {
+        if (char === '\u0003') {
+          process.stdin.setRawMode?.(false)
+          process.stdin.pause()
+          process.stdin.removeListener('data', onData)
+          process.stdout.write('\n')
+          resolveSecret('')
+          return
+        }
+        if (char === '\r' || char === '\n') {
+          process.stdin.setRawMode?.(false)
+          process.stdin.pause()
+          process.stdin.removeListener('data', onData)
+          process.stdout.write('\n')
+          resolveSecret(value.trim())
+          return
+        }
+        if (char === '\u007f' || char === '\b') value = value.slice(0, -1)
+        else value += char
+      }
+    }
+    process.stdin.setRawMode?.(true)
+    process.stdin.resume()
+    process.stdin.on('data', onData)
+  })
+}
+
+function result(status, detail, extra = {}) {
+  return { status, detail, ...extra }
+}
+
+/* ---------------------------------------------------------------- stages */
+
+function preflight(ctx) {
+  const items = []
+  const add = (id, status, detail, remediation = null) => items.push({ id, status, detail, ...(remediation ? { remediation } : {}) })
+
+  add(
+    'node',
+    nodeSatisfies(process.versions.node, NODE_MIN_VERSION) ? 'PASS' : 'FAIL',
+    `${process.versions.node}（要求 >= ${NODE_MIN_VERSION}）`,
+    nodeSatisfies(process.versions.node, NODE_MIN_VERSION)
+      ? null
+      : `把 Node ${NODE_MIN_VERSION}+ 放到 PATH 前，或在 serve.env 设置 DSH_WFXM_NODE_BIN。`,
+  )
+  add(
+    'platform',
+    isSupportedPlatform() ? 'PASS' : 'FAIL',
+    describePlatform(),
+    isSupportedPlatform() ? null : '当前发布只承诺 linux/x64；其他平台请从源码自行验证。',
+  )
+
+  const info = readReleaseInfo(ctx.root)
+  add('release', 'PASS', `${info.version ?? 'unknown'} (${info.kind})`, info.manifestPath)
+
+  const dshBin = ctx.env.DSH_WFXM_DSH_BIN?.trim() || 'dsh'
+  const dsh = resolveCommand(dshBin, ctx.env)
+  if (dsh === null) {
+    add('dsh', 'FAIL', `找不到可执行的 dsh：${dshBin}`,
+      `安装 @deepseek-ai/dsh@${DSH_PINNED_VERSION}，或设置 DSH_WFXM_DSH_BIN 为绝对路径。`)
+  } else {
+    const run = spawnSync(dsh, ['--version'], {
+      env: ctx.env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const version = `${run.stdout ?? ''}${run.stderr ?? ''}`.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)?.[0] ?? null
+    add(
+      'dsh',
+      run.status === 0 && version !== null ? (version === DSH_PINNED_VERSION ? 'PASS' : 'WARN') : 'FAIL',
+      run.status === 0 && version !== null ? `${version} (${dsh})` : `${dsh} 无法执行 --version`,
+      run.status !== 0 || version === null
+        ? `确认 dsh 使用 Node >= 24.9；当前基线 ${DSH_PINNED_VERSION}。`
+        : version === DSH_PINNED_VERSION ? null : `验证基线为 ${DSH_PINNED_VERSION}，其他版本可能出现 profile 不兼容。`,
+    )
+  }
+
+  if (info.kind === 'runtime') {
+    add('source-toolchain', 'SKIP', 'runtime 包无需 pnpm install/build')
+  } else {
+    const missingLib = ['orchestrator', 'executor', 'feishu', 'media']
+      .filter((name) => !existsSync(join(ctx.root, 'plugins', name, 'lib', 'index.js')))
+    if (missingLib.length === 0) {
+      add('source-toolchain', 'PASS', '已构建插件产物；无需 pnpm install')
+    } else if (!existsSync(join(ctx.root, 'node_modules'))) {
+      add('source-toolchain', 'FAIL', '缺少 node_modules 与插件产物',
+        '在仓库根执行 corepack pnpm install --frozen-lockfile，然后重跑 wfxm setup。')
+    } else {
+      add('source-toolchain', 'WARN', `缺少插件产物：${missingLib.join(', ')}；profiles 阶段会构建`,
+        null)
+    }
+  }
+
+  const existingParent = (() => {
+    let cursor = ctx.configDir
+    while (!existsSync(cursor) && dirname(cursor) !== cursor) cursor = dirname(cursor)
+    return cursor
+  })()
+  let writable = true
+  try {
+    accessSync(existingParent, constants.W_OK)
+  } catch {
+    writable = false
+  }
+  add('config-dir', writable ? 'PASS' : 'FAIL', `${ctx.configDir}${writable ? '' : '（父目录不可写）'}`,
+    writable ? null : `让当前用户对 ${existingParent} 有写权限。`)
+
+  const failed = items.filter((item) => item.status === 'FAIL')
+  const warnings = items.filter((item) => item.status === 'WARN')
+  return result(failed.length > 0 ? 'failed' : 'ok',
+    failed.length > 0
+      ? `${failed.length} 项前置条件未满足`
+      : `${items.length} 项检查通过${warnings.length > 0 ? `（${warnings.length} 个警告）` : ''}`,
+    { items })
+}
+
+function dirs(ctx) {
+  if (!ctx.dryRun) {
+    ensureDir(ctx.configDir)
+    ensureDir(join(ctx.configDir, 'credentials'))
+  }
+  const run = runScript(ctx, 'deploy-user.mjs', [
+    '--home', ctx.home,
+    '--config', ctx.configDir,
+    '--data', ctx.dataRoot,
+    ...(ctx.dryRun ? ['--dry-run'] : []),
+  ], { timeout: 60_000 })
+  if (run.status !== 0) return result('failed', tail(run))
+
+  const read = readWfxmConfig({ file: ctx.yamlFile, env: ctx.env })
+  if (!read.exists && !ctx.dryRun) {
+    const env = existsSync(ctx.envFile) ? { ...loadEnvFile(ctx.envFile), ...ctx.env } : ctx.env
+    saveYaml(ctx, configFromEnv(env))
+  }
+  const created = read.exists ? 'wfxm.yaml 已存在' : (ctx.dryRun ? '将创建 wfxm.yaml' : '已创建 wfxm.yaml')
+  return result('ok', `${ctx.configDir} · ${ctx.envFile} · ${created}`)
+}
+
+function profiles(ctx) {
+  const info = readReleaseInfo(ctx.root)
+  if (info.kind !== 'runtime') {
+    const needsBuild = ['orchestrator', 'executor', 'feishu', 'media', 'governance', 'svcops', 'mail', 'knowledge']
+      .some((name) => !existsSync(join(ctx.root, 'plugins', name, 'lib', 'index.js')))
+    if (needsBuild && !ctx.dryRun) {
+      const build = runScript(ctx, 'build.mjs', [], { timeout: 600_000 })
+      if (build.status !== 0) return result('failed', `构建失败：${tail(build)}`)
+    }
+  }
+  const run = runScript(ctx, 'install-profiles.mjs', [
+    ...(ctx.dryRun ? [] : ['--fix']),
+    ...(existsSync(ctx.envFile) ? ['--env-file', ctx.envFile] : []),
+    '--dsh-home', ctx.dshHome,
+  ], { timeout: 600_000 })
+  if (run.status !== 0) return result('failed', tail(run))
+  return result('ok', ctx.dryRun ? '将初始化/接线 sdk 与 headless' : 'sdk 与 headless 已接线')
+}
+
+async function feishu(ctx) {
+  const read = readWfxmConfig({ file: ctx.yamlFile, env: ctx.env })
+  const config = read.exists ? read.fileConfig : baseFileConfig(ctx)
+  const paths = feishuPaths(ctx, config)
+  const state = feishuReady(ctx, config)
+
+  const answer = ctx.answers.feishu ?? {}
+  let appId = answer.appId ?? config.feishu?.appId ?? ctx.env.DSH_WFXM_FEISHU_APP_ID?.trim() ?? state.bot?.appId ?? ''
+  if (!appId) appId = await ask(ctx, '飞书 App ID (cli_...)')
+  if (!/^cli_[A-Za-z0-9]+$/.test(appId)) {
+    return result('pending',
+      appId === '' ? '尚未提供飞书 App ID' : `App ID 格式不合法：${appId}`,
+      { next: `node scripts/wfxm.mjs setup-feishu --app-id cli_... --env-file ${ctx.envFile}` })
+  }
+
+  if (state.ready && state.bot.appId === appId) {
+    if (!ctx.dryRun) {
+      const next = baseFileConfig(ctx)
+      next.feishu = {
+        ...next.feishu,
+        appId,
+        secretRef: state.bot.secretRef,
+        domain: state.bot.domain ?? config.feishu?.domain ?? 'feishu',
+        configPath: paths.configPath,
+        credentialsPath: paths.credentialsPath,
+      }
+      const saved = saveYaml(ctx, next)
+      if (saved.written || !existsSync(ctx.envFile)) renderServeEnv(ctx)
+    }
+    return result('skipped', `飞书已配置（appId ${appId}，secret 未输出）`)
+  }
+
+  const secretRef = answer.secretRef ?? state.bot?.secretRef ?? config.feishu?.secretRef ?? 'FEISHU_APP_SECRET'
+  const domain = answer.domain ?? state.bot?.domain ?? config.feishu?.domain ?? 'feishu'
+  const secretFile = answer.appSecretFile ? resolve(answer.appSecretFile) : null
+  let secretInput = null
+  if (secretFile !== null) {
+    if (!existsSync(secretFile)) return result('failed', `--answers feishu.appSecretFile 不存在：${secretFile}`)
+    secretInput = readFileSync(secretFile, 'utf8').trim()
+    if (secretInput === '') return result('failed', `飞书 secret 文件为空：${secretFile}`)
+  } else if (ctx.nonInteractive) {
+    return result('pending', '非交互模式缺少 feishu.appSecretFile',
+      { next: `在 answers 文件提供 feishu.appSecretFile，或运行 node scripts/wfxm.mjs setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
+  }
+
+  if (ctx.dryRun) {
+    return result('dry-run', `将写入 ${paths.configPath} 与 ${paths.credentialsPath}（secret 不输出）`)
+  }
+  ensureEnvFile(ctx)
+
+  const run = runScript(ctx, 'setup-feishu.mjs', [
+    '--app-id', appId,
+    '--secret-ref', secretRef,
+    '--domain', domain,
+    '--config', paths.configPath,
+    '--credentials', paths.credentialsPath,
+    '--env-file', ctx.envFile,
+    ...(state.bot === null ? [] : ['--replace']),
+    ...(secretInput === null ? [] : ['--app-secret-stdin']),
+  ], { input: secretInput, inherit: secretInput === null, timeout: 120_000 })
+  if (run.status !== 0) return result('failed', secretInput === null ? 'setup-feishu 未完成' : tail(run))
+
+  const next = baseFileConfig(ctx)
+  next.feishu = {
+    ...next.feishu,
+    appId,
+    secretRef,
+    domain,
+    configPath: paths.configPath,
+    credentialsPath: paths.credentialsPath,
+  }
+  saveYaml(ctx, next)
+  const rendered = renderServeEnv(ctx)
+  if (!rendered.ok) return result('failed', `serve.env 渲染失败：${rendered.detail}`)
+  try {
+    inspectFeishuConfig({ configPath: paths.configPath, credentialsPath: paths.credentialsPath, appId })
+  } catch (error) {
+    if (error instanceof FeishuConfigError) return result('failed', `写入后校验失败：${error.message}`)
+    throw error
+  }
+  return result('ok', `appId ${appId} 已写入 ${paths.configPath}`)
+}
+
+function detectDshModel(ctx) {
+  // `dsh --profile <missing> --dump-config` initializes the profile on disk.
+  // Detection is read-only: without an existing sdk profile, fall back instead.
+  if (!existsSync(join(ctx.dshHome, 'profiles', 'sdk', 'package.json'))) return null
+  const dshBin = ctx.env.DSH_WFXM_DSH_BIN?.trim() || 'dsh'
+  const run = spawnSync(dshBin, ['--profile', 'sdk', '--dump-config'], {
+    cwd: ctx.root,
+    env: ctx.env,
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+  if (run.status !== 0) return null
+  try {
+    const entries = parseYaml(run.stdout, { file: 'dsh --dump-config' })
+    const entry = Array.isArray(entries)
+      ? entries.find((item) => item?.id === 'agent-default-model')
+      : null
+    const provider = entry?.config?.provider
+    const model = entry?.config?.model
+    return typeof provider === 'string' && typeof model === 'string' ? { provider, model } : null
+  } catch {
+    return null
+  }
+}
+
+function applyRolePatch(ctx, profile, role) {
+  const dir = join(ctx.dshHome, 'profiles', profile)
+  if (!existsSync(join(dir, 'package.json'))) return { missing: true }
+  const file = join(dir, 'cordis.patch.yml')
+  const previous = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const next = applyModelBlock(previous, role)
+  if (next === previous) return { unchanged: true }
+  if (ctx.dryRun) return { planned: true }
+  if (previous !== '') {
+    const backup = backupPathFor(file)
+    copyFileSync(file, backup)
+    chmodSync(backup, 0o600)
+  }
+  writePrivateFile(file, next, { mode: 0o600 })
+  return { written: true }
+}
+
+function credentialPath(ctx, config) {
+  const paths = defaultFeishuPaths({ env: ctx.env })
+  return resolve(expandPath(config.feishu?.credentialsPath ?? paths.credentialsPath, ctx.env))
+}
+
+function writeRef(ctx, path, key, value) {
+  const prior = readRefsFile(path)
+  if (prior.refs.get(key) === value) return { unchanged: true }
+  if (ctx.dryRun) return { planned: true }
+  if (existsSync(path)) {
+    const backup = backupPathFor(path)
+    copyFileSync(path, backup)
+    chmodSync(backup, 0o600)
+  }
+  writePrivateFile(path, mergeRefSecret(prior.text, key, value), { mode: 0o600 })
+  return { written: true }
+}
+
+async function models(ctx) {
+  const read = readWfxmConfig({ file: ctx.yamlFile, env: ctx.env })
+  const current = read.exists ? read.fileConfig : baseFileConfig(ctx)
+  const config = JSON.parse(JSON.stringify(current))
+  const answers = ctx.answers.models ?? {}
+  const notes = []
+
+  let frontdesk = answers.frontdesk ?? config.models?.frontdesk ?? null
+  if (!frontdesk) {
+    const detected = detectDshModel(ctx) ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
+    if (ctx.nonInteractive) {
+      frontdesk = detected
+    } else {
+      frontdesk = {
+        provider: await ask(ctx, '前台/管家模型 provider', detected.provider),
+        model: await ask(ctx, '前台/管家模型 model', detected.model),
+      }
+    }
+  }
+  if (!frontdesk?.provider || !frontdesk?.model) {
+    return result('pending', '缺少 models.frontdesk（provider/model）')
+  }
+
+  let task = answers.task ?? config.models?.task ?? null
+  if (!task) {
+    const inherit = ctx.nonInteractive ? true : await askYesNo(ctx, '任务模型与前台相同？', true)
+    if (!inherit) {
+      task = {
+        provider: await ask(ctx, '任务模型 provider', frontdesk.provider),
+        model: await ask(ctx, '任务模型 model', frontdesk.model),
+      }
+      if (!task.provider || !task.model) return result('pending', '任务模型 provider/model 不完整')
+    }
+  }
+
+  config.models = { ...config.models, frontdesk }
+  if (task) config.models.task = task
+  else delete config.models.task
+
+  if (ctx.dryRun) {
+    notes.push('将写入 profile 模型 patch')
+  } else {
+    const frontdeskPatch = applyRolePatch(ctx, 'sdk', frontdesk)
+    const taskPatch = applyRolePatch(ctx, 'headless', task ?? frontdesk)
+    if (frontdeskPatch.missing || taskPatch.missing) {
+      return result('pending', 'dsh profile 尚未初始化；先运行 wfxm setup --stage profiles',
+        { next: `node scripts/wfxm.mjs setup --stage profiles --env-file ${ctx.envFile}` })
+    }
+    notes.push(`frontdesk → sdk (${frontdesk.provider}/${frontdesk.model})`)
+    notes.push(`task → headless (${(task ?? frontdesk).provider}/${(task ?? frontdesk).model})`)
+  }
+
+  const mediaAnswer = ctx.answers.media ?? null
+  if (mediaAnswer) {
+    const media = {
+      provider: 'minimax',
+      baseUrl: mediaAnswer.baseUrl ?? config.media?.baseUrl ?? DEFAULT_MEDIA.baseUrl,
+      imageModel: mediaAnswer.imageModel ?? config.media?.imageModel ?? DEFAULT_MEDIA.imageModel,
+      understandModel: mediaAnswer.understandModel ?? config.media?.understandModel ?? DEFAULT_MEDIA.understandModel,
+      apiKeyRef: MEDIA_API_KEY_REF,
+    }
+    config.media = media
+    let key = null
+    if (mediaAnswer.apiKeyFile) {
+      const file = resolve(mediaAnswer.apiKeyFile)
+      if (!existsSync(file)) return result('failed', `media.apiKeyFile 不存在：${file}`)
+      key = readFileSync(file, 'utf8').trim()
+    } else if (ctx.env.MINIMAX_API_KEY?.trim()) {
+      key = ctx.env.MINIMAX_API_KEY.trim()
+    } else if (!ctx.nonInteractive) {
+      key = await askSecret(ctx, 'MiniMax API key（写入 credentials refs，不输出）')
+    }
+    if (key) {
+      const ref = writeRef(ctx, credentialPath(ctx, config), MEDIA_API_KEY_REF, key)
+      notes.push(ref.planned ? `将写入 refs.${MEDIA_API_KEY_REF}` : ref.written ? `已写入 refs.${MEDIA_API_KEY_REF}` : 'refs 已存在')
+    } else {
+      notes.push(`未提供 ${MEDIA_API_KEY_REF}；图片工具会明确报未配置`)
+    }
+  } else if (!config.media) {
+    notes.push('图片能力未配置（可选）')
+  }
+
+  const speechAnswer = ctx.answers.models?.speech ?? null
+  if (speechAnswer) {
+    const speech = {
+      provider: speechAnswer.provider ?? 'openai-compatible',
+      model: speechAnswer.model ?? 'whisper-1',
+      ...(speechAnswer.baseUrl ? { baseUrl: speechAnswer.baseUrl } : {}),
+      ...(speechAnswer.apiKeyFile ? { apiKeyFile: resolve(speechAnswer.apiKeyFile) } : {}),
+      ...(speechAnswer.language ? { language: speechAnswer.language } : {}),
+    }
+    if (Boolean(speech.baseUrl) !== Boolean(speech.apiKeyFile)) {
+      return result('failed', 'models.speech 的 baseUrl 与 apiKeyFile 必须同时提供')
+    }
+    config.models.speech = speech
+    notes.push('语音转写已配置')
+  } else if (!config.models?.speech) {
+    notes.push('语音转写未配置（可选）')
+  }
+
+  const saved = saveYaml(ctx, config)
+  const rendered = ctx.dryRun || (!saved.written && existsSync(ctx.envFile)) ? { ok: true } : renderServeEnv(ctx)
+  if (!rendered.ok) return result('failed', `serve.env 渲染失败：${rendered.detail}`)
+  const validation = ctx.dryRun ? { ok: true, errors: [] } : validateYaml(ctx)
+  const blocking = (validation.errors ?? []).filter((error) => !error.field.startsWith('feishu.'))
+  if (blocking.length > 0) {
+    const fields = blocking.map((error) => `${error.field}: ${error.message}`).join('; ')
+    return result('failed', `配置校验失败：${fields}`)
+  }
+  if ((validation.errors ?? []).length > 0) notes.push('飞书尚未配置；运行 wfxm setup --stage feishu')
+  return result('ok', notes.join('；'), {
+    roles: {
+      frontdesk: { provider: frontdesk.provider, model: frontdesk.model },
+      task: { provider: (task ?? frontdesk).provider, model: (task ?? frontdesk).model },
+      inherited: task === null,
+    },
+  })
+}
+
+function doctor(ctx) {
+  const run = runScript(ctx, 'doctor.mjs', [
+    '--json',
+    ...(existsSync(ctx.envFile) ? ['--env-file', ctx.envFile] : []),
+    ...(ctx.dryRun ? [] : ['--fix']),
+  ], { timeout: 600_000 })
+  let report
+  try {
+    report = JSON.parse(run.stdout)
+  } catch {
+    return result('failed', `doctor 输出无法解析（exit ${run.status ?? 'null'}）：${tail(run)}`)
+  }
+  const failed = (report.checks ?? []).filter((check) => check.status === 'FAIL')
+  const warnings = (report.checks ?? []).filter((check) => check.status === 'WARN')
+  const next = failed
+    .map((check) => check.remediation)
+    .filter((item) => typeof item === 'string' && item !== '')
+  const summary = `${failed.length} FAIL · ${warnings.length} WARN`
+  return {
+    ...result(run.status === 0 ? 'ok' : run.status === 1 ? 'pending' : 'failed', summary, {
+      checks: report.checks ?? [],
+      next,
+    }),
+    reportOk: report.ok === true,
+  }
+}
+
+function summary(ctx, results) {
+  const config = baseFileConfig(ctx)
+  const state = feishuReady(ctx, config)
+  const next = []
+  if (!state.ready) {
+    next.push(`node scripts/wfxm.mjs setup-feishu --app-id cli_... --env-file ${ctx.envFile}`)
+  }
+  if (!config.models?.frontdesk) {
+    next.push(`node scripts/wfxm.mjs setup --stage models --env-file ${ctx.envFile}`)
+  }
+  if (state.ready && config.models?.frontdesk) {
+    next.push(`node scripts/wfxm.mjs doctor --probe-feishu --env-file ${ctx.envFile}`)
+    next.push(`node scripts/wfxm.mjs pair code --env-file ${ctx.envFile}`)
+    next.push(`node scripts/wfxm.mjs start --supervise --env-file ${ctx.envFile}`)
+  }
+  if (next.length === 0) next.push(`node scripts/wfxm.mjs doctor --env-file ${ctx.envFile}`)
+  const pending = results.some((item) => item.status === 'pending')
+  const failed = results.some((item) => item.status === 'failed')
+  return result(failed ? 'failed' : pending ? 'pending' : 'ok',
+    failed ? '流水线在某一步失败，请先修复' : pending ? '还差上面的下一步' : '可以绑定飞书并启动',
+    { next })
+}
+
+/* ---------------------------------------------------------------- output */
+
+function printStage(ctx, item) {
+  if (ctx.json) return
+  const label = {
+    ok: 'ok',
+    skipped: 'skip',
+    pending: 'next',
+    failed: 'FAIL',
+    'dry-run': 'plan',
+  }[item.status] ?? item.status
+  console.log(`${label.padEnd(5)} ${item.name.padEnd(9)} ${item.detail ?? ''}`)
+  for (const check of item.items ?? []) {
+    if (check.status === 'FAIL' || check.status === 'WARN') {
+      console.log(`      ${check.status.padEnd(4)} ${check.id}: ${check.detail}`)
+      if (check.remediation) console.log(`           → ${check.remediation}`)
+    }
+  }
+  for (const check of (item.checks ?? []).filter((entry) => entry.status === 'FAIL')) {
+    console.log(`      FAIL ${check.id}: ${check.detail}`)
+    if (check.remediation) console.log(`           → ${check.remediation}`)
+  }
+  for (const step of item.next ?? []) console.log(`      → ${step}`)
+}
+
+function emit(ctx, results, exitCode) {
+  const lastSummary = results.find((item) => item.name === 'summary')
+  const nextCommands = lastSummary?.next ?? []
+  if (ctx.json) {
+    const body = {
+      ok: !results.some((item) => item.status === 'failed'),
+      complete: !results.some((item) => item.status === 'failed' || item.status === 'pending'),
+      exitCode,
+      root: ctx.root,
+      home: ctx.home,
+      configFile: ctx.yamlFile,
+      envFile: ctx.envFile,
+      dryRun: ctx.dryRun,
+      stages: results,
+      next: nextCommands,
+    }
+    console.log(JSON.stringify(body, null, 2))
+    return
+  }
+  const failed = results.filter((item) => item.status === 'failed')
+  const pending = results.filter((item) => item.status === 'pending')
+  console.log('')
+  if (failed.length > 0) {
+    console.log(`setup stopped: ${failed.map((item) => item.name).join(', ')}`)
+  } else if (pending.length > 0) {
+    console.log(`setup incomplete: ${pending.map((item) => item.name).join(', ')}`)
+  } else {
+    console.log('setup complete')
+  }
+  console.log(`config ${ctx.yamlFile}`)
+  console.log(`env    ${ctx.envFile}`)
+  if (nextCommands.length > 0) {
+    console.log('next:')
+    for (const command of nextCommands) console.log(`  ${command}`)
+  }
+}
+
+/* ------------------------------------------------------------------ main */
+
+async function main() {
+  if (has('help') || has('h')) {
+    console.log(usage())
+    return 0
+  }
+  if (has('manifest')) {
+    const manifest = {
+      schemaVersion: 1,
+      stages: [
+        { name: 'preflight', description: 'Node/platform/dsh/pnpm and writable config dirs' },
+        { name: 'dirs', description: 'create config, credentials and data dirs; seed wfxm.yaml' },
+        { name: 'profiles', description: 'build source plugins and wire dsh sdk/headless profiles' },
+        { name: 'feishu', description: 'write Feishu app id and hidden app secret' },
+        { name: 'models', description: 'front-desk/task model roles and optional image/speech' },
+        { name: 'doctor', description: 'run doctor --json and report remaining gaps' },
+        { name: 'summary', description: 'machine-readable result and next commands' },
+      ],
+    }
+    console.log(JSON.stringify(manifest, null, 2))
+    return 0
+  }
+
+  const stage = option('stage', 'all')
+  if (stage !== 'all' && !STAGES.includes(stage)) {
+    fail(`unknown --stage ${stage}; expected all|${STAGES.join('|')}`)
+  }
+  const ctx = buildContext()
+  if (!ctx.dryRun) {
+    ensureDir(ctx.configDir)
+    ensureDir(join(ctx.configDir, 'credentials'))
+  }
+
+  const handlers = { preflight, dirs, profiles, feishu, models, doctor, summary }
+  const requested = stage === 'all' ? [...STAGES] : [stage]
+  const results = []
+  for (const name of requested) {
+    if (name === 'summary') continue
+    let item
+    try {
+      item = await handlers[name](ctx)
+    } catch (error) {
+      item = result('failed', error instanceof Error ? error.message : String(error))
+    }
+    results.push({ name, ...item })
+    printStage(ctx, results.at(-1))
+    if (item.status === 'failed') break
+  }
+  if (stage === 'all' || stage === 'summary') {
+    const item = summary(ctx, results)
+    results.push({ name: 'summary', ...item })
+    printStage(ctx, results.at(-1))
+  }
+
+  const failed = results.some((item) => item.status === 'failed')
+  const pending = results.some((item) => item.status === 'pending')
+  const exitCode = failed ? 1 : pending ? 2 : 0
+  emit(ctx, results, exitCode)
+  return exitCode
+}
+
+try {
+  process.exitCode = await main()
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error))
+}
