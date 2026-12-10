@@ -89,7 +89,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts/old
-          previous=$(git tag --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
+          # Only published Releases have assets; a failed tag (e.g. -3) must not
+          # shadow the last real runtime and silently skip the upgrade drill.
+          previous=$(gh release list --limit 20 --json tagName --jq '.[].tagName' \
+            | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
           if [ -n "${previous}" ]; then
             gh release download "${previous}" --pattern '*-runtime.tar.gz' --dir artifacts/old \
               || echo "::warning::no previous runtime asset for ${previous}"
