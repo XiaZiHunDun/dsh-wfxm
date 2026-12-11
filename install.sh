@@ -166,8 +166,9 @@ verify_archive() { # <archive> <sums-file>
   sums=$2
   name=$(basename "$arc")
   dir=$(dirname "$sums")
+  # Release 的 SHA256SUMS 用 `sha256sum` 生成，文件名可能带 `./` 前缀。
   if command -v sha256sum >/dev/null 2>&1; then
-    if ! ( cd "$dir" && grep -E "  $name\$" "$(basename "$sums")" | sha256sum -c - ) >/dev/null 2>&1; then
+    if ! ( cd "$dir" && grep -E "  (\./)?$name\$" "$(basename "$sums")" | sha256sum -c - ) >/dev/null 2>&1; then
       echo "install: SHA256 校验失败：$name" >&2
       return 1
     fi
@@ -175,7 +176,7 @@ verify_archive() { # <archive> <sums-file>
     return 0
   fi
   if command -v shasum >/dev/null 2>&1; then
-    if ! ( cd "$dir" && grep -E "  $name\$" "$(basename "$sums")" | shasum -a 256 -c - ) >/dev/null 2>&1; then
+    if ! ( cd "$dir" && grep -E "  (\./)?$name\$" "$(basename "$sums")" | shasum -a 256 -c - ) >/dev/null 2>&1; then
       echo "install: SHA256 校验失败：$name" >&2
       return 1
     fi
@@ -191,6 +192,9 @@ bootstrap_release() {
   work=$(mktemp -d "${TMPDIR:-/tmp}/dsh-wfxm-release.XXXXXX")
   trap 'rm -rf "$work"' EXIT INT TERM
 
+  base=""
+  arc=""
+  sums=""
   if [ -n "$ARCHIVE" ]; then
     [ -f "$ARCHIVE" ] || { echo "install: --archive 不存在：$ARCHIVE" >&2; exit 1; }
     arc=$ARCHIVE
@@ -200,7 +204,6 @@ bootstrap_release() {
     elif [ -f "$arc.sha256" ]; then
       sums="$arc.sha256"
     else
-      sums=""
       echo "install: 未找到校验文件，跳过 SHA256（本地包）" >&2
     fi
   else
@@ -209,11 +212,10 @@ bootstrap_release() {
     base="https://github.com/$REPO/releases/download/$tag"
     echo "release     $tag"
     fetch_file "$base/SHA256SUMS" "$work/SHA256SUMS" || { echo "install: 取不到 $base/SHA256SUMS" >&2; exit 1; }
-    name=$(grep -E "  dsh-wfxm-.*-runtime\.tar\.gz$" "$work/SHA256SUMS" | head -n 1 | awk '{print $2}')
+    # 文件名以 SHA256SUMS 为准（可能是 ./dsh-wfxm-…-runtime.tar.gz）。
+    name=$(grep -E "  (\./)?dsh-wfxm-.*-runtime\.tar\.gz$" "$work/SHA256SUMS" | head -n 1 | awk '{print $2}')
+    name=${name#./}
     [ -n "$name" ] || { echo "install: SHA256SUMS 里没有 runtime 包" >&2; exit 1; }
-    echo "download    $name"
-    fetch_file "$base/$name" "$work/$name" || { echo "install: 下载失败 $base/$name" >&2; exit 1; }
-    arc="$work/$name"
     sums="$work/SHA256SUMS"
   fi
 
@@ -221,11 +223,16 @@ bootstrap_release() {
   [ -n "$version" ] || { echo "install: 无法从 $name 推断版本" >&2; exit 1; }
   target="$app_dir/dsh-wfxm-$version"
 
-  if [ -n "$sums" ]; then verify_archive "$arc" "$sums" || exit 1; fi
-
   if [ -d "$target" ] && [ "$FORCE" -eq 0 ]; then
     echo "reuse       $target"
   else
+    # 只有确实要解包时才下载几十 MB 的 runtime 包。
+    if [ -z "$arc" ]; then
+      echo "download    $name"
+      fetch_file "$base/$name" "$work/$name" || { echo "install: 下载失败 $base/$name" >&2; exit 1; }
+      arc="$work/$name"
+    fi
+    if [ -n "$sums" ]; then verify_archive "$arc" "$sums" || exit 1; fi
     if tar -tzf "$arc" | grep -E '^/|(^|/)\.\.(/|$)' >/dev/null 2>&1; then
       echo "install: 压缩包含绝对路径或 ..，拒绝解包" >&2
       exit 1
@@ -264,7 +271,15 @@ bootstrap_release() {
     # `--` keeps Node from swallowing our own `--env-file <path>`.
     exec "$NODE" -- "$target/scripts/install.mjs" "$@"
   fi
-  echo "install: $target 里没有 install.sh，Release 包不完整" >&2
+  if [ -f "$target/scripts/setup.mjs" ]; then
+    # Releases published before the installer existed only ship `setup`, which
+    # is the same staged path underneath install.mjs. Flags it does not know
+    # (`--no-start` …) are ignored, so say what still has to be run.
+    echo "note: $version 早于 install.sh，改用包内 setup.mjs（缺 --no-start 等参数）" >&2
+    echo "note: 装完用 ./dsh-wfxm start|pair；升级到含 install.sh 的 Release 可恢复一键安装" >&2
+    exec "$NODE" -- "$target/scripts/setup.mjs" "$@"
+  fi
+  echo "install: $target 里没有 install.sh / scripts/setup.mjs，Release 包不完整" >&2
   exit 1
 }
 
