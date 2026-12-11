@@ -57,6 +57,10 @@ const SCRIPT_ENTRIES = [
   'install-cli.mjs',
   'pair.mjs',
   'upgrade.mjs',
+  // `update` needs its own verifier inside the installed tree: it runs from the
+  // current release and must verify the next archive before switching.
+  'update.mjs',
+  'release-artifact.mjs',
   'install-profiles.mjs',
   'install-profile-bundle.mjs',
   'backup.mjs',

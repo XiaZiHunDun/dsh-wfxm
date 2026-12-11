@@ -29,6 +29,7 @@ const commands = {
   service: ['service.mjs'],
   backup: ['backup.mjs'],
   upgrade: ['upgrade.mjs'],
+  update: ['update.mjs'],
   'restore-drill': ['restore-drill.mjs'],
   'verify-live': ['verify-live.mjs'],
 }
@@ -53,6 +54,7 @@ commands:
   pair code      mint a one-time /bind code
   backup         create an online consistent backup
   upgrade        preflight, then stop/backup on --apply (manual migration/start)
+  update         installed Release: check (exit 2 = available), --yes to switch versions
   restore-drill  restore a backup into an isolated directory and validate
   verify-live    explicit live verification; see --help before sending messages
 
@@ -71,6 +73,8 @@ Examples:
   dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm pair code --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm update            # read-only: exit 2 means a new Release is available
+  dsh-wfxm update --yes      # verify → backup → stop → switch current → start
 
 All commands accept their underlying script options. Use '<command> --help'.
 Systemd, root and public inbound ports are not required.`)

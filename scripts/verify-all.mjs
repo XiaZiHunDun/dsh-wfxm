@@ -109,6 +109,7 @@ const SUITES = [
   { name: 'release-install', file: 'scripts/verify-release-install.mjs', ci: false },
   { name: 'onboarding', file: 'scripts/verify-onboarding.mjs', ci: true },
   { name: 'upgrade', file: 'scripts/verify-upgrade.mjs', ci: true },
+  { name: 'update', file: 'scripts/verify-update.mjs', ci: true },
   { name: 'upgrade-drill', file: 'scripts/verify-upgrade-drill.mjs', ci: false, manual: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },

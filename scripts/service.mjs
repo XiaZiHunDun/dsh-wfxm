@@ -32,7 +32,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultDataDir, isReleaseCheckout } from './lib/paths.mjs'
+import { defaultDataDir, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -173,6 +173,25 @@ function pairingHint(ready) {
   if (!bound) process.stdout.write('next: no Feishu user is bound; run `node scripts/pair.mjs` to mint /bind code\n')
 }
 
+/**
+ * `update` writes its last read-only check here (docs/32 §4.2). Showing it in
+ * `status` is the only "automatic" update surface we ship: a hint, never a run.
+ */
+function updateHint() {
+  try {
+    const stateRoot = userStateRoot(env)
+    const check = JSON.parse(readFileSync(join(stateRoot, 'update', 'check.json'), 'utf8'))
+    if (check?.updateAvailable !== true) return
+    const checkedAt = Date.parse(check.checkedAt)
+    if (!Number.isFinite(checkedAt) || Date.now() - checkedAt > 7 * 24 * 3600_000) return
+    process.stdout.write(
+      `next: release ${check.latest} is available (checked ${check.checkedAt}); run \`dsh-wfxm update --yes\`\n`,
+    )
+  } catch {
+    // No cached check (or an unreadable state dir) is not a status failure.
+  }
+}
+
 function status() {
   const supervisor = aliveSupervisor()
   const holder = readLock()
@@ -186,6 +205,7 @@ function status() {
     if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
     process.stdout.write(` (${dataDir})\n`)
     pairingHint(ready)
+    updateHint()
     return 0
   }
   if (holder === null) {
@@ -201,6 +221,7 @@ function status() {
   if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
   process.stdout.write(`\n`)
   pairingHint(ready)
+  updateHint()
   return 0
 }
 

@@ -30,6 +30,14 @@ export function userDataRoot(env = process.env) {
   return xdg ? resolve(xdg, 'dsh-wfxm') : join(homeDir(env), '.local', 'share', 'dsh-wfxm')
 }
 
+/** Update receipts/logs and the cached `update --check` result (docs/32 §4.2). */
+export function userStateRoot(env = process.env) {
+  const explicit = env.DSH_WFXM_STATE_DIR?.trim()
+  if (explicit) return resolve(explicit)
+  const xdg = env.XDG_STATE_HOME?.trim()
+  return xdg ? resolve(xdg, 'dsh-wfxm') : join(homeDir(env), '.local', 'state', 'dsh-wfxm')
+}
+
 export function defaultDataDir({ release, repoRoot = sourceRoot, env = process.env } = {}) {
   const explicit = env.DSH_WFXM_DATA_DIR?.trim()
   if (explicit) return resolve(explicit)

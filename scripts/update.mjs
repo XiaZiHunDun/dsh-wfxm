@@ -1,0 +1,753 @@
+#!/usr/bin/env node
+/**
+ * Installed-release updater (docs/32 §4.2, slice S1).
+ *
+ *   dsh-wfxm update                     # read-only check; exit 2 = update available
+ *   dsh-wfxm update --yes               # verify → backup → stop → switch → start
+ *   dsh-wfxm update --archive <tar.gz> [--sha256 <file>] --yes
+ *   dsh-wfxm update --restore-backup <tar.gz> --yes
+ *
+ * Code is immutable per version: every release unpacks into
+ * `<prefix>/releases/<version>` and `<prefix>/current` is an atomic symlink, so a
+ * failed update only has to switch the link back. The database is never rolled
+ * back automatically — `--restore-backup` is an explicit operator command
+ * (docs/32 §4.6).
+ *
+ * Exit codes: 0 no-op/success, 1 failure, 2 update available or missing --yes,
+ * 3 another update holds the lock.
+ */
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  closeSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
+import { loadEnvFile } from './lib/env-file.mjs'
+import { defaultBackupDir, defaultDataDir, userStateRoot } from './lib/paths.mjs'
+import { readReleaseInfo } from './lib/release-info.mjs'
+
+const DEFAULT_REPO = 'XiaZiHunDun/dsh-wfxm'
+const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-\d+$/
+const EXIT_UPDATE_AVAILABLE = 2
+const EXIT_LOCKED = 3
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const args = process.argv.slice(2)
+process.umask(0o077)
+
+function option(name, fallback = null) {
+  const index = args.indexOf(`--${name}`)
+  if (index === -1) return fallback
+  const value = args[index + 1]
+  if (value === undefined || value.startsWith('--')) throw new Error(`--${name} needs a value`)
+  return value
+}
+function has(name) {
+  return args.includes(`--${name}`)
+}
+function usage() {
+  return [
+    'usage: node scripts/update.mjs [options]',
+    '',
+    '  (no flags)                    read-only check; exit 2 means an update is available',
+    '  --yes                         execute the update (required for any change)',
+    '  --check                       force read-only even when --yes is present',
+    '  --to <version|latest>         target version (default latest)',
+    '  --archive <tar.gz>            offline runtime archive instead of a GitHub download',
+    '  --sha256 <file>               checksum file for --archive',
+    '  --prefix <dir>                installed prefix (default: detected from this script)',
+    '  --env-file <path>             serve.env used by stop/start/doctor/backup',
+    '  --keep <n>                    versions kept after success (default 2)',
+    '  --no-restart                  switch and stop there, for manual verification',
+    '  --restore-backup <tar.gz>     explicit database restore (stops the service)',
+    '  --timeout <ms>                readiness/health timeout (default 90000)',
+    '  --repo <owner/name>           GitHub repository for online checks',
+    '  --json                        machine-readable result',
+    '',
+    'Only runtime archives are installed. A source checkout is upgraded with git,',
+    'not with this command. `--restore-backup` discards writes made after the backup.',
+  ].join('\n')
+}
+
+if (has('help') || has('h')) {
+  console.log(usage())
+  process.exit(0)
+}
+
+const json = has('json')
+const yes = has('yes')
+const noRestart = has('no-restart')
+const keepRaw = option('keep', '2')
+if (!/^\d+$/.test(keepRaw)) throw new Error(`--keep must be an integer >= 0 (got ${keepRaw})`)
+const keep = Number(keepRaw)
+const timeoutMs = Number(option('timeout', '90000'))
+if (!Number.isFinite(timeoutMs) || timeoutMs < 5_000) throw new Error('--timeout must be >= 5000ms')
+
+function resolvePrefix() {
+  const explicit = option('prefix', null)
+  if (explicit !== null) return resolve(explicit)
+  // `<prefix>/releases/<version>/scripts/update.mjs` → prefix is two levels up.
+  const releasesDir = dirname(root)
+  if (basename(releasesDir) === 'releases') {
+    const candidate = dirname(releasesDir)
+    if (existsSync(join(candidate, 'current'))) return candidate
+  }
+  return null
+}
+
+const prefix = resolvePrefix()
+if (prefix === null) {
+  console.error(
+    'update: this is not an installed release prefix.\n' +
+      'Install a GitHub Release (<prefix>/releases/<version> + current symlink) and run\n' +
+      '`<prefix>/current/dsh-wfxm update`, or pass --prefix. Source checkouts upgrade with git.',
+  )
+  process.exit(1)
+}
+const currentPath = join(prefix, 'current')
+if (!existsSync(currentPath)) {
+  console.error(`update: ${currentPath} is missing; this prefix is not an installed release`)
+  process.exit(1)
+}
+const currentRoot = realpathSync(currentPath)
+const currentRelease = readReleaseInfo(currentRoot)
+
+const envFile = option('env-file', null) !== null
+  ? resolve(option('env-file'))
+  : (() => {
+      const user = join(homedir(), '.config', 'dsh-wfxm', 'serve.env')
+      return existsSync(user) ? user : null
+    })()
+const env = { ...loadEnvFile(envFile), ...process.env }
+delete env.LD_LIBRARY_PATH
+delete env.LD_PRELOAD
+const dataDir = defaultDataDir({ release: true, repoRoot: currentRoot, env })
+const dbPath = resolve(env.DSH_WFXM_DB ?? join(dataDir, 'ops.sqlite'))
+const backupDir = defaultBackupDir({ release: true, repoRoot: currentRoot, env })
+const lockPath = resolve(env.DSH_WFXM_LOCK ?? join(dataDir, 'serve.lock'))
+const readinessPath = resolve(env.DSH_WFXM_READINESS ?? join(dataDir, 'readiness'))
+const supervisorPath = resolve(env.DSH_WFXM_SUPERVISOR_STATE ?? join(dataDir, 'supervisor.json'))
+const serviceLog = resolve(env.DSH_WFXM_SERVICE_LOG ?? join(dataDir, 'serve.log'))
+const channel = (env.DSH_WFXM_CHANNEL ?? 'feishu').trim()
+const stateRoot = userStateRoot(env)
+const updateDir = join(stateRoot, 'update')
+const updateLockPath = join(updateDir, 'lock.json')
+const receiptPath = join(updateDir, 'last.json')
+const checkPath = join(updateDir, 'check.json')
+
+const steps = []
+let logFile = null
+function logLine(line) {
+  if (json) process.stderr.write(`${line}\n`)
+  else process.stdout.write(`${line}\n`)
+  if (logFile !== null) {
+    try {
+      writeFileSync(logFile, `${line}\n`, { flag: 'a', mode: 0o600 })
+    } catch {
+      // The receipt is the durable record; a log write must not fail the update.
+    }
+  }
+}
+function record(name, status, detail, ms = null) {
+  const text = detail === null || detail === undefined
+    ? null
+    : typeof detail === 'string' ? detail : JSON.stringify(detail)
+  const entry = { name, status, detail: text, ...(ms === null ? {} : { ms }) }
+  steps.push(entry)
+  logLine(`[${status}] ${name}${text ? `: ${text}` : ''}`)
+}
+async function step(name, fn) {
+  const startedAt = Date.now()
+  try {
+    const detail = await fn()
+    record(name, 'PASS', detail === undefined ? null : detail, Date.now() - startedAt)
+    return detail
+  } catch (error) {
+    record(name, 'FAIL', error instanceof Error ? error.message : String(error), Date.now() - startedAt)
+    throw error
+  }
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+function tail(result) {
+  return `${result.stdout ?? ''}${result.stderr ?? ''}`.trim().slice(-1200)
+}
+function runNode(script, scriptArgs, { cwd = root, timeout = 300_000 } = {}) {
+  return spawnSync(process.execPath, [script, ...scriptArgs], {
+    cwd,
+    env,
+    encoding: 'utf8',
+    timeout,
+    maxBuffer: 20 * 1024 * 1024,
+  })
+}
+function writeJson(path, value) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
+}
+
+function versionKey(version) {
+  const match = /^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/.exec(String(version ?? ''))
+  return match === null ? null : match.slice(1).map(Number)
+}
+function compareReleaseVersions(left, right) {
+  const a = versionKey(left)
+  const b = versionKey(right)
+  if (a === null || b === null) return left === right ? 0 : String(left) < String(right) ? -1 : 1
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return a[index] < b[index] ? -1 : 1
+  }
+  return 0
+}
+function versionFromArchiveName(archive) {
+  const match = /dsh-wfxm-(\d{4}\.\d{2}\.\d{2}-\d+)-(?:runtime|source)\.tar\.gz$/.exec(basename(archive))
+  return match === null ? null : match[1]
+}
+
+function serviceState() {
+  const lock = readJson(lockPath)
+  const supervisor = readJson(supervisorPath)
+  const supervised = supervisor !== null && isAlive(supervisor.pid)
+  const direct = lock !== null && isAlive(lock.pid)
+  return { running: supervised || direct, supervised }
+}
+
+function acquireUpdateLock() {
+  mkdirSync(updateDir, { recursive: true, mode: 0o700 })
+  const payload = `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(updateLockPath, 'wx')
+      try {
+        writeSync(fd, payload)
+      } finally {
+        closeSync(fd)
+      }
+      return {
+        release() {
+          const holder = readJson(updateLockPath)
+          if (holder?.pid === process.pid) rmSync(updateLockPath, { force: true })
+        },
+      }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      const holder = readJson(updateLockPath)
+      if (holder !== null && typeof holder.pid === 'number' && isAlive(holder.pid)) {
+        console.error(
+          `update: another update is running (pid ${holder.pid}, started ${holder.startedAt}); ` +
+            `lock ${updateLockPath}`,
+        )
+        process.exit(EXIT_LOCKED)
+      }
+      rmSync(updateLockPath, { force: true })
+    }
+  }
+  console.error(`update: cannot acquire ${updateLockPath}`)
+  process.exit(EXIT_LOCKED)
+}
+
+async function fetchRelease(repo, to) {
+  const apiBase = (process.env.DSH_WFXM_UPDATE_API ?? 'https://api.github.com').replace(/\/$/, '')
+  const url = to === 'latest'
+    ? `${apiBase}/repos/${repo}/releases/latest`
+    : `${apiBase}/repos/${repo}/releases/tags/v${to}`
+  const response = await fetch(url, {
+    headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-wfxm-update' },
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!response.ok) throw new Error(`GitHub API ${response.status} for ${url}`)
+  const release = await response.json()
+  const version = String(release.tag_name ?? '').replace(/^v/, '')
+  if (!VERSION_RE.test(version)) throw new Error(`release tag is not vYYYY.MM.DD-N: ${release.tag_name}`)
+  const asset = (release.assets ?? []).find((item) => /-runtime\.tar\.gz$/.test(item.name))
+  if (!asset) throw new Error(`${release.tag_name} has no *-runtime.tar.gz asset`)
+  const checksum = (release.assets ?? []).find((item) => item.name === 'SHA256SUMS')
+    ?? (release.assets ?? []).find((item) => item.name === `${asset.name}.sha256`)
+    ?? null
+  return { version, asset, checksum, notes: release.body ?? null }
+}
+
+async function download(url, dest) {
+  const response = await fetch(url, {
+    headers: { 'user-agent': 'dsh-wfxm-update' },
+    signal: AbortSignal.timeout(600_000),
+  })
+  if (!response.ok) throw new Error(`download failed: HTTP ${response.status} for ${url}`)
+  writeFileSync(dest, Buffer.from(await response.arrayBuffer()), { mode: 0o600 })
+  return dest
+}
+
+async function resolveArchive() {
+  const explicit = option('archive', null)
+  if (explicit !== null) {
+    const archive = resolve(explicit)
+    if (!existsSync(archive)) throw new Error(`archive not found: ${archive}`)
+    const checksum = option('sha256', null)
+    const version = versionFromArchiveName(archive)
+    if (version === null) throw new Error('--archive must be named dsh-wfxm-<version>-runtime.tar.gz')
+    return { archive, checksum: checksum === null ? null : resolve(checksum), version, source: 'archive' }
+  }
+  const repo = option('repo', process.env.DSH_WFXM_UPDATE_REPO ?? DEFAULT_REPO)
+  const release = await fetchRelease(repo, option('to', 'latest'))
+  const tmpDir = join(prefix, '.tmp')
+  mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
+  const archive = join(tmpDir, release.asset.name)
+  const checksum = release.checksum === null ? null : join(tmpDir, release.checksum.name)
+  await download(release.asset.browser_download_url, archive)
+  if (checksum !== null) await download(release.checksum.browser_download_url, checksum)
+  return { archive, checksum, version: release.version, source: 'github', repo }
+}
+
+function verifierPath() {
+  for (const candidate of [join(root, 'scripts/release-artifact.mjs'), join(currentRoot, 'scripts/release-artifact.mjs')]) {
+    if (existsSync(candidate)) return candidate
+  }
+  throw new Error('release-artifact.mjs is missing; this release predates the update command (install one release manually first)')
+}
+
+/** Verify (SHA256 + archive members), extract, then move into `releases/<version>`. */
+function stageRelease({ archive, checksum, version }) {
+  const staging = join(prefix, `.staging-${version}-${process.pid}`)
+  rmSync(staging, { recursive: true, force: true })
+  const verifyArgs = ['verify', '--archive', archive, '--extract-dir', staging]
+  if (checksum !== null) verifyArgs.push('--checksum', checksum)
+  const verified = runNode(verifierPath(), verifyArgs, { timeout: 900_000 })
+  if (verified.status !== 0) {
+    rmSync(staging, { recursive: true, force: true })
+    throw new Error(`archive verification failed: ${tail(verified)}`)
+  }
+  let report
+  try {
+    report = JSON.parse(verified.stdout)
+  } catch {
+    rmSync(staging, { recursive: true, force: true })
+    throw new Error('archive verification did not return JSON')
+  }
+  if (report.kind !== 'runtime') {
+    rmSync(staging, { recursive: true, force: true })
+    throw new Error('update installs runtime archives only; a source archive needs pnpm install/build')
+  }
+  const targetDir = join(prefix, 'releases', version)
+  let reused = false
+  if (existsSync(targetDir)) {
+    rmSync(staging, { recursive: true, force: true })
+    reused = true
+  } else {
+    mkdirSync(join(prefix, 'releases'), { recursive: true })
+    renameSync(report.root, targetDir)
+    rmSync(staging, { recursive: true, force: true })
+  }
+  const info = readReleaseInfo(targetDir)
+  if (info.version !== version) {
+    throw new Error(`staged release reports ${info.version ?? 'no version'}, expected ${version}`)
+  }
+  return { targetDir, sha256: report.sha256, reused, commit: info.commit }
+}
+
+function preflight(targetDir) {
+  const info = readReleaseInfo(targetDir)
+  const compat = checkManifestCompat({
+    artifactSchema: info.artifactSchema,
+    platform: info.platform,
+    node: info.node,
+    dsh: info.dsh,
+  })
+  const blocking = compat.problems.filter((problem) => problem.level === 'FAIL')
+  if (blocking.length > 0) throw new Error(blocking.map((problem) => problem.message).join('; '))
+  const major = parseVersion(process.versions.node)?.major ?? 0
+  if (major < 24) throw new Error(`Node ${process.versions.node} is too old; the release needs Node >= 24`)
+  if (!existsSync(join(targetDir, 'scripts', 'service.mjs'))) {
+    throw new Error(`${targetDir} has no scripts/service.mjs`)
+  }
+  const warnings = compat.problems.map((problem) => problem.message)
+  return { version: info.version, commit: info.commit, warnings }
+}
+
+function backupNow() {
+  if (!existsSync(dbPath)) return { skipped: true, detail: `no database at ${dbPath}` }
+  const script = join(currentRoot, 'scripts', 'backup.mjs')
+  if (!existsSync(script)) throw new Error(`backup.mjs is missing from ${currentRoot}`)
+  const result = runNode(script, ['--json', '--data-dir', dataDir, '--out', backupDir], {
+    cwd: currentRoot,
+    timeout: 900_000,
+  })
+  if (result.status !== 0) throw new Error(`backup failed: ${tail(result)}`)
+  let report
+  try {
+    report = JSON.parse(result.stdout)
+  } catch {
+    throw new Error('backup did not return JSON')
+  }
+  if (!report.archive) throw new Error('backup reported no archive')
+  return { archive: report.archive, sha256: report.sha256 ?? null }
+}
+
+function stopService() {
+  const state = serviceState()
+  if (!state.running) return { skipped: true, supervised: state.supervised }
+  const script = join(currentRoot, 'scripts', 'service.mjs')
+  const stopArgs = ['stop']
+  if (envFile !== null) stopArgs.push('--env-file', envFile)
+  const result = runNode(script, stopArgs, { cwd: currentRoot, timeout: 180_000 })
+  if (result.status !== 0) throw new Error(`service stop failed: ${tail(result)}`)
+  return { skipped: false, supervised: state.supervised }
+}
+
+function startService(targetRoot, supervised) {
+  const script = join(targetRoot, 'scripts', 'service.mjs')
+  const startArgs = ['start']
+  if (supervised) startArgs.push('--supervise')
+  if (envFile !== null) startArgs.push('--env-file', envFile)
+  const result = runNode(script, startArgs, { cwd: targetRoot, timeout: Math.max(timeoutMs, 60_000) })
+  if (result.status !== 0) throw new Error(`service start failed: ${tail(result)}`)
+  return (result.stdout ?? '').trim().split('\n').slice(-1)[0] ?? 'started'
+}
+
+function doctorCheck(targetRoot) {
+  const script = join(targetRoot, 'scripts', 'doctor.mjs')
+  if (!existsSync(script)) throw new Error(`doctor.mjs is missing from ${targetRoot}`)
+  const result = runNode(script, ['--json'], { cwd: targetRoot, timeout: 600_000 })
+  let report = null
+  try {
+    report = JSON.parse(result.stdout)
+  } catch {
+    // Non-JSON output is a failure even when the exit code is 0.
+  }
+  if (result.status !== 0 || report?.ok === false) {
+    throw new Error(`doctor failed on the new release: ${tail(result)}`)
+  }
+  return 'doctor ok'
+}
+
+function tailFile(path, bytes = 128 * 1024) {
+  try {
+    const text = readFileSync(path, 'utf8')
+    return text.slice(-bytes)
+  } catch {
+    return ''
+  }
+}
+
+async function waitForHealth(since) {
+  const deadline = Date.now() + timeoutMs
+  let lastReason = 'no readiness'
+  while (Date.now() < deadline) {
+    const state = serviceState()
+    if (!state.running) {
+      lastReason = 'service is not running'
+    } else {
+      try {
+        const fresh = statSync(readinessPath).mtimeMs >= since
+        if (!fresh) lastReason = 'readiness not refreshed after switch'
+        else if (channel !== 'loopback' && !tailFile(serviceLog).includes('long connection ready')) {
+          lastReason = 'waiting for "long connection ready" in the service log'
+        } else {
+          return `ready after ${Date.now() - since}ms`
+        }
+      } catch {
+        lastReason = `no readiness file at ${readinessPath}`
+      }
+    }
+    await sleep(500)
+  }
+  throw new Error(`health check timed out after ${timeoutMs}ms (${lastReason}); see ${serviceLog}`)
+}
+
+function switchCurrent(linkTarget) {
+  // Keep the link relative to the prefix when the target lives in releases/,
+  // so moving the whole prefix does not break `current`.
+  let target = linkTarget
+  if (isAbsolute(target) && dirname(target) === join(prefix, 'releases')) {
+    target = join('releases', basename(target))
+  }
+  const tmp = join(prefix, `.current-${process.pid}-${Date.now()}`)
+  symlinkSync(target, tmp, 'dir')
+  renameSync(tmp, join(prefix, 'current'))
+}
+
+function pruneReleases() {
+  const releasesDir = join(prefix, 'releases')
+  const current = basename(currentRoot)
+  const names = readdirSync(releasesDir)
+    .filter((name) => VERSION_RE.test(name))
+    .sort((left, right) => compareReleaseVersions(left, right))
+  const others = names.filter((name) => name !== current)
+  const removable = keep === 0 ? others : others.slice(0, Math.max(0, others.length - keep))
+  for (const name of removable) rmSync(join(releasesDir, name), { recursive: true, force: true })
+  return removable.length === 0 ? 'nothing to remove' : `removed ${removable.join(', ')}`
+}
+
+function finish(fields, code) {
+  const receipt = { schema: 1, at: new Date().toISOString(), ...fields, steps }
+  try {
+    writeJson(receiptPath, receipt)
+  } catch (error) {
+    logLine(`[WARN] receipt: cannot write ${receiptPath}: ${error.message}`)
+  }
+  if (json) process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`)
+  return code
+}
+
+async function checkOnly() {
+  const archiveOption = option('archive', null)
+  let latest
+  let detail
+  if (archiveOption !== null) {
+    const archive = resolve(archiveOption)
+    if (!existsSync(archive)) throw new Error(`archive not found: ${archive}`)
+    latest = versionFromArchiveName(archive)
+    if (latest === null) throw new Error('--archive must be named dsh-wfxm-<version>-runtime.tar.gz')
+    detail = { source: 'archive', archive }
+  } else {
+    const repo = option('repo', process.env.DSH_WFXM_UPDATE_REPO ?? DEFAULT_REPO)
+    const release = await fetchRelease(repo, option('to', 'latest'))
+    latest = release.version
+    detail = { source: 'github', repo, asset: release.asset.name }
+  }
+  const current = currentRelease.version
+  const available = current === null || compareReleaseVersions(latest, current) > 0
+  const payload = {
+    schema: 1,
+    checkedAt: new Date().toISOString(),
+    current,
+    currentRoot,
+    latest,
+    updateAvailable: available,
+    ...detail,
+  }
+  writeJson(checkPath, payload)
+  if (json) {
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
+  } else {
+    logLine(`current ${current ?? 'unknown'} (${currentRoot})`)
+    logLine(`target  ${latest} (${detail.source}${detail.repo ? ` ${detail.repo}` : ''})`)
+    logLine(available
+      ? `update available: run \`dsh-wfxm update --yes\`${detail.source === 'archive' ? ` (or add --archive ${detail.archive})` : ''}`
+      : `already up to date (${current})`)
+  }
+  return available ? EXIT_UPDATE_AVAILABLE : 0
+}
+
+async function execute() {
+  if (!yes) {
+    console.error('update: --yes is required to download, stop, switch and start')
+    return 2
+  }
+  const lock = acquireUpdateLock()
+  logFile = join(updateDir, `update-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, 'Z')}.log`)
+  try {
+    const current = currentRelease.version
+    logLine(`current ${current ?? 'unknown'} (${currentRoot})`)
+
+    const resolved = await step('resolve', async () => {
+      const target = await resolveArchive()
+      if (current !== null && compareReleaseVersions(target.version, current) < 0) {
+        throw new Error(`target ${target.version} is older than current ${current}; downgrades are not automated`)
+      }
+      return target
+    })
+    if (current !== null && resolved.version === current) {
+      record('noop', 'PASS', `already at ${current}`)
+      return finish({ ok: true, noop: true, from: current, to: current }, 0)
+    }
+
+    const staged = await step('verify', async () => stageRelease(resolved))
+    const preflightResult = await step('preflight', async () => preflight(staged.targetDir))
+    for (const warning of preflightResult.warnings) logLine(`[WARN] compat: ${warning}`)
+
+    const backup = await step('backup', async () => backupNow())
+    const stagedVersion = resolved.version
+    const descriptor = {
+      from: { version: current, root: currentRoot },
+      to: {
+        version: stagedVersion,
+        root: staged.targetDir,
+        sha256: staged.sha256 ?? null,
+        commit: staged.commit ?? null,
+      },
+      backup: backup.skipped === true ? null : backup.archive,
+    }
+
+    let stopped = { skipped: true, supervised: false }
+    let switched = null
+    let phase = 'stop'
+    // Readiness must be newer than the switch, not older than the old process.
+    const switchAt = Date.now()
+    try {
+      stopped = await step('stop', async () => stopService())
+      phase = 'switch'
+      switched = await step('switch', async () => {
+        const from = readlinkSync(currentPath)
+        switchCurrent(join('releases', stagedVersion))
+        return { from, to: join('releases', stagedVersion) }
+      })
+      phase = 'doctor'
+      await step('doctor', async () => doctorCheck(staged.targetDir))
+      if (noRestart) {
+        record('no-restart', 'PASS', 'current switched; start the service after verifying the new version')
+        return finish({ ok: true, rolledBack: false, stage: 'switched', ...descriptor, switched }, 0)
+      }
+      phase = 'start'
+      await step('start', async () => startService(staged.targetDir, stopped.supervised === true))
+      phase = 'health'
+      await step('health', async () => waitForHealth(switchAt))
+      phase = 'prune'
+      const pruned = await step('prune', async () => pruneReleases())
+      return finish({ ok: true, rolledBack: false, stage: 'running', ...descriptor, switched, pruned }, 0)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      logLine(`[FAIL] ${phase}: ${message}`)
+      if (switched !== null) {
+        try {
+          switchCurrent(switched.from)
+          record('rollback-switch', 'PASS', `current -> ${switched.from}`)
+          const detail = startService(currentRoot, stopped.supervised === true)
+          record('rollback-start', 'PASS', detail)
+          return finish({
+            ok: false,
+            rolledBack: true,
+            stage: 'rolled_back',
+            error: message,
+            ...descriptor,
+            switched,
+          }, 1)
+        } catch (rollbackError) {
+          const rollbackMessage = rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+          record('rollback-start', 'FAIL', rollbackMessage)
+          logLine('update: the old version did not start either. Check logs, then restore a backup only if needed:')
+          logLine('  dsh-wfxm update --restore-backup <path> --yes')
+          return finish({
+            ok: false,
+            rolledBack: false,
+            stage: 'rollback_failed',
+            error: message,
+            rollbackError: rollbackMessage,
+            ...descriptor,
+            switched,
+          }, 1)
+        }
+      }
+      if (stopped.skipped === false) {
+        try {
+          record('restart-old', 'PASS', startService(currentRoot, stopped.supervised === true))
+        } catch (restartError) {
+          record('restart-old', 'FAIL', restartError instanceof Error ? restartError.message : String(restartError))
+        }
+      }
+      return finish({
+        ok: false,
+        rolledBack: false,
+        stage: 'aborted',
+        error: message,
+        ...descriptor,
+        switched,
+      }, 1)
+    }
+  } finally {
+    lock.release()
+  }
+}
+
+async function restoreBackup() {
+  const archive = resolve(option('restore-backup'))
+  if (!yes) {
+    console.error('update: --restore-backup requires --yes; it stops the service and overwrites the database')
+    return 2
+  }
+  if (!existsSync(archive)) throw new Error(`backup archive not found: ${archive}`)
+  const lock = acquireUpdateLock()
+  logFile = join(updateDir, `update-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, 'Z')}-restore.log`)
+  const staging = join(updateDir, `restore-${process.pid}`)
+  try {
+    await step('verify-backup', async () => {
+      const sidecar = `${archive}.sha256`
+      if (existsSync(sidecar)) {
+        const expected = readFileSync(sidecar, 'utf8').trim().split(/\s+/)[0]
+        const actual = createHash('sha256').update(readFileSync(archive)).digest('hex')
+        if (expected !== actual) throw new Error(`backup SHA256 mismatch: expected ${expected}, got ${actual}`)
+        return 'sha256 ok'
+      }
+      return 'no .sha256 sidecar (skipped)'
+    })
+    const extracted = await step('extract', async () => {
+      rmSync(staging, { recursive: true, force: true })
+      mkdirSync(staging, { recursive: true, mode: 0o700 })
+      const result = spawnSync('tar', ['-xzf', archive, '-C', staging], { encoding: 'utf8', timeout: 900_000 })
+      if (result.status !== 0) throw new Error(`tar failed: ${tail(result)}`)
+      if (!existsSync(join(staging, 'ops.sqlite'))) throw new Error('backup archive has no ops.sqlite')
+      return readJson(join(staging, 'manifest.json')) ?? {}
+    })
+    const stopped = await step('stop', async () => stopService())
+    await step('restore', async () => {
+      const stamp = new Date().toISOString().replace(/[-:.]/g, '')
+      for (const name of ['ops.sqlite', 'ops.sqlite-wal', 'ops.sqlite-shm']) {
+        const live = join(dataDir, name)
+        if (existsSync(live)) renameSync(live, `${live}.before-restore-${stamp}`)
+      }
+      cpSync(join(staging, 'ops.sqlite'), join(dataDir, 'ops.sqlite'))
+      for (const name of ['memory', 'snapshots', 'outbox-files', 'media']) {
+        if (existsSync(join(staging, name))) cpSync(join(staging, name), join(dataDir, name), { recursive: true })
+      }
+      return `restored into ${dataDir}; previous database kept as *.before-restore-${stamp}`
+    })
+    if (!noRestart) {
+      const restartedAt = Date.now()
+      await step('start', async () => startService(currentRoot, stopped.supervised === true))
+      await step('health', async () => waitForHealth(restartedAt))
+    }
+    logLine('update: restored. Writes made after the backup point are now gone; config was not restored.')
+    return finish({
+      ok: true,
+      stage: 'restored',
+      restored: { archive, counts: extracted.counts ?? null, createdAt: extracted.createdAt ?? null },
+    }, 0)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+    lock.release()
+  }
+}
+
+try {
+  const restore = option('restore-backup', null)
+  if (restore !== null) process.exitCode = await restoreBackup()
+  else if (has('check') || !yes) process.exitCode = await checkOnly()
+  else process.exitCode = await execute()
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error)
+  logLine(`update: ${message}`)
+  if (!json) process.stderr.write(`${message}\n`)
+  process.exitCode = 1
+}
