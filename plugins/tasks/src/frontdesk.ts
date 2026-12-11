@@ -22,7 +22,8 @@ export interface TaskSubmitInput {
   /**
    * The owner's own words, before the model rewrote them. The rule layer reads
    * both (17 §7.1): a path or unit that only survives in the original sentence
-   * must still escalate (2026-12-11 实测：写入 /etc 被判 R1 直接执行).
+   * must still escalate (2026-12-11 实测：写入 /etc 被判 R1 直接执行). Slice CI
+   * also persists it on the task so the executor can see the same words.
    */
   sourceText?: string | null
   /** Only R0/R1 reach here (`parseDecision` rejects R2+ from the model). */
@@ -60,6 +61,7 @@ export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
       const plan = planTaskRiskForTexts(input.intent, input.sourceText, input.risk)
       const task = tasks.createTask({
         intent: input.intent,
+        sourceText: input.sourceText,
         expert: input.expert,
         riskLevel: plan.risk,
         priority: input.priority,

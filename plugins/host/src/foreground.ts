@@ -174,6 +174,7 @@ export function createRuleForeground(options: RuleForegroundOptions): Foreground
     const plan = planTaskRisk(directive.intent, riskLevel)
     const task = tasks.createTask({
       intent: directive.intent,
+      sourceText: trimmed,
       expert: directive.expert,
       riskLevel: plan.risk,
       originMsgId: result.inbox.msgId,

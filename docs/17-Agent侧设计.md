@@ -377,6 +377,10 @@ bundle 内置 skills/                          内置（随版本发布）
   交付物落在执行器默认 workspace 内时，该任务**就在这个 workspace 里执行**（`isolation=serial`），
   因为 `dsh` 的 `workspace-write` 沙箱根等于子进程 cwd——见 [16 §12.23](16-部署与运行.md)。
   （保证「无判据不 R2+」不变）；模型仍只能提 R0/R1，不能借规则扩权。
+- **原话随任务进执行器**（Slice CI，2026-12-11）：owner 原话也落 `tasks.source_text`，执行器提示在
+  改写后的 `intent` 之后、`【指令层级】` 之前插入 `【用户原话】` 区（仅当 `intent` 不包含它）。
+  这样附件绝对路径、unit、收件人即使被改写丢掉，`read_image` / 断言仍能按原话取用；
+  原话属于指令层，不改变「外部原文只进数据区」。
 - **未命中 → 保守默认**：域 A 读写按 `risk_baseline` 放行；**其余一律 ask**。
 - 每次命中写 `decisions`：`rule_id + choice + reason + confidence=1.0`（规则命中的置信度是确定的）。
 

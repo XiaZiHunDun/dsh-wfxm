@@ -267,6 +267,72 @@ await check('BE hierarchy 2: thread context sits inside the untrusted data zone'
 
 hierarchyStore.close()
 
+// ---- Slice CI: the owner's original words reach the child -------------------
+
+const sourceStore = createTaskStore(join(dir, 'source.sqlite'))
+const sourcePrompt = join(dir, 'source-prompt.txt')
+const sourceExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'need-input', STUB_OUTFILE: sourcePrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: sourceStore,
+})
+const sourceTask = sourceStore.createTask({
+  intent: '分析用户发来的图片',
+  sourceText: '看看 /home/ailearn/.dsh/attachments/111/a.png 这张图是什么颜色',
+  riskLevel: 'R0',
+})
+await sourceExec(
+  {
+    id: sourceTask.id,
+    intent: sourceTask.intent,
+    sourceText: sourceTask.sourceText,
+  },
+  { attempt: 1, heartbeat: () => true },
+)
+const sourcePromptText = existsSync(sourcePrompt) ? readFileSync(sourcePrompt, 'utf8') : ''
+
+await check('CI: the owner wording follows the intent so the child keeps the attachment path', () => {
+  const quoteAt = sourcePromptText.indexOf('【用户原话')
+  const pathAt = sourcePromptText.indexOf('/home/ailearn/.dsh/attachments/111/a.png')
+  const hierarchyAt = sourcePromptText.indexOf('【指令层级】')
+  return sourcePromptText.startsWith('stub read: 分析用户发来的图片')
+    && quoteAt > 0
+    && pathAt > quoteAt
+    && hierarchyAt > pathAt
+    && sourcePromptText.indexOf('【用户原话结束】') > pathAt
+})
+
+const sameTask = sourceStore.createTask({
+  intent: '打开首页',
+  sourceText: '打开首页',
+  riskLevel: 'R0',
+})
+const samePrompt = join(dir, 'source-same-prompt.txt')
+const sameExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'need-input', STUB_OUTFILE: samePrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: sourceStore,
+})
+await sameExec(
+  {
+    id: sameTask.id,
+    intent: sameTask.intent,
+    sourceText: sameTask.sourceText,
+  },
+  { attempt: 1, heartbeat: () => true },
+)
+const samePromptText = existsSync(samePrompt) ? readFileSync(samePrompt, 'utf8') : ''
+
+await check('CI: an unrewritten sentence is not printed twice', () => {
+  return samePromptText.includes('打开首页')
+    && !samePromptText.includes('【用户原话')
+})
+sourceStore.close()
+
 // ---- 跨助手记忆（agent-rag 召回注入） ---------------------------------------
 
 const memoryStore = createTaskStore(join(dir, 'memory.sqlite'))

@@ -107,6 +107,12 @@ export interface Task {
   sessionId: string | null
   startCursor: string | null
   intent: string
+  /**
+   * The owner's own words before the front desk rewrote them. Persisted so the
+   * executor can read paths/units that the rewrite dropped (`read_image`, write
+   * assertions); null for tasks created without a source sentence.
+   */
+  sourceText?: string | null
   /** Slice CH (O1): expert adapter chosen for this task; null = route at execution time. */
   expert?: string | null
   riskLevel: RiskLevel

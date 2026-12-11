@@ -13,6 +13,7 @@ import {
   backoffMs,
   completeTask,
   createAgentRagReporter,
+  createFrontDeskTaskSubmit,
   createTaskStore,
   createTaskWorker,
   currentCheckpointId,
@@ -69,7 +70,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 19)
+  assert.equal(row.version, 20)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -88,6 +89,49 @@ await check('/expert directive: strips the prefix, flags an empty body, leaves o
   assert.deepEqual(parseExpertDirective('修 bug'), { expert: null, intent: '修 bug', usage: false })
   assert.deepEqual(parseExpertDirective('/experts dsh 修 bug'), { expert: null, intent: '/experts dsh 修 bug', usage: false })
   return true
+})
+
+// ---- Slice CI: owner wording lives on the task ------------------------------
+
+const sourceWording = '把端口写入（/etc/dsh-wfxm/app.conf）'
+
+await check('v20: tasks.source_text persists the owner wording and defaults to null', () => {
+  const meta = new DatabaseConstructor(dbPath)
+  const row = meta
+    .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
+    .get()
+  const columns = meta.prepare('PRAGMA table_info(tasks)').all().map((item) => item.name)
+  meta.close()
+  const task = store.createTask({
+    intent: '修复配置并确认服务可用',
+    sourceText: sourceWording,
+    riskLevel: 'R1',
+  })
+  const plain = store.createTask({ intent: '看日志', riskLevel: 'R1' })
+  return row.version === 20
+    && columns.includes('source_text')
+    && task.sourceText === sourceWording
+    && store.getTask(task.id).sourceText === sourceWording
+    && plain.sourceText === null
+})
+
+await check('front desk submit stores the owner wording beside the rewritten intent', () => {
+  const port = createFrontDeskTaskSubmit(store)
+  const submitted = port.submit({
+    intent: '修复配置并确认服务可用',
+    sourceText: sourceWording,
+    risk: 'R1',
+    expert: null,
+    threadId: 'thread-source-text',
+    originMsgId: 'msg-source-text',
+    correlationId: 'corr-source-text',
+    projectId: null,
+  })
+  const task = store.getTask(submitted.taskId)
+  return task.sourceText === sourceWording
+    && task.riskLevel === 'R2'
+    && store.listAssertions(task.id).some((assertion) => assertion.kind === 'file_exists')
+    && (submitted.note ?? '').startsWith('risk-escalated:')
 })
 
 const fixturePath = join(dir, 'nginx.conf')
@@ -160,8 +204,8 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 19
-    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority']
+    && version.version === 20
+    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
     && objects.includes('ux_task_events_seq')
@@ -258,6 +302,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     ALTER TABLE tasks DROP COLUMN cost_usd;
     ALTER TABLE tasks DROP COLUMN approved_level;
     ALTER TABLE tasks DROP COLUMN expert;
+    ALTER TABLE tasks DROP COLUMN source_text;
     ALTER TABLE tasks DROP COLUMN suggestion_id;
     DROP INDEX ux_receipts_seq;
     ALTER TABLE receipts DROP COLUMN outcome;
@@ -289,7 +334,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 19
+    && version.version === 20
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
