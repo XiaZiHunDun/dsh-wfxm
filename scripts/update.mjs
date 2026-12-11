@@ -279,17 +279,58 @@ function acquireUpdateLock() {
   process.exit(EXIT_LOCKED)
 }
 
-async function fetchRelease(repo, to) {
-  const apiBase = (process.env.DSH_WFXM_UPDATE_API ?? 'https://api.github.com').replace(/\/$/, '')
-  const url = to === 'latest'
-    ? `${apiBase}/repos/${repo}/releases/latest`
-    : `${apiBase}/repos/${repo}/releases/tags/v${to}`
+const curlProbe = spawnSync('curl', ['--version'], { encoding: 'utf8', timeout: 10_000 })
+const useCurl = curlProbe.status === 0
+
+function curlFailure(result, url) {
+  const code = result.status
+  const reasons = {
+    6: 'cannot resolve host',
+    7: 'cannot connect',
+    22: 'HTTP error (missing asset or permission)',
+    28: 'timed out',
+    35: 'TLS handshake failed',
+    56: 'connection reset while receiving',
+  }
+  const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().split('\n').slice(-3).join(' ').slice(-500)
+  const reason = code === null ? 'was killed' : `${code}${reasons[code] ? `, ${reasons[code]}` : ''}`
+  return new Error(`download failed (curl exit ${reason})${detail ? `: ${detail}` : ` for ${url}`}`)
+}
+
+/**
+ * curl first: it honours HTTPS_PROXY/NO_PROXY and retries, while Node's fetch
+ * ignores proxy env vars and otherwise stalls until the abort timeout.
+ */
+async function getReleaseJson(url) {
+  if (useCurl) {
+    const result = spawnSync('curl', [
+      '-fsSL', '--connect-timeout', '20', '--max-time', '60', '--retry', '2', '--retry-delay', '2',
+      '-H', 'accept: application/vnd.github+json', '-H', 'user-agent: dsh-wfxm-update', url,
+    ], { encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+    if (result.status !== 0) {
+      const detail = (result.stderr ?? '').trim().split('\n').slice(-2).join(' ')
+      throw new Error(`GitHub API request failed (curl exit ${result.status})${detail ? `: ${detail}` : ''}`)
+    }
+    try {
+      return JSON.parse(result.stdout)
+    } catch {
+      throw new Error('GitHub API returned non-JSON')
+    }
+  }
   const response = await fetch(url, {
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-wfxm-update' },
     signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) throw new Error(`GitHub API ${response.status} for ${url}`)
-  const release = await response.json()
+  return response.json()
+}
+
+async function fetchRelease(repo, to) {
+  const apiBase = (process.env.DSH_WFXM_UPDATE_API ?? 'https://api.github.com').replace(/\/$/, '')
+  const url = to === 'latest'
+    ? `${apiBase}/repos/${repo}/releases/latest`
+    : `${apiBase}/repos/${repo}/releases/tags/v${to}`
+  const release = await getReleaseJson(url)
   const version = String(release.tag_name ?? '').replace(/^v/, '')
   if (!VERSION_RE.test(version)) throw new Error(`release tag is not vYYYY.MM.DD-N: ${release.tag_name}`)
   const asset = (release.assets ?? []).find((item) => /-runtime\.tar\.gz$/.test(item.name))
@@ -300,13 +341,38 @@ async function fetchRelease(repo, to) {
   return { version, asset, checksum, notes: release.body ?? null }
 }
 
-async function download(url, dest) {
-  const response = await fetch(url, {
-    headers: { 'user-agent': 'dsh-wfxm-update' },
-    signal: AbortSignal.timeout(600_000),
-  })
-  if (!response.ok) throw new Error(`download failed: HTTP ${response.status} for ${url}`)
-  writeFileSync(dest, Buffer.from(await response.arrayBuffer()), { mode: 0o600 })
+async function download(url, dest, { label, size = null } = {}) {
+  const humanSize = size === null ? '' : ` (${(size / 1048576).toFixed(1)} MB)`
+  logLine(`downloading ${label ?? basename(dest)}${humanSize}`)
+  rmSync(dest, { force: true })
+  if (useCurl) {
+    const result = spawnSync('curl', [
+      '-fL', '--retry', '3', '--retry-delay', '2', '--connect-timeout', '20',
+      '--max-time', '1800', '-o', dest, url,
+    ], { encoding: 'utf8', timeout: 1_900_000, maxBuffer: 8 * 1024 * 1024 })
+    if (result.status !== 0) {
+      rmSync(dest, { force: true })
+      throw curlFailure(result, url)
+    }
+  } else {
+    const response = await fetch(url, {
+      headers: { 'user-agent': 'dsh-wfxm-update' },
+      signal: AbortSignal.timeout(1_800_000),
+    })
+    if (!response.ok) {
+      throw new Error(
+        `download failed: HTTP ${response.status}; if this host needs a proxy, install curl ` +
+          '(Node fetch ignores HTTPS_PROXY) or pass --archive',
+      )
+    }
+    writeFileSync(dest, Buffer.from(await response.arrayBuffer()), { mode: 0o600 })
+  }
+  const bytes = statSync(dest).size
+  if (size !== null && bytes !== size) {
+    rmSync(dest, { force: true })
+    throw new Error(`download truncated: expected ${size} bytes, got ${bytes}`)
+  }
+  logLine(`downloaded ${label ?? basename(dest)} (${(bytes / 1048576).toFixed(1)} MB)`)
   return dest
 }
 
@@ -326,8 +392,13 @@ async function resolveArchive() {
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
   const archive = join(tmpDir, release.asset.name)
   const checksum = release.checksum === null ? null : join(tmpDir, release.checksum.name)
-  await download(release.asset.browser_download_url, archive)
-  if (checksum !== null) await download(release.checksum.browser_download_url, checksum)
+  await download(release.asset.browser_download_url, archive, {
+    label: release.asset.name,
+    size: release.asset.size ?? null,
+  })
+  if (checksum !== null) {
+    await download(release.checksum.browser_download_url, checksum, { label: release.checksum.name })
+  }
   return { archive, checksum, version: release.version, source: 'github', repo }
 }
 
@@ -748,6 +819,5 @@ try {
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error)
   logLine(`update: ${message}`)
-  if (!json) process.stderr.write(`${message}\n`)
   process.exitCode = 1
 }
