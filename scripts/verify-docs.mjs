@@ -126,6 +126,12 @@ for (const { at, rel, target, fromDoc } of links) {
   if (!fromDoc && HISTORICAL.has(rel)) continue
   if (/^(https?:|mailto:|file:|#)/.test(target)) continue
   if (target.startsWith('<') || target.includes('{')) continue
+  // An absolute link only resolves on the machine that wrote it (CI checks out
+  // elsewhere), so a locally-green doc must not depend on one.
+  if (target.startsWith('/')) {
+    problems.push(`${at}: absolute link target is not portable: ${target}`)
+    continue
+  }
   const path = target.split('#')[0]
   if (path === '') continue
   const base = fromDoc ? dirname(at.slice(0, at.lastIndexOf(':'))) : '.'
