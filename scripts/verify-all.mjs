@@ -105,6 +105,7 @@ const SUITES = [
   { name: 'release-info', file: 'scripts/verify-release-info.mjs', ci: true },
   { name: 'wfxm-config', file: 'scripts/verify-wfxm-config.mjs', ci: true },
   { name: 'setup', file: 'scripts/verify-setup.mjs', ci: true },
+  { name: 'install-env', file: 'scripts/verify-install-env.mjs', ci: true },
   // Needs real dsh and real release archives; the tag workflow runs it explicitly.
   { name: 'release-install', file: 'scripts/verify-release-install.mjs', ci: false },
   { name: 'onboarding', file: 'scripts/verify-onboarding.mjs', ci: true },

@@ -566,6 +566,16 @@ async function feishu(ctx) {
     if (!existsSync(secretFile)) return result('failed', `--answers feishu.appSecretFile 不存在：${secretFile}`)
     secretInput = readFileSync(secretFile, 'utf8').trim()
     if (secretInput === '') return result('failed', `飞书 secret 文件为空：${secretFile}`)
+  } else if (typeof answer.appSecretEnv === 'string' && answer.appSecretEnv.trim() !== '') {
+    // `install.mjs` puts the value here from the user's deploy.env: the secret
+    // stays out of argv and out of the answers file.
+    const name = answer.appSecretEnv.trim()
+    const value = ctx.env[name]
+    if (typeof value !== 'string' || value.trim() === '') {
+      return result('pending', `answers.feishu.appSecretEnv 指向的 ${name} 没有值`,
+        { next: `在 env 文件或环境变量中提供 ${name}，或运行 ./dsh-wfxm setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
+    }
+    secretInput = value.trim()
   } else if (ctx.nonInteractive) {
     return result('pending', '非交互模式缺少 feishu.appSecretFile',
       { next: `在 answers 文件提供 feishu.appSecretFile，或运行 ./dsh-wfxm setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })

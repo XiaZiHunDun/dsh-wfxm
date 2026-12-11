@@ -76,6 +76,9 @@ function makeFixture() {
     'README.md',
     'AGENTS.md',
     'dsh-wfxm',
+    'install.sh',
+    'deploy/wfxm.env.example',
+    'scripts/install.mjs',
     'scripts/serve.mjs',
     'scripts/doctor.mjs',
     'scripts/version.mjs',
@@ -116,6 +119,7 @@ function makeFixture() {
 function writeRuntimeVerifyFixture(rootDir) {
   const files = [
     'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'runtime-manifest.json', 'release.json',
+    'install.sh', 'deploy/wfxm.env.example', 'scripts/install.mjs',
     'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/service.mjs',
     'scripts/update.mjs', 'scripts/release-artifact.mjs',
     'plugins/host/lib/index.js', 'plugins/gateway/lib/index.js', 'plugins/tasks/lib/index.js',

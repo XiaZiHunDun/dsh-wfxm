@@ -15,6 +15,8 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url))
 const [command, ...rest] = process.argv.slice(2)
 const commands = {
   version: ['version.mjs'],
+  install: ['install.mjs'],
+  deploy: ['install.mjs'],
   config: ['config.mjs'],
   setup: ['setup.mjs'],
   'setup-feishu': ['setup-feishu.mjs'],
@@ -40,6 +42,7 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
 
 commands:
   version        print release identity; --json for bug reports
+  install        one command: read deploy.env, wire profiles, start, print /bind
   config         show|validate|render|migrate the wfxm.yaml config
   setup          staged first install: preflight|dirs|profiles|feishu|models|doctor
   setup-feishu   write/merge Feishu app config and secretRef (no network)
@@ -60,6 +63,7 @@ commands:
 
 Examples:
   dsh-wfxm version --json
+  dsh-wfxm install           # 首次运行生成 deploy.env；填好后重跑即完成安装
   dsh-wfxm status
   dsh-wfxm stop
   dsh-wfxm logs --lines 100

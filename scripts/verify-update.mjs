@@ -132,6 +132,11 @@ function writeTree(dir, version, { failStart = false } = {}) {
   // The updater ships an archive verifier inside every runtime release.
   writeFileSync(join(dir, 'scripts', 'update.mjs'), 'console.log("update stub")\n')
   writeFileSync(join(dir, 'scripts', 'release-artifact.mjs'), 'console.log("verify stub")\n')
+  // Runtime archives carry the one-command installer and its env template.
+  writeFileSync(join(dir, 'scripts', 'install.mjs'), 'console.log("install stub")\n')
+  writeFileSync(join(dir, 'install.sh'), '#!/bin/sh\nexit 0\n')
+  mkdirSync(join(dir, 'deploy'), { recursive: true })
+  writeFileSync(join(dir, 'deploy', 'wfxm.env.example'), '# fixture\n')
   writeFileSync(join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n')
   writeFileSync(join(dir, 'pnpm-workspace.yaml'), 'packages:\n  - plugins/*\n')
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
@@ -143,7 +148,10 @@ function writeTree(dir, version, { failStart = false } = {}) {
   writeFileSync(join(dir, 'release.json'), `${JSON.stringify({
     version, commit: 'deadbeef', runtime: true,
   }, null, 2)}\n`)
-  const scripts = ['scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/service.mjs']
+  const scripts = [
+    'scripts/serve.mjs', 'scripts/doctor.mjs', 'scripts/backup.mjs', 'scripts/service.mjs',
+    'scripts/install.mjs',
+  ]
   writeFileSync(join(dir, 'runtime-manifest.json'), `${JSON.stringify({
     schema: 1,
     kind: 'dsh-wfxm-runtime',

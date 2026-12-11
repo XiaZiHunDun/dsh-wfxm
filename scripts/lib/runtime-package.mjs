@@ -41,6 +41,7 @@ const ROOT_FILES = [
   'README.md',
   'AGENTS.md',
   'dsh-wfxm',
+  'install.sh',
 ]
 
 const SCRIPT_ENTRIES = [
@@ -51,6 +52,7 @@ const SCRIPT_ENTRIES = [
   'version.mjs',
   'config.mjs',
   'setup.mjs',
+  'install.mjs',
   'doctor.mjs',
   'wfxm.mjs',
   'setup-feishu.mjs',
@@ -122,6 +124,9 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
   copyFile(sourceRoot, targetRoot, 'docs/16-部署与运行.md')
   copyFile(sourceRoot, targetRoot, 'docs/30-开源部署与首次安装方案.md')
   copyFile(sourceRoot, targetRoot, 'docs/README.md')
+  // The one-file install entry: `install.sh` copies this template to
+  // `~/.config/dsh-wfxm/deploy.env` on first run.
+  copyFile(sourceRoot, targetRoot, 'deploy/wfxm.env.example')
 
   const queue = SCRIPT_ENTRIES.map((file) => `scripts/${file}`)
   const scripts = new Set()

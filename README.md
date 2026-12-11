@@ -19,72 +19,72 @@
 | pnpm | `11.28.5`（由 `packageManager` 固定，建议通过 Corepack 使用） |
 | dsh | `0.2.1-rc.2`；其他版本可能存在 profile 或插件 API 差异 |
 | 渠道 | 飞书自建应用，长连接；`loopback` 仅用于无渠道安装/启动冒烟 |
-| 模型 | 由 dsh 支持的模型供应商与凭据配置；预检不会验证模型调用 |
+| 模型 | 任意 dsh 支持的 provider/model（见下文「模型与供应商支持」）；预检不验证模型调用 |
 | 可选能力 | svcops 的 systemd/Docker 查询、浏览器、LSP、邮件、日历、RAG 等需各自额外配置，不是基础部署前提 |
 
 Linux ARM64、Debian、macOS 与其他 Node 版本尚未形成完整支持结论。
 
-## 快速开始：先验证安装，不接飞书
+## 快速开始：一条命令
 
-### 1. 准备依赖
-
-```bash
-node -v                 # >= 24.9
-corepack enable
-corepack pnpm --version # 11.28.5
-
-# 按 dsh 官方方式安装固定版本；确保该命令使用 Node 24。
-npm install -g @deepseek-ai/dsh@0.2.1-rc.2
-dsh --version
-```
-
-如果本机默认 `node` 是 22，请把 Node 24 放在 PATH 前面，或在生成的 `serve.env` 中设置
-`DSH_WFXM_NODE_BIN=/absolute/path/to/node24`。精简系统若没有原生模块预编译包，可能还需要
-Python 3、make 和 C/C++ 构建工具。
-
-### 2. 获取源码并构建
+前置只有两项，都不需要 root：Node `>=24.9` 与 dsh `0.2.1-rc.2`。Node 版本由安装脚本自己挑
+（会查 PATH、nvm、fnm、volta），你不需要 `export`/`unset` 任何变量。
 
 ```bash
+# 源码形态
 git clone https://github.com/XiaZiHunDun/dsh-wfxm.git
 cd dsh-wfxm
-corepack pnpm install --frozen-lockfile
-corepack pnpm build
+
+# Release runtime 形态：下载、校验 SHA256 并解包后，在解包目录执行同样一条命令
+./install.sh
 ```
 
-`build` 会按依赖顺序构建插件，并维护验证脚本需要的根级 `@dsh-wfxm/*` 链接。
-不要提交本机生成的 `node_modules`、`lib/`、`.wfxm/` 或 `release.json`。
+首次运行只生成配置文件并退出（退出码 2）：
 
-初始化 dsh 的 `sdk` 与 `headless` profile，并接入 WFXM bundles：
+```text
+new   config-file  ~/.config/dsh-wfxm/deploy.env（模板，0600）
+```
+
+打开它填好前两组即可，第 3、4 组按需：
+
+```dotenv
+DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
+FEISHU_APP_SECRET=你的AppSecret
+DSH_WFXM_FRONTDESK_PROVIDER=deepseek-official
+DSH_WFXM_FRONTDESK_MODEL=deepseek-flash
+```
+
+再执行一次同一条命令，安装就完成了：
 
 ```bash
-./dsh-wfxm setup
+./install.sh
 ```
 
-`setup` 是源码与 runtime 包共用的唯一主路径：依次执行前置检查、目录创建、profile 接线、
-飞书配置、模型角色、doctor 汇总。未配置/未输入的阶段会明确标为 `next` 并给出下一条命令，
-已配置项自动跳过；重复执行幂等。只想做其中一步时用 `--stage <preflight|dirs|profiles|
-feishu|models|doctor>`。
+它按顺序做完下面这些事，全部幂等：定位 Node 24 →（源码形态）按需 `pnpm install` 与构建 →
+初始化并接线 dsh `sdk`/`headless` profile → 写入飞书 bot 与 `secretRef` → 按角色写
+`agent-default-model` → 渲染 `serve.env` → 启动 supervisor → 打印一次性 `/bind <码>`。
 
-它只修改当前用户 `~/.dsh/profiles/`、`~/.config/dsh-wfxm/` 与数据目录，不会调用模型。
-`headless` 接入治理、运维、邮件、知识和媒体包；`sdk` 接入可选媒体工具。已有
-`cordis.patch.yml` 中手写内容会被保留（模型角色写入一个带标记的托管块）。
+把 `/bind <码>` 发到机器人私聊即完成首次绑定（60 分钟有效，只保存哈希）。之后改任何配置只需
+编辑同一个 `deploy.env`，再跑一次 `./install.sh`。
 
-安装完成后用仓库根目录的 `./dsh-wfxm` 控制服务（等价于 `node scripts/wfxm.mjs`），
-Release 解包目录里同样可用：
+常用参数：`--no-start`（只装配置）、`--no-pair`（不生成配对码）、`--dry-run`（只校验并打印
+计划，不写文件）、`--json`（机器可读）、`--env-file <path>`（换配置文件位置）。
+
+`deploy.env` 是唯一的用户配置入口；`serve.env` 与 `wfxm.yaml` 由它派生，不要手工维护。
+文件里的 6 组含义与可选值都在注释里，模型与供应商取值见下文「模型与供应商支持」。
+
+### 安装后自检（可选，不调用模型）
 
 ```bash
 ./dsh-wfxm status
-./dsh-wfxm stop
-./dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
+./dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
 ./dsh-wfxm logs --lines 100
-./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
 ```
 
-需要在任意目录直接使用 `dsh-wfxm` 时执行一次 `./dsh-wfxm install-cli`：默认链接到
-`~/.local/bin`，不需要 root，`--dir` 可换位置；目录不在 PATH 时会打印导出提示。
-`package.json` 也声明了 `dsh-wfxm`/`wfxm` 两个 bin，`npm link` 同样可用。
+`doctor` 只读；`--probe-feishu` 用 App ID/Secret 换 tenant token 并读 bot info，不建立长连接、
+不发消息。需要在任意目录直接使用 `dsh-wfxm` 时执行一次 `./dsh-wfxm install-cli`：默认链接到
+`~/.local/bin`，不需要 root，`--dir` 可换位置。
 
-### 3. 运行安装预检
+### 手工预检（分步排查用）
 
 ```bash
 node scripts/doctor.mjs --fix
@@ -100,91 +100,75 @@ node scripts/doctor.mjs --fix
 结果含义：`PASS` 已满足；`WARN` 可继续本地冒烟但完整能力未配置；`FAIL` 必须先修复。
 预检只检查文件、版本、权限和配置，**不调用模型、不发送飞书消息**。
 
-### 4. 无飞书启动自检
+### 无飞书八步自检（不接飞书、不调用模型）
 
 ```bash
-export DSH_WFXM_DATA_DIR="$PWD/.wfxm/first-run"
-export DSH_WFXM_CHANNEL=loopback
-export DSH_WFXM_FOREGROUND=rule
-node scripts/doctor.mjs --fix
-node scripts/serve.mjs --check
+DSH_WFXM_DATA_DIR="$PWD/.wfxm/first-run" DSH_WFXM_CHANNEL=loopback DSH_WFXM_FOREGROUND=rule \
+  node scripts/doctor.mjs --fix
+DSH_WFXM_DATA_DIR="$PWD/.wfxm/first-run" DSH_WFXM_CHANNEL=loopback DSH_WFXM_FOREGROUND=rule \
+  node scripts/serve.mjs --check
 ```
 
-看到八步自检通过，说明源码、插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。
-`loopback` 没有真实入站，`rule` 不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
+变量只对这一条命令生效，不需要 `export`，也不会污染后面的 shell。看到八步自检通过，说明源码、
+插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。`loopback` 没有真实入站、`rule`
+不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
 
 ### 可选：GitHub Release 运行时包
 
 不想在服务器安装 pnpm/编译工具时，可从 GitHub Release 下载
 `dsh-wfxm-<version>-runtime.tar.gz`。它包含编译产物和生产依赖，但仍需 Node 24 与 dsh
-`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后执行同一条引导命令即可，
+`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后在解包目录执行同一条引导命令即可，
 无需 `pnpm install` 或 `pnpm build`：
 
 ```bash
-./dsh-wfxm setup
+./install.sh
 ```
 
-尚未配置飞书时，它会停在该阶段并打印下一条 `setup-feishu` 命令；也可用单次命令环境变量
-`DSH_WFXM_CHANNEL=loopback DSH_WFXM_FOREGROUND=rule node scripts/doctor.mjs --fix --env-file …`
-做离线检查。正式启动前仍需完成下面的模型与飞书配置。`serve --check` 自身会强制
-loopback/rule，不建立飞书长连接、不调用模型，但会迁移并恢复指定数据库。
+尚未配置飞书时它会停在配置阶段并打印要填的项。正式启动前仍需完成模型与飞书配置。
+`serve --check` 自身会强制 loopback/rule，不建立飞书长连接、不调用模型，但会迁移并恢复指定
+数据库。
 
 完整下载、校验、解包与升级步骤见 [部署手册 §1.2 和 §六](docs/16-部署与运行.md)。
 runtime 包按 linux/x64 与构建时 Node ABI 提供；其他平台请使用源码部署。
 
-## 正式使用：用户级部署 + 飞书
+## 正式使用：手工路径与运维命令
 
-### 1. 创建用户目录与配置
+`./install.sh` 覆盖常规安装。下面这些命令用于分步排查、自动化或不能跑一键安装的环境；
+它们只修改当前用户的 `~/.config/dsh-wfxm/`、`~/.dsh/profiles/` 与数据目录。
 
 ```bash
-unset DSH_WFXM_DATA_DIR DSH_WFXM_CHANNEL DSH_WFXM_FOREGROUND
+# 1) 目录与 serve.env（幂等，已有文件不覆盖）
 node scripts/deploy-user.mjs
+
+# 2) 分阶段引导（一键安装的主体，可单独跑到某一步）
+./dsh-wfxm setup                              # 交互：逐项询问缺失配置
+./dsh-wfxm setup --stage models               # 只改模型角色
+./dsh-wfxm setup --non-interactive --answers setup.json --json
+
+# 3) 只配置飞书（secret 走隐藏输入或 stdin，不进 argv）
+./dsh-wfxm setup-feishu --app-id cli_你的AppID --env-file ~/.config/dsh-wfxm/serve.env
 ```
 
-生成：
+分阶段引导会创建 `~/.config/dsh-wfxm/serve.env`（`0600`）、`credentials/` 与
+`~/.local/share/dsh-wfxm/data/`（`0700`）；`setup` 只写角色，不收集供应商密钥。
 
-- `~/.config/dsh-wfxm/serve.env`（`0600`）；
-- `~/.config/dsh-wfxm/credentials/`；
-- `~/.local/share/dsh-wfxm/data/`（`0700`）。
+`--answers` 是 JSON/YAML 映射；密钥只接受文件路径、隐藏输入或 env 文件：
 
-已有 `serve.env` 不会被覆盖。可用 `--home`、`--config`、`--data` 改变位置，`--dry-run` 只预览。
-
-### 2. 配置模型与飞书
-
-推荐直接运行引导命令，它会把前台/任务模型、飞书和可选的图片/语音能力一次问清：
-
-```bash
-./dsh-wfxm setup
+```json
+{
+  "feishu": { "appId": "cli_xxx", "appSecretEnv": "FEISHU_APP_SECRET" },
+  "models": {
+    "frontdesk": { "provider": "deepseek-official", "model": "deepseek-flash" },
+    "task": { "provider": "deepseek-official", "model": "deepseek-v4-pro" }
+  },
+  "media": { "imageModel": "image-01" }
+}
 ```
 
-- 前台（管家）模型写 dsh `sdk` profile，任务模型写 `headless` profile；任务缺省与前台相同。
-- 图片/视觉与语音是可选项，不配置不会阻塞核心收发；对应工具会明确提示未配置。
-- 飞书 App Secret 只从隐藏输入或 stdin 读取，不进入命令行参数；模型 key 只写
-  `credentials.yaml` 的 refs，不写入 `wfxm.yaml`。
-- 只想配置飞书时仍可用：
+`install.sh` 生成的就是这样的 answers 文件：App Secret 由 `appSecretEnv` 指向的变量注入，
+不写入 answers、不进入 argv，所以一键安装与 `setup` 走的是同一条代码路径。
 
-```bash
-./dsh-wfxm setup-feishu --app-id cli_你的AppID \
-  --env-file ~/.config/dsh-wfxm/serve.env
-# 按提示粘贴 App Secret（输入不回显）；自动化管道使用 --app-secret-stdin
-```
-
-飞书应用创建与权限要求见 [飞书接入方案](docs/14-飞书接入方案.md)。它会合并而不是覆盖
-`credentials.yaml` 中的模型供应商 key，已有 bot 默认拒绝覆盖（更新需 `--replace`）。
-也可以按 [飞书接入方案 §二](docs/14-飞书接入方案.md) 手工创建 `feishu.json` 与 `credentials.yaml`。
-最终 `serve.env` 至少包含：
-
-```dotenv
-DSH_WFXM_FEISHU_CONFIG=/home/YOU/.config/dsh-wfxm/credentials/feishu.json
-DSH_WFXM_CREDENTIALS=/home/YOU/.config/dsh-wfxm/credentials/credentials.yaml
-DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
-```
-
-不要把 app secret、API key 或整个凭据文件提交到 Git，也不要把它们写进 `DSH_WFXM_*` 环境变量。
-`DSH_WFXM_CREDENTIALS` 是飞书 `secretRef` 使用的 refs 文件；dsh 自身的模型凭据仍由 `DSH_HOME`
-（默认 `~/.dsh`）管理，两者可以是同一文件，但 setup 不会替你创建模型供应商账号。
-
-### 3. 启动与停止
+### 启动与停止
 
 ```bash
 ./dsh-wfxm doctor --fix --env-file ~/.config/dsh-wfxm/serve.env
@@ -203,17 +187,18 @@ DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
 
 `doctor` 会读取 headless profile 实际生效的 provider/model，并在 `$DSH_HOME/.credentials.yaml`
 的 refs 中解析对应 key：已知 provider 缺 key 时 `model-credential` 直接 FAIL，不会等到第一条
-任务才报 `MISSING_CREDENTIAL`。模型 key 仍需在 dsh 的 Models 页面配置；`setup` 只写角色，
-不收集供应商密钥。
+任务才报 `MISSING_CREDENTIAL`。`deploy.env` 里填了 `DSH_WFXM_MODEL_API_KEY` 会写入这份 refs；
+留空则沿用你在 dsh Models 页面已有的凭据。
 
 supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
 按 [部署手册 §1.3](docs/16-部署与运行.md) 配置用户级 cron。基础部署不安装系统级服务、
 journald 配置或备份 timer；备份可用用户 cron 或外部调度器执行。
 
-### 4. 绑定第一个飞书用户
+### 绑定第一个飞书用户
 
-未绑定身份的消息会被静默拒绝。首次启动且尚无绑定时，`status` 会提示执行 `pair`，启动日志也会
-输出一次性 `/bind <code>`。在飞书私聊中发送该命令；配对码默认 5 分钟有效，只保存哈希。
+未绑定身份的消息会被静默拒绝。`install.sh` 在启动后直接打印一次性 `/bind <code>`；
+手工启动时 `status` 会提示执行 `pair`，启动日志也会输出该码。在飞书私聊中发送该命令；
+配对码默认 5 分钟有效，只保存哈希。
 
 ```bash
 ./dsh-wfxm pair status --env-file ~/.config/dsh-wfxm/serve.env
@@ -224,7 +209,7 @@ journald 配置或备份 timer；备份可用用户 cron 或外部调度器执�
 已有多个 owner 时用 `--actor <actorId>` 指定。底层
 `plugins/gateway/scripts/pairing-mint.mjs` 仍保留给自动化/高级用户。
 
-### 5. 安装后的真实验收
+### 安装后的真实验收
 
 至少完成：
 
@@ -242,6 +227,28 @@ node scripts/verify-live.mjs --matrix
 
 `--dry-run` 只使用假 Feishu client 走 host/outbox/transport 路径，不能替代真实消息和人工观感。
 固定回归项与改动面映射见 [发布验收模型](docs/06-风险与待验证.md) §六。
+
+## 模型与供应商支持
+
+wfxm 不限制供应商：`deploy.env`/`wfxm.yaml` 里的 `provider`/`model` 原样透传给 dsh，凡是 dsh
+（`@earendil-works/pi-ai` 目录）注册的 provider 都能用，重试、限流与凭据解析都在 dsh 内完成。
+前台/管家模型写 `sdk` profile，任务模型写 `headless` profile；任务留空即沿用前台。
+
+| 类别 | provider |
+|---|---|
+| 直连/官方 | `deepseek-official`、`deepseek`、`openai`、`anthropic`、`google`、`google-vertex`、`xai`、`mistral`、`minimax`、`minimax-cn`、`moonshotai`、`moonshotai-cn`、`zai`、`zai-coding-cn`、`xiaomi`、`meta`、`ant-ling`、`nvidia`、`groq`、`cerebras`、`huggingface`、`together`、`baseten`、`fireworks` |
+| 云平台/订阅 | `azure`、`amazon-bedrock`、`github-copilot`、`openai-codex`、`kimi-coding`、`qwen-token-plan`、`qwen-token-plan-cn` |
+| 聚合/网关 | `openrouter`、`vercel-ai-gateway`、`cloudflare-ai-gateway`、`cloudflare-workers-ai`、`opencode`、`opencode-go`、`radius` |
+
+- 模型名必须属于所选 provider（例如 `deepseek-official` 用 `deepseek-flash`/`deepseek-v4-pro`，
+  `openai` 用 `gpt-5.x`）。不确定时看 dsh Web 的 Models 页面（列出本机注册的 provider 与模型），
+  或 `dsh --profile sdk --dump-config` 看当前生效的角色。
+- 自建/代理网关：给对应角色填 `DSH_WFXM_FRONTDESK_BASE_URL`（任务用 `DSH_WFXM_TASK_BASE_URL`）。
+- 凭据：`DSH_WFXM_MODEL_API_KEY` + `DSH_WFXM_MODEL_API_KEY_REF` 写入
+  `$DSH_HOME/.credentials.yaml` 的 refs。已知 provider 自动推导 ref 名（deepseek* →
+  `DEEPSEEK_API_KEY`、openai → `OPENAI_API_KEY`、anthropic → `ANTHROPIC_API_KEY`），其他
+  provider 必须显式填 ref 名，安装脚本会提前报错而不是等到第一条任务。
+- 图片生成/理解走 MiniMax（`MINIMAX_API_KEY`），与对话模型相互独立，留空即关闭。
 
 ## 备份、升级与 Release
 
