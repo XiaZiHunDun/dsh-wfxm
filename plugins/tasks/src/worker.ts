@@ -9,6 +9,7 @@
 
 import { runWithTaskContext } from './context.js'
 import { commitWorktreeChanges } from './isolation.js'
+import { TaskError } from './model.js'
 import type { Task, ThreadResult } from './model.js'
 import { DEFAULT_RESOURCE_TTL_SEC, declaredResources } from './resource-locks.js'
 import type { AcquireResourceLocksResult, TaskStore } from './store.js'
@@ -51,6 +52,11 @@ export interface ExecSuccess {
   status: 'succeeded'
   summary: string
   evidenceLocator?: string | null
+  /**
+   * How many tool calls the attempt made. An executor that cannot count leaves
+   * this undefined; the worker only refuses the *proven* zero case (13 §3.1).
+   */
+  toolCalls?: number
   attachments?: ExecAttachment[]
   usage?: ExecUsage
 }
@@ -623,6 +629,20 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
             kind: 'git_diff_matches',
             spec: { ref: latest.baseCommit, expect: 'changed' },
           })
+        }
+        // 13 §3.1 / 2026-12-11 实测：R1+ 且没有任何判据时，成功必须有执行证据。
+        // 执行器报告工具调用次数为 0，说明模型只在答复里「说」做完了（声称写了
+        // /tmp 下的文件，实际一次工具都没调，任务照样 succeeded）。执行器不报告
+        // 次数（undefined）时不判定，避免把「不做统计的执行器」当成零证据。
+        if (
+          latest.riskLevel !== 'R0'
+          && outcome.toolCalls === 0
+          && store.listAssertions(latest.id).length === 0
+        ) {
+          throw new TaskError(
+            'criteria-required',
+            'no assertions and the executor reported no tool calls; refusing to call this succeeded',
+          )
         }
         const verify = options.verify === undefined
           ? undefined

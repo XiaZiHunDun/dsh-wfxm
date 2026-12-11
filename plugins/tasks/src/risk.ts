@@ -17,9 +17,14 @@
  * intent keeps both assertions instead of silently dropping one.
  * Anything without a derivable assertion stays at its baseline risk, so the
  * "no criteria, no R2+" invariant is never bypassed.
+ *
+ * The plans are computed over **two** texts (`planTaskRiskForTexts`): the
+ * owner's raw sentence and the model's rewritten intent. Only reading the
+ * rewritten intent let a path, recipient or unit disappear with the rewrite
+ * (2026-12-11 实测：写入（/etc/…）被判 R1 直接执行，审批卡没有出现).
  */
 
-import { prepareAssertions, type PreparedAssertion } from './assertions.js'
+import { MAX_ASSERTIONS, prepareAssertions, type PreparedAssertion } from './assertions.js'
 import type { RiskLevel } from './model.js'
 
 export interface RiskPlan {
@@ -76,9 +81,13 @@ const FILE_WRITE_OP = /(创建|新建|写入|写到|写进|生成|保存|追加|
  * Absolute path with ≥2 segments and an extension. A relative path is *not*
  * escalated: `file_exists` stats the path verbatim, and the service cwd is the
  * release dir, not the task workspace — resolving it would be a guess.
+ *
+ * The delimiter sets include the full-width forms (`（“【「` … `，。；、！？`):
+ * a path typed inside Chinese punctuation used to slip through, so a write to
+ * `/etc/...` stayed R1 and executed without an approval card (2026-12-11 实测).
  */
 const WRITTEN_FILE =
-  /(?:^|[\s"'`（(“])(\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)+\.[A-Za-z0-9]{1,8})(?=$|[\s"'`”）),，。；;])/
+  /(?:^|[\s"'`（(“‘「『【〈《])(\/[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)+\.[A-Za-z0-9]{1,8})(?=$|[\s"'`”）)’」』】〉》)，。；;、！？：,])/
 
 /** Return the absolute file this intent writes to, if it is unambiguous. */
 export function writtenFileFor(intent: string): string | null {
@@ -214,4 +223,44 @@ export function planTaskRisk(intent: string, baseline: RiskLevel): RiskPlan {
     return { risk: send ? 'R3' : 'R2', reasons, assertions: prepareAssertions(raw) }
   }
   return { risk: baseline, reasons: [], assertions: [] }
+}
+
+const RISK_ORDER: Record<RiskLevel, number> = { R0: 0, R1: 1, R2: 2, R3: 3 }
+
+/**
+ * Plan against **both** the owner's words and the model's rewritten intent and
+ * keep the stronger plan (17 §7.1, 2026-12-11 实测).
+ *
+ * The model rewrites the request into a tidy intent; a path, a recipient or a
+ * unit that only appears in the owner's sentence used to be lost, so
+ * 「写到 /etc/foo.conf」became an R1 task with no `file_exists` and executed
+ * without an approval card. Reading the same rules over the raw text makes the
+ * escalation independent of the rewrite. Escalation still only goes *up*: the
+ * model's baseline is the floor, and only templates with a derivable assertion
+ * can raise it.
+ */
+export function planTaskRiskForTexts(
+  intent: string,
+  sourceText: string | null | undefined,
+  baseline: RiskLevel,
+): RiskPlan {
+  const primary = planTaskRisk(intent, baseline)
+  const source = sourceText === null || sourceText === undefined ? '' : sourceText.trim()
+  if (source === '' || source === intent.trim()) return primary
+  const secondary = planTaskRisk(source, baseline)
+  const risk = RISK_ORDER[secondary.risk] > RISK_ORDER[primary.risk] ? secondary.risk : primary.risk
+  const reasons: string[] = []
+  for (const reason of [...primary.reasons, ...secondary.reasons]) {
+    if (!reasons.includes(reason)) reasons.push(reason)
+  }
+  const assertions: PreparedAssertion[] = []
+  const seen = new Set<string>()
+  for (const assertion of [...primary.assertions, ...secondary.assertions]) {
+    if (assertions.length >= MAX_ASSERTIONS) break
+    const key = `${assertion.kind}:${JSON.stringify(assertion.spec)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    assertions.push(assertion)
+  }
+  return { risk, reasons, assertions }
 }

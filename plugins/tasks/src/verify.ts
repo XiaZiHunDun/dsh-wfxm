@@ -491,7 +491,8 @@ export async function verifyTask(
 /**
  * Gate success on the Verifier: a task may only reach `succeeded` when every
  * assertion passed (or it declared none and is R0/R1). Failure/incomplete is
- * reported, never silently converted into success.
+ * reported, never silently converted into success. The worker additionally
+ * refuses an R1+ task whose executor reported zero tool calls (13 §3.1).
  */
 export async function completeTask(
   store: TaskStore,

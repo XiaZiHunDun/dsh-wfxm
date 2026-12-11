@@ -41,7 +41,16 @@ export { EXPERT_USAGE, parseExpertDirective } from './expert.js'
 export type { AssertionValidationOptions, PreparedAssertion } from './assertions.js'
 export { MAX_ASSERTIONS, prepareAssertion, prepareAssertions } from './assertions.js'
 export type { RiskPlan } from './risk.js'
-export { isCalendarWriteIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk } from './risk.js'
+export {
+  isCalendarWriteIntent,
+  isMailArchiveIntent,
+  isMailDraftIntent,
+  isMailSendIntent,
+  managedUnitFor,
+  planTaskRisk,
+  planTaskRiskForTexts,
+} from './risk.js'
+export { MAX_SUPPLEMENT_CHARS, isSupplementForLiveInput } from './supplement.js'
 export type { TaskSubmitInput, TaskSubmitPort, TaskSubmitResult } from './frontdesk.js'
 export { createFrontDeskTaskSubmit } from './frontdesk.js'
 export type { TaskDigest, TaskDigestCounts, TaskDigestWindow } from './digest.js'

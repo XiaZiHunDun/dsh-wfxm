@@ -17,6 +17,9 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => {
   emit({ type: 'session', sessionId: 'stub-session-1', cwd: process.cwd() })
   emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  // 13 §3.1: 每个模式都「做了一件事」，所以先报一次工具调用——真实 dsh 跑写入时同样
+  // 会先有 `tool_call`；worker 用这个计数识别「只在答复里说做了」的零证据成功。
+  emit({ type: 'tool_call', tool: 'write', input: { path: process.env.STUB_OUTFILE ?? 'out' }, id: 'stub-call-1' })
   switch (mode) {
     case 'ok':
       writeFileSync(process.env.STUB_OUTFILE, `stub wrote: ${input.trim()}\n`)

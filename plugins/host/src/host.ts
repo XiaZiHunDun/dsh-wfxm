@@ -113,6 +113,7 @@ import {
   createAgentRagReporter,
   createTaskStore,
   createTaskWorker,
+  isSupplementForLiveInput,
   planTaskRisk,
   readAgentRagReportConfig,
   type CheckpointRollbackPort,
@@ -2118,6 +2119,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         grantCheck: ports.grantCheck,
         wake: ports.wake,
         project: ports.project,
+        // 15 §9.6: 等输入的任务只吸收「补充」，否则回到前台提示先回答或停止。
+        supplementCheck: isSupplementForLiveInput,
         approval: approvals === null ? null : ports.approvalAnswer,
         approvalDetails: approvals === null ? null : ports.approvalDetail,
         ...options.admission === undefined || options.admission === null

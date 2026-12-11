@@ -488,6 +488,16 @@ await check('H5: the media prefix variant has its own stable hash', () => {
   return base !== media && /^[0-9a-f]{12}$/.test(media)
 })
 
+await check('H5: 看图优先 read_image（原生多模态），image_understand 只作兜底', () => {
+  const prompt = buildDecisionPrompt({
+    text: '这张图里是什么',
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    mediaToolsEnabled: true,
+  })
+  return prompt.includes('read_image') && prompt.includes('兜底')
+})
+
 await check('a decision turn is scoped to the thread id, never a shared session', async () => {
   const keys = []
   const { host } = makeHost({
@@ -1122,6 +1132,68 @@ await check('docs/27 P-09: a turn bound to another project asks to stop the live
     && total === 1
     && live !== null
     && live.status === 'queued'
+})
+
+await check('风险分级读原话：模型改写的 intent 丢了路径，仍按 owner 原话升 R2', async () => {
+  const { host } = makeHost({ decide: async () => '{"action":"accept","intent":"整理一下配置文件"}' })
+  await pair(host)
+  const { result } = await say(host, '把配置写入（/etc/dsh-wfxm/app.conf）')
+  const task = host.stores.tasks.getTask(result.foreground.taskId)
+  const assertions = host.stores.tasks.listAssertions(task.id)
+  host.close()
+  return task !== null
+    && task.riskLevel === 'R2'
+    && assertions.length === 1
+    && assertions[0].kind === 'file_exists'
+    && assertions[0].spec.path === '/etc/dsh-wfxm/app.conf'
+})
+
+await check('15 §9.6: 等输入的任务不吞新请求，先回一句「回答或停止」', async () => {
+  const { host } = makeHost()
+  await pair(host)
+  const task = host.stores.tasks.createTask({ intent: '导出日志', riskLevel: 'R1', originMsgId: 'm_park' })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_park' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_park',
+  })
+  host.stores.tasks.claimTask({ owner: 'w1', leaseMs: 60_000, now: new Date() })
+  host.stores.tasks.parkForInput({ taskId: task.id, question: '导到哪个目录？' })
+
+  let submitted = 0
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"accept","intent":"重启 demo 服务"}',
+    submitTask: {
+      submit: () => {
+        submitted += 1
+        return { taskId: 'should-not-exist' }
+      },
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_park', msgId: 'm_park_2' },
+    },
+    text: '帮我重启 demo 服务',
+  })
+  const inputs = host.stores.tasks.pendingInputs(task.id)
+  const total = host.stores.tasks.listTasks().length
+  const status = host.stores.tasks.getTask(task.id).status
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'waiting-input-not-supplement'
+    && outcome.text.includes('停止')
+    && submitted === 0
+    && inputs.length === 0
+    && total === 1
+    && status === 'waiting_input'
 })
 
 await check('attach delivers to the live task and creates nothing', async () => {

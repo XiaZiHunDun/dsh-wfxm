@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 
-const { isCalendarWriteIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk } = await import('../lib/index.js')
+const { isCalendarWriteIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk, planTaskRiskForTexts } = await import('../lib/index.js')
 
 let pass = 0
 let fail = 0
@@ -196,6 +196,72 @@ check('发送 + 归档同时出现时保留两条断言且风险取 R3', () => {
   assert.equal(plan.risk, 'R3')
   assert.deepEqual(plan.reasons.sort(), ['mail-archive', 'mail-send'])
   assert.deepEqual(plan.assertions.map((item) => item.kind).sort(), ['mail_archived', 'mail_sent'])
+  return true
+})
+
+check('全角括号/引号里的绝对路径也升 R2（2026-12-11：「（/etc/…）」被判 R1 直接执行）', () => {
+  for (const text of [
+    '把配置写到（/etc/dsh-wfxm/conf/app.yaml）',
+    '生成「/tmp/report.txt」',
+    '保存到【/var/log/dsh-wfxm/app.log】',
+    '结果写入《/etc/dsh-wfxm/app.conf》',
+    '写到 /tmp/report.csv，然后告诉我',
+  ]) {
+    const plan = planTaskRisk(text, 'R1')
+    assert.equal(plan.risk, 'R2', text)
+    assert.equal(plan.assertions[0].kind, 'file_exists', text)
+  }
+  return true
+})
+
+check('双输入：模型改写成「整理配置」也不丢原话里的 /etc 路径', () => {
+  const intentOnly = planTaskRisk('整理配置文件', 'R1')
+  const plan = planTaskRiskForTexts(
+    '整理配置文件',
+    '把配置写到（/etc/dsh-wfxm/conf/app.yaml）',
+    'R1',
+  )
+  assert.equal(intentOnly.risk, 'R1')
+  assert.equal(intentOnly.assertions.length, 0)
+  assert.equal(plan.risk, 'R2')
+  assert.deepEqual(plan.reasons, ['file-write:/etc/dsh-wfxm/conf/app.yaml'])
+  assert.equal(plan.assertions.length, 1)
+  assert.equal(plan.assertions[0].kind, 'file_exists')
+  assert.equal(plan.assertions[0].spec.path, '/etc/dsh-wfxm/conf/app.yaml')
+  return true
+})
+
+check('双输入：服务操作只出现在原话里也升 R3 并带两条断言', () => {
+  const plan = planTaskRiskForTexts('重启服务', '帮我重启 dsh-wfxm-managed-api.service', 'R1')
+  assert.equal(plan.risk, 'R3')
+  assert.deepEqual(plan.reasons, ['svc-start:dsh-wfxm-managed-api.service'])
+  assert.deepEqual(plan.assertions.map((item) => item.kind), ['unit_restarted', 'service_active'])
+  return true
+})
+
+check('双输入不重复：同一路径只保留一条断言与一个理由', () => {
+  const plan = planTaskRiskForTexts('写入 /tmp/report.txt', '请写入（/tmp/report.txt）', 'R1')
+  assert.equal(plan.risk, 'R2')
+  assert.equal(plan.reasons.length, 1)
+  assert.equal(plan.assertions.length, 1)
+  return true
+})
+
+check('双输入只升不降：基线 R2/R3 保持原级', () => {
+  const r3 = planTaskRiskForTexts('查看磁盘', '写入 /tmp/a.txt', 'R3')
+  const r2 = planTaskRiskForTexts('看看服务状态', '重启 demo 服务', 'R2')
+  return r3.risk === 'R3' && r3.assertions.length === 0
+    && r2.risk === 'R2' && r2.assertions.length === 0
+})
+
+check('没有原话时双输入等价于单输入', () => {
+  const single = planTaskRisk('重启 demo 服务', 'R1')
+  for (const source of [undefined, null, '', '   ', '重启 demo 服务']) {
+    const plan = planTaskRiskForTexts('重启 demo 服务', source, 'R1')
+    assert.equal(plan.risk, single.risk, String(source))
+    assert.equal(plan.assertions.length, single.assertions.length, String(source))
+    assert.deepEqual(plan.reasons, single.reasons, String(source))
+  }
   return true
 })
 

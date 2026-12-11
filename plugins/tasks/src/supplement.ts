@@ -1,0 +1,28 @@
+/**
+ * 「这条消息是在补充活跃任务，还是另起一件新事」的确定性判定（15 §9.6）。
+ *
+ * `waiting_input` 的任务已经停下等 owner 回答，它不像 `running` 的任务那样会在
+ * 下一轮把 inbox 里的输入消费掉。把一条无关的新请求排进它的 inbox，这条请求就
+ * 永远没人执行（2026-12-11 实测：等输入的任务把后续请求吞掉，owner 以为已经派单）。
+ * 所以只有读起来像「补充/回答」的消息才锚定到它；其余留给调用方回一句明确提示。
+ *
+ * 判定刻意保守：误判成「不是补充」的代价是 owner 多发一条「停止 X」；误判成
+ * 「补充」的代价是请求被静默吞掉。
+ */
+
+/** 新请求的开头：中文习惯里的祈使句或「另起一件事」。 */
+const NEW_REQUEST_HEAD = /^\s*(?:帮我|帮忙|麻烦|请|给我|再|另外|还有|顺便|换个|重新|新任务)/
+/** 正文里显式另起任务。 */
+const NEW_REQUEST_ANY = /(?:新任务|另一个任务|另一件事|换个任务|重新开一个|开一个新)/
+/** 一封「回答」很少超过这个长度；超长正文更像在描述一件新事情。 */
+export const MAX_SUPPLEMENT_CHARS = 200
+
+export function isSupplementForLiveInput(text: string, status: string): boolean {
+  // running / queued：任务下一轮会带走 inbox 里的输入，这是 single-live 的设计。
+  if (status !== 'waiting_input') return true
+  const trimmed = text.trim()
+  if (trimmed === '') return true
+  if (NEW_REQUEST_ANY.test(trimmed)) return false
+  if (NEW_REQUEST_HEAD.test(trimmed)) return false
+  return trimmed.length <= MAX_SUPPLEMENT_CHARS
+}

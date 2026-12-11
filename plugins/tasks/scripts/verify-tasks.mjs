@@ -1625,6 +1625,65 @@ await check('BK worker persists usage on the settled task', async () => {
     && Math.abs(settled.costUsd - 0.001) < 1e-9
 })
 
+await check('13 §3.1: R1 无判据且执行器报告 0 次工具调用 → 拒绝报成功', async () => {
+  const store = createTaskStore(join(dir, 'evidence-zero.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    // 2026-12-11 实测：模型只在答复里说「已写入 /tmp/…」，一次工具都没调。
+    execute: () => ({ status: 'succeeded', summary: '已写入 /tmp/report.txt', toolCalls: 0 }),
+  })
+  const task = store.createTask({ intent: '写入 /tmp/report.txt', riskLevel: 'R1' })
+  const report = await worker.runOnce()
+  const row = store.getTask(task.id)
+  const failedEvent = store.listEvents(task.id).find((event) => event.type === 'task.failed')
+  const receipts = store.listReceipts(task.id)
+  store.close()
+  return report.outcome === 'failed'
+    && row.status === 'failed'
+    && failedEvent?.payload.reason === 'criteria-required'
+    && /no tool calls/.test(receipts[0]?.summary ?? '')
+})
+
+await check('13 §3.1: 真调过工具的 R1 无判据任务照常成功（不误杀）', async () => {
+  const store = createTaskStore(join(dir, 'evidence-calls.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({ status: 'succeeded', summary: '已写入 /tmp/report.txt', toolCalls: 2 }),
+  })
+  const task = store.createTask({ intent: '写入 /tmp/report.txt', riskLevel: 'R1' })
+  const report = await worker.runOnce()
+  const row = store.getTask(task.id)
+  const verified = store.listEvents(task.id).find((event) => event.type === 'task.verified')
+  store.close()
+  return report.outcome === 'succeeded'
+    && row.status === 'succeeded'
+    && verified?.payload.overall === 'no-assertions'
+})
+
+await check('13 §3.1: R0 只读任务报告 0 次工具调用时仍可成功', async () => {
+  const store = createTaskStore(join(dir, 'evidence-r0.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({ status: 'succeeded', summary: '按上文回答', toolCalls: 0 }),
+  })
+  const task = store.createTask({ intent: '总结一下刚才的内容', riskLevel: 'R0' })
+  const report = await worker.runOnce()
+  store.close()
+  return report.outcome === 'succeeded'
+})
+
 await check('the executor sees its task id in ambient context, outside it is null', async () => {
   let seen = null
   const { worker } = workerFixture({

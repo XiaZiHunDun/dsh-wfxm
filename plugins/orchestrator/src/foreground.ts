@@ -21,7 +21,7 @@
  */
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
-import { EXPERT_USAGE, parseExpertDirective } from '@dsh-wfxm/tasks'
+import { EXPERT_USAGE, isSupplementForLiveInput, parseExpertDirective } from '@dsh-wfxm/tasks'
 import type { TaskStore, TaskSubmitPort } from '@dsh-wfxm/tasks'
 import { DEFAULT_MAX_INTENT_CHARS, parseDecision, type Decision, type DecisionRepeat } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
@@ -700,7 +700,21 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // accept 是唯一的派单动作：行为与旧的 task 一致。
     // A second task on the same thread would fight the live owner slot (#9), so
     // a work request while something is live is delivered as an input instead.
-    if (live !== null) return queue(result, live.id)
+    if (live !== null) {
+      // 15 §9.6：等输入的任务不会消费 inbox。模型判 accept（新工作）时把它排进
+      // 那个 parked 任务等于静默吞掉（2026-12-11 实测），所以先问一句。
+      if (!isSupplementForLiveInput(trimmed, live.status)) {
+        const ref = live.id.slice(0, 8)
+        return {
+          action: 'reply',
+          text: `任务 ${ref} 正在等你的补充，这条消息没有并进去。先回答它，或发「停止 ${ref}」再发新任务。`,
+          threadId: thread.id,
+          note: 'waiting-input-not-supplement',
+          promptVersion: DECISION_PROMPT_STAMP,
+        }
+      }
+      return queue(result, live.id)
+    }
     // Slice CB (P0-2): the front desk no longer creates tasks itself; the
     // submit port does. Without it the capability does not exist — degrade
     // loudly instead of writing a task through a second path.
@@ -710,6 +724,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     try {
       const submitted = submitTask.submit({
         intent: decision.intent,
+        sourceText: trimmed,
         risk: decision.risk,
         expert: taskExpert,
         threadId: thread.id,

@@ -170,8 +170,12 @@
 | | `exec_start` / `exec_poll` / `exec_stop`（后台） | C3/C4 | Exec | 同上 | `chat` `task` `expert` |
 | **检索** | `web_search` / `web_fetch` | J6 | Search | R0 | `chat` `task` `subagent-ro` |
 | | `code_symbols`（定义/引用） | B3a | Exec（LSP） | R0 | `chat` `task` `expert` |
-| **媒体** | `image_understand` | H-5：看图（MiniMax-M3，返回文本） | Media | R0 | `task` `orchestrator` |
+| **媒体** | `image_understand` | H-5：看图**兜底**（MiniMax-M3，返回文本）；有 `read_image` 时优先原生多模态 | Media | R0 | `task` `orchestrator` |
 | | `image_generate` | H-6：文生图/单参考图（`image-01` / `image-01-live`） | Media | R1 | `task` `orchestrator` |
+
+> **看图优先级（2026-12-11）**：任务里入站图片由 `read_image` 直接以原图（原生多模态，DeepSeek 支持
+> `image_url`）交给模型，不经外部视觉模型；`image_understand` 只在 `read_image` 不可用或需要独立
+> 二次判断时使用。执行器验收约定与前台媒体规则（资产 v3）都写明这个顺序。
 
 > **媒体工具挂载（2026-12-03）**：两个工具由 `@dsh-wfxm/media` 注册，不是 dsh 内置。
 > 任务层随 `headless` profile 挂载；前台只在 `DSH_WFXM_FRONTDESK_TOOLS=1` 且
@@ -367,6 +371,9 @@ bundle 内置 skills/                          内置（随版本发布）
   v1 的落点是 `planTaskRisk(intent, baseline)`（`plugins/tasks/src/risk.ts`）：命中「起/重启 <托管服务>」即升 R3
   并**自动附** `unit_restarted(unit)`（证明重启真的发生）+ `service_active(unit)`（证明现在健康）；
   命中「创建/写入/修改 <绝对文件路径>」即升 **R2** 并附 `file_exists(path)`（相对路径不升级——判据按原样 stat）。
+  **输入是「owner 原话 + 模型意图」两份文本**（`planTaskRiskForTexts`，2026-12-11）：模型改写会丢掉
+  路径/收件人/unit，只读模型意图时「写入（/etc/…）」会被判 R1 直接执行、审批卡不出现；两份都跑规则、
+  取更严的一级并合并断言（同 kind+spec 去重）。路径分隔符同时认全角括号与中文标点（`（“【「` … `，。；、！？`）。
   交付物落在执行器默认 workspace 内时，该任务**就在这个 workspace 里执行**（`isolation=serial`），
   因为 `dsh` 的 `workspace-write` 沙箱根等于子进程 cwd——见 [16 §12.23](16-部署与运行.md)。
   （保证「无判据不 R2+」不变）；模型仍只能提 R0/R1，不能借规则扩权。
@@ -522,6 +529,11 @@ bundle 内置 skills/                          内置（随版本发布）
 
 - 只能 **R0–R1**（只读 / 工作区内可逆），不允许 R2+（13 §3.1）。
 - `task_submit` 时若 `risk_level ≥ R2` 且无断言 → **直接拒绝提交**并说明原因。
+- **R0/R1 无判据也不等于「成功」**（2026-12-11 实测）：执行器报告 `toolCalls = 0` 时，worker
+  拒绝把任务收敛成 `succeeded`（`criteria-required`，回执写明「一次工具都没调」）。模型只在
+  答复里说「已写入 /tmp/…」而实际什么都没做，这是唯一能确定性识破的情形；执行器不报告
+  调用次数（`toolCalls` 缺省）时不判定，避免把「不做统计的执行器」当成零证据。
+  worktree 的 R1 任务仍优先用 `git_diff_matches` 兜底（分支无改动即失败）。
 
 ### 8.8 度量
 

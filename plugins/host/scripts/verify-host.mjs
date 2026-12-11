@@ -1789,8 +1789,31 @@ await check('a waiting_input task is asked once, and the reply requeues it', asy
     && outbound.some((text) => typeof text === 'string' && text.includes('已按补充指令重新开始'))
 })
 
-// ---- Slice AS：长回执外溢与执行产物出站 ------------------------------------------------
+await check('15 §9.6: 等输入的任务不再吞掉无关新请求，先提示回答或停止', async () => {
+  const { host } = makeHost()
+  await pair(host)
+  const first = await say(host, '把报告写到指定目录')
+  const taskId = first.result.foreground.taskId
+  host.stores.tasks.claimTask({ owner: 'w1', leaseMs: 60_000, now: now() })
+  host.stores.tasks.parkForInput({ taskId, question: '目标目录是哪个？' })
+  await host.pump()
 
+  const second = await say(host, '帮我重启 demo 服务')
+  const parked = host.stores.tasks.getTask(taskId)
+  const inputs = host.stores.tasks.pendingInputs(taskId)
+  const tasks = host.stores.tasks.listTasks().length
+  const outbound = host.stores.gateway.listOutbox().map((item) => item.payload.text)
+  host.close()
+  return second.result.foreground.action === 'reply'
+    && second.result.foreground.note === 'waiting-input-not-supplement'
+    && parked.status === 'waiting_input'
+    && parked.intent === '把报告写到指定目录'
+    && inputs.length === 0
+    && tasks === 1
+    && !outbound.some((text) => typeof text === 'string' && text.includes('已按补充指令重新开始'))
+})
+
+// ---- Slice AS：长回执外溢与执行产物出站 ------------------------------------------------
 const spillDir = join(dir, 'outbox-files')
 
 await check('AS 1: a receipt over the spill threshold is written to a file and sent as kind=file', async () => {

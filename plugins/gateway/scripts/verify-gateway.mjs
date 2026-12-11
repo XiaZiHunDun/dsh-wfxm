@@ -1277,6 +1277,10 @@ insertAnchor.run('tt_one', 'task_one', threadOne.id, null)
 insertAnchor.run('tt_two_a', 'task_two_a', threadTwo.id, null)
 insertAnchor.run('tt_two_b', 'task_two_b', threadTwo.id, null)
 insertAnchor.run('tt_three', 'task_three', threadThree.id, null)
+// 15 §9.6：单独一条 chat 上放一个 waiting_input 的任务，用来验证锚定条件。
+const threadFour = anchorStore.resolveThread({ channelId: 'cli_anc', chatId: 'chat_four' })
+insertTask.run('task_four', 'waiting_input', 1, 'm_four', 'proj_alpha')
+insertAnchor.run('tt_four', 'task_four', threadFour.id, null)
 fixture.prepare(`
   INSERT INTO task_threads(id, task_id, thread_id, relation, anchor_msg_id, created_at, released_at)
   VALUES ('tt_released', 'task_one', ?, 'anchor', 'm_released', '2026-11-09T04:00:00.000Z', '2026-11-09T05:00:00.000Z')
@@ -1480,6 +1484,33 @@ await check('without a relay port the routing decision stands (no-port)', async 
     && result.relay.enqueued === false
     && result.bypassReason === 'task-anchor'
     && result.inbox.status === 'triaged'
+})
+
+await check('15 §9.6: 等输入的任务只吸收「补充」，无关新请求落回前台', async () => {
+  relayCalls.length = 0
+  const supplementCheck = (text) => !/^(帮我|帮忙|麻烦|请|给我)/.test(text.trim())
+  const unrelated = await ingestInbound({ store: anchorStore, relay: fakeRelay, supplementCheck }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_waiting_new_task',
+    externalUserId: 'open_anc',
+    content: { text: '帮我重启 demo 服务' },
+    chatId: 'chat_four',
+  })
+  const answer = await ingestInbound({ store: anchorStore, relay: fakeRelay, supplementCheck }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_waiting_answer',
+    externalUserId: 'open_anc',
+    content: { text: '/tmp/report' },
+    chatId: 'chat_four',
+  })
+  return unrelated.followUp.taskId === 'task_four'
+    && unrelated.followUp.status === 'waiting_input'
+    && unrelated.target.kind === 'orchestrator'
+    && unrelated.bypassReason === null
+    && (unrelated.relay === null || unrelated.relay === undefined || unrelated.relay.enqueued !== true)
+    && answer.target.kind === 'task'
+    && answer.bypassReason === 'task-anchor'
+    && answer.relay.enqueued === true
 })
 
 await check('a relay failure marks the inbox failed instead of dropping silently', async () => {

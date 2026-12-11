@@ -79,6 +79,8 @@ export interface ExecSuccess {
   status: 'succeeded'
   summary: string
   evidenceLocator?: string | null
+  /** 13 §3.1: tool calls made by this attempt; 0 means the model only talked. */
+  toolCalls?: number
   /** Produced by `[[ATTACH]] <path>` lines; never outside the workspace. */
   attachments?: ExecAttachment[]
   usage?: ExecutorUsage
@@ -370,7 +372,9 @@ export const ATTACH_MARKER = '[[ATTACH]]'
 const ATTACH_INSTRUCTION = '【交付约定】如果你在工作目录内生成了需要交付给用户的文件，'
   + `请在最终答复的最后用 ${ATTACH_MARKER} <相对路径> 逐行标出（最多 3 个，必须在工作目录内）。`
   + '不要把这个标记写进解释文字，也不要用它标注目录或不存在/超大的文件。'
-  + '需要看图或生成图片时，可用 image_understand / image_generate（若该工具已挂载）；'
+  + '看到图片时先用 read_image 直接读原图（原生多模态，图片以附件随消息下发）；'
+  + '只有 read_image 不可用或需要独立二次判断时，才用 image_understand（外部视觉模型兜底）；'
+  + '需要生成图片时用 image_generate（若该工具已挂载）；'
   + '生成图片返回的绝对路径也可用 [[ATTACH]] 交付。'
 
 /**
@@ -1172,6 +1176,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           status: 'succeeded',
           summary: truncate(`${body}${notes}`, maxSummary),
           evidenceLocator,
+          // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
+          toolCalls: toolSeq,
           ...(usage === undefined ? {} : { usage }),
           ...parsed === null || parsed.attachments.length === 0
             ? {}

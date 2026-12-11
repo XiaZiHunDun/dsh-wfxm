@@ -11,7 +11,12 @@
  */
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
-import { EXPERT_USAGE, parseExpertDirective, planTaskRisk } from '@dsh-wfxm/tasks'
+import {
+  EXPERT_USAGE,
+  isSupplementForLiveInput,
+  parseExpertDirective,
+  planTaskRisk,
+} from '@dsh-wfxm/tasks'
 import type { RiskLevel, TaskStore } from '@dsh-wfxm/tasks'
 
 /** 体现前台的提醒视图（与 orchestrator 的结构一致；本包不依赖它）。 */
@@ -147,6 +152,17 @@ export function createRuleForeground(options: RuleForegroundOptions): Foreground
       }
     }
     if (live !== undefined && live !== null) {
+      // 15 §9.6：等输入的任务不会把 inbox 里的输入消费掉，无关的新请求会被
+      // 永久吞掉（2026-12-11 实测）。只有读起来像补充的消息才锚定到它。
+      if (!isSupplementForLiveInput(trimmed, live.status)) {
+        const ref = live.id.slice(0, 8)
+        return {
+          action: 'reply',
+          text: `任务 ${ref} 正在等你的补充，这条消息没有并进去。先回答它，或发「停止 ${ref}」再发新任务。`,
+          threadId: thread.id,
+          note: 'waiting-input-not-supplement',
+        }
+      }
       const input = tasks.enqueueInput({ taskId: live.id, inboxId: result.inbox.id })
       return { action: 'input-queued', taskId: live.id, inputId: input.id }
     }

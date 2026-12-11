@@ -14,11 +14,17 @@
  */
 
 import type { RiskLevel, TaskPriority } from './model.js'
-import { planTaskRisk } from './risk.js'
+import { planTaskRiskForTexts } from './risk.js'
 import type { TaskStore } from './store.js'
 
 export interface TaskSubmitInput {
   intent: string
+  /**
+   * The owner's own words, before the model rewrote them. The rule layer reads
+   * both (17 §7.1): a path or unit that only survives in the original sentence
+   * must still escalate (2026-12-11 实测：写入 /etc 被判 R1 直接执行).
+   */
+  sourceText?: string | null
   /** Only R0/R1 reach here (`parseDecision` rejects R2+ from the model). */
   risk: RiskLevel
   /** Slice CH (O1): `/expert <name>`; `null` means route later. */
@@ -51,7 +57,7 @@ export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
     submit(input: TaskSubmitInput): TaskSubmitResult {
       // The model never raises risk; this deterministic layer may (17 §7.1),
       // and attaches the template assertion that makes the escalation verifiable.
-      const plan = planTaskRisk(input.intent, input.risk)
+      const plan = planTaskRiskForTexts(input.intent, input.sourceText, input.risk)
       const task = tasks.createTask({
         intent: input.intent,
         expert: input.expert,

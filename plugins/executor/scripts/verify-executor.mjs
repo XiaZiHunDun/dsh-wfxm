@@ -418,6 +418,9 @@ await check('the asking attempt aborts its checkpoint and the prompt states the 
     && prompt.includes('[[ATTACH]]')
     && prompt.includes('交付约定')
     && prompt.includes('image_understand')
+    // 2026-12-11：看图先走原生多模态 read_image，外部视觉模型只作兜底。
+    && prompt.includes('read_image')
+    && prompt.includes('兜底')
 })
 
 await check('BE hierarchy 3: an empty context still declares the data zone', () => {

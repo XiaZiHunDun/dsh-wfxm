@@ -253,6 +253,13 @@ export interface IngestDeps {
    * live attempt.
    */
   duplicateWindowMs?: number
+  /**
+   * 15 §9.6: does this text read like a supplement to a `waiting_input` task?
+   * Host-composed from ⑤'s rule (`isSupplementForLiveInput`). Absent keeps the
+   * old anchor-always behaviour; a `false` answer sends the message to the front
+   * desk instead of relaying it into a parked task that would never consume it.
+   */
+  supplementCheck?: ((text: string, status: string) => boolean) | null
 }
 
 export interface IngestResult {
@@ -1549,7 +1556,14 @@ export async function ingestInbound(
       }
     }
 
-    if (live || wakeable) {
+    // 15 §9.6（2026-12-11 实测）：`waiting_input` 的任务已经停下等回答，它不会在
+    // 下一轮消费 inbox。把一条无关的新请求锚进去，就等于把它静默吞掉——owner
+    // 以为派了新任务。只有读起来像补充的消息才锚定；其余落回前台，由前台回一句
+    // 「先回答它，或发「停止 X」」。
+    const supplement = !(live && followUp.status === 'waiting_input' && deps.supplementCheck != null)
+      || deps.supplementCheck(textOf(input.content) ?? '', 'waiting_input')
+
+    if (supplement && (live || wakeable)) {
       let relay: TaskRelayReport
       try {
         relay = relayToTask(deps.relay ?? null, {
