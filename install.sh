@@ -1,18 +1,87 @@
 #!/bin/sh
-# dsh-wfxm one-command installer (docs/31 §4.4).
+# dsh-wfxm one-command installer — source checkout and Release runtime (docs/31 §4.4).
 #
-#   ./install.sh                     # 首次会生成 ~/.config/dsh-wfxm/deploy.env
-#   ./install.sh --no-start          # 只安装配置，不启动服务
+#   ./install.sh                          # 首次生成 ~/.config/dsh-wfxm/deploy.env
+#   ./install.sh --no-start               # 只安装配置，不启动服务
+#   ./install.sh --release v2026.12.11-6  # 下载/校验/解包 Release，再走同一安装流程
+#   ./install.sh --release latest         # 取 GitHub 最新 Release
+#   ./install.sh --archive ./dsh-wfxm-<v>-runtime.tar.gz
 #
-# 这里只做两件用户不该手工做的事：找到 Node >= 24，并在进入 Node 之前清掉
-# LD_LIBRARY_PATH（部分环境下会让原生模块加载到错误版本的 libstdc++）。
-# 其余全部交给 scripts/install.mjs；用户不需要 export/unset 任何变量。
+# 两件用户不该手工做的事都在这里：找到 Node >= 24（PATH/nvm/fnm/volta），
+# 进入 Node 之前清掉 LD_LIBRARY_PATH（部分环境会让原生模块加载到错误版本的
+# libstdc++）。其余全部交给 scripts/install.mjs；用户不需要 export/unset。
 set -eu
 
 unset LD_LIBRARY_PATH
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+usage() {
+  cat <<'MSG'
+usage: ./install.sh [options]
+       curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.sh \
+         | sh -s -- --release latest
+
+Source mode:
+  ./install.sh                     首次生成 ~/.config/dsh-wfxm/deploy.env（0600）并退出 2
+  ./install.sh --no-start          只装配置，不启动服务
+  ./install.sh --dry-run           只校验并打印计划，不写文件
+  ./install.sh --json              机器可读结果
+  ./install.sh --env-file <path>   换配置文件位置
+
+Release mode（无需 git / pnpm / 构建工具）:
+  --release <tag|latest>           下载 dsh-wfxm-<ver>-runtime.tar.gz + SHA256SUMS 并校验
+  --archive <path>                 用本地 runtime 包（同目录有 SHA256SUMS 或 <pkg>.sha256 时校验）
+  --app-dir <dir>                  解包根目录（默认 ~/.local/share/dsh-wfxm/app）
+  --repo <owner/name>              Release 仓库（默认 XiaZiHunDun/dsh-wfxm）
+  --force                          目标版本已存在时仍重新解包
+
+解包后会在 <app-dir>/current 建立指向该版本的软链，并把其余参数转发给包内 install.sh。
+MSG
+}
+
+# ---------------------------------------------------------------- arguments
+RELEASE=""
+REPO="${DSH_WFXM_RELEASE_REPO:-XiaZiHunDun/dsh-wfxm}"
+ARCHIVE=""
+APP_DIR=""
+FORCE=0
+FORWARD=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release|--repo|--archive|--app-dir)
+      [ $# -ge 2 ] || { echo "install: $1 需要一个值" >&2; exit 2; }
+      case "$1" in
+        --release) RELEASE=$2 ;;
+        --repo) REPO=$2 ;;
+        --archive) ARCHIVE=$2 ;;
+        --app-dir) APP_DIR=$2 ;;
+      esac
+      shift 2
+      ;;
+    --release=*) RELEASE=${1#*=}; shift ;;
+    --repo=*) REPO=${1#*=}; shift ;;
+    --archive=*) ARCHIVE=${1#*=}; shift ;;
+    --app-dir=*) APP_DIR=${1#*=}; shift ;;
+    --force) FORCE=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) FORWARD="$FORWARD
+$1"; shift ;;
+  esac
+done
+
+# 转发参数重建（$FORWARD 用换行分隔，IFS 只按换行切分，路径中的空格得以保留）
+set --
+if [ -n "$FORWARD" ]; then
+  old_ifs=$IFS
+  IFS='
+'
+  for arg in $FORWARD; do set -- "$@" "$arg"; done
+  IFS=$old_ifs
+fi
+
+# --------------------------------------------------------------------- node
 node_ok() {
   [ -n "${1:-}" ] || return 1
   [ -x "$1" ] || return 1
@@ -57,4 +126,150 @@ MSG
   exit 1
 fi
 
-exec "$NODE" "$ROOT/scripts/install.mjs" "$@"
+# ------------------------------------------------------------------- release
+fetch_text() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O - "$1"
+  else
+    echo "install: 需要 curl 或 wget 才能下载 Release" >&2
+    return 1
+  fi
+}
+
+fetch_file() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  else
+    echo "install: 需要 curl 或 wget 才能下载 Release" >&2
+    return 1
+  fi
+}
+
+resolve_tag() {
+  case "$RELEASE" in
+    latest)
+      fetch_text "https://api.github.com/repos/$REPO/releases/latest" \
+        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        | head -n 1
+      ;;
+    v*) printf '%s\n' "$RELEASE" ;;
+    *) printf 'v%s\n' "$RELEASE" ;;
+  esac
+}
+
+verify_archive() { # <archive> <sums-file>
+  arc=$1
+  sums=$2
+  name=$(basename "$arc")
+  dir=$(dirname "$sums")
+  if command -v sha256sum >/dev/null 2>&1; then
+    if ! ( cd "$dir" && grep -E "  $name\$" "$(basename "$sums")" | sha256sum -c - ) >/dev/null 2>&1; then
+      echo "install: SHA256 校验失败：$name" >&2
+      return 1
+    fi
+    echo "sha256 ok  $name"
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    if ! ( cd "$dir" && grep -E "  $name\$" "$(basename "$sums")" | shasum -a 256 -c - ) >/dev/null 2>&1; then
+      echo "install: SHA256 校验失败：$name" >&2
+      return 1
+    fi
+    echo "sha256 ok  $name"
+    return 0
+  fi
+  echo "install: 没有 sha256sum/shasum，跳过校验（仅建议用于 --archive 本地包）" >&2
+  return 0
+}
+
+bootstrap_release() {
+  app_dir=${APP_DIR:-${DSH_WFXM_APP_DIR:-$HOME/.local/share/dsh-wfxm/app}}
+  work=$(mktemp -d "${TMPDIR:-/tmp}/dsh-wfxm-release.XXXXXX")
+  trap 'rm -rf "$work"' EXIT INT TERM
+
+  if [ -n "$ARCHIVE" ]; then
+    [ -f "$ARCHIVE" ] || { echo "install: --archive 不存在：$ARCHIVE" >&2; exit 1; }
+    arc=$ARCHIVE
+    name=$(basename "$arc")
+    if [ -f "$(dirname "$arc")/SHA256SUMS" ]; then
+      sums="$(dirname "$arc")/SHA256SUMS"
+    elif [ -f "$arc.sha256" ]; then
+      sums="$arc.sha256"
+    else
+      sums=""
+      echo "install: 未找到校验文件，跳过 SHA256（本地包）" >&2
+    fi
+  else
+    tag=$(resolve_tag)
+    [ -n "$tag" ] || { echo "install: 解析不到 Release tag（$RELEASE）" >&2; exit 1; }
+    base="https://github.com/$REPO/releases/download/$tag"
+    echo "release     $tag"
+    fetch_file "$base/SHA256SUMS" "$work/SHA256SUMS" || { echo "install: 取不到 $base/SHA256SUMS" >&2; exit 1; }
+    name=$(grep -E "  dsh-wfxm-.*-runtime\.tar\.gz$" "$work/SHA256SUMS" | head -n 1 | awk '{print $2}')
+    [ -n "$name" ] || { echo "install: SHA256SUMS 里没有 runtime 包" >&2; exit 1; }
+    echo "download    $name"
+    fetch_file "$base/$name" "$work/$name" || { echo "install: 下载失败 $base/$name" >&2; exit 1; }
+    arc="$work/$name"
+    sums="$work/SHA256SUMS"
+  fi
+
+  version=$(printf '%s' "$name" | sed -n 's/^dsh-wfxm-\(.*\)-runtime\.tar\.gz$/\1/p')
+  [ -n "$version" ] || { echo "install: 无法从 $name 推断版本" >&2; exit 1; }
+  target="$app_dir/dsh-wfxm-$version"
+
+  if [ -n "$sums" ]; then verify_archive "$arc" "$sums" || exit 1; fi
+
+  if [ -d "$target" ] && [ "$FORCE" -eq 0 ]; then
+    echo "reuse       $target"
+  else
+    if tar -tzf "$arc" | grep -E '^/|(^|/)\.\.(/|$)' >/dev/null 2>&1; then
+      echo "install: 压缩包含绝对路径或 ..，拒绝解包" >&2
+      exit 1
+    fi
+    mkdir -p "$app_dir"
+    stage="$app_dir/.staging-$$"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    tar -xzf "$arc" -C "$stage"
+    top=$(ls -A "$stage")
+    if [ "$top" != "dsh-wfxm-$version" ]; then
+      echo "install: 压缩包顶层目录应为 dsh-wfxm-$version，实际：$top" >&2
+      rm -rf "$stage"
+      exit 1
+    fi
+    rm -rf "$target"
+    mv "$stage/dsh-wfxm-$version" "$target"
+    rmdir "$stage"
+    echo "unpacked    $target"
+  fi
+
+  link="$app_dir/current"
+  tmp_link="$app_dir/.current.$$"
+  rm -f "$tmp_link"
+  ln -s "dsh-wfxm-$version" "$tmp_link"
+  mv -f "$tmp_link" "$link"
+  echo "current     $link -> dsh-wfxm-$version"
+
+  rm -rf "$work"
+  trap - EXIT INT TERM
+
+  if [ -x "$target/install.sh" ]; then
+    exec "$target/install.sh" "$@"
+  fi
+  if [ -f "$target/scripts/install.mjs" ]; then
+    # `--` keeps Node from swallowing our own `--env-file <path>`.
+    exec "$NODE" -- "$target/scripts/install.mjs" "$@"
+  fi
+  echo "install: $target 里没有 install.sh，Release 包不完整" >&2
+  exit 1
+}
+
+if [ -n "$RELEASE" ] || [ -n "$ARCHIVE" ]; then
+  bootstrap_release "$@"
+fi
+
+exec "$NODE" -- "$ROOT/scripts/install.mjs" "$@"

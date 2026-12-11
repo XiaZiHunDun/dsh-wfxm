@@ -57,7 +57,7 @@ function has(name) {
 
 function usage() {
   return [
-    'usage: ./install.sh [options]        (or: node scripts/install.mjs)',
+    'usage: ./install.sh [options]        (or: node -- scripts/install.mjs)',
     '',
     'options:',
     '  --env-file <path>   你的配置文件（默认 ~/.config/dsh-wfxm/deploy.env）',

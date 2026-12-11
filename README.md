@@ -33,9 +33,10 @@ Linux ARM64、Debian、macOS 与其他 Node 版本尚未形成完整支持结论
 # 源码形态
 git clone https://github.com/XiaZiHunDun/dsh-wfxm.git
 cd dsh-wfxm
-
-# Release runtime 形态：下载、校验 SHA256 并解包后，在解包目录执行同样一条命令
 ./install.sh
+
+# Release 形态：连下载、校验、解包一起做（见下文「Release 一条命令」）
+curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.sh | sh -s -- --release latest
 ```
 
 首次运行只生成配置文件并退出（退出码 2）：
@@ -44,14 +45,29 @@ cd dsh-wfxm
 new   config-file  ~/.config/dsh-wfxm/deploy.env（模板，0600）
 ```
 
-打开它填好前两组即可，第 3、4 组按需：
+打开它，三组模型都可以分别指定（前两组必填，任务/图片留空即沿用或关闭）：
 
 ```dotenv
+# 1) 飞书（必填）
 DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
 FEISHU_APP_SECRET=你的AppSecret
+
+# 2) 前台（管家）模型（必填）：对话、决策、工具编排
 DSH_WFXM_FRONTDESK_PROVIDER=deepseek-official
 DSH_WFXM_FRONTDESK_MODEL=deepseek-flash
+
+# 3) 任务模型（可选，留空=沿用前台）：长任务跑在 headless profile
+DSH_WFXM_TASK_PROVIDER=deepseek-official
+DSH_WFXM_TASK_MODEL=deepseek-v4-pro
+
+# 4) 图片能力（可选，留空=关闭）：生成与理解是两个模型，可分别换
+MINIMAX_API_KEY=你的MiniMaxKey
+MINIMAX_IMAGE_MODEL=image-01
+MINIMAX_UNDERSTAND_MODEL=MiniMax-M3
 ```
+
+三组模型彼此独立：前台（管家）决定对话与工具编排，任务模型只跑后台任务，图片能力用
+MiniMax 的生成/理解模型；每组可以填不同的 provider 与 model，任务组甚至可以与前台不同厂商。
 
 再执行一次同一条命令，安装就完成了：
 
@@ -113,23 +129,31 @@ DSH_WFXM_DATA_DIR="$PWD/.wfxm/first-run" DSH_WFXM_CHANNEL=loopback DSH_WFXM_FORE
 插件模块、数据库迁移、目录和 dsh 可执行文件已具备启动条件。`loopback` 没有真实入站、`rule`
 不调用模型，因此这**不是**“飞书收发和 AI 任务已验收”。
 
-### 可选：GitHub Release 运行时包
+### Release 一条命令（无需 git / pnpm / 编译工具）
 
-不想在服务器安装 pnpm/编译工具时，可从 GitHub Release 下载
-`dsh-wfxm-<version>-runtime.tar.gz`。它包含编译产物和生产依赖，但仍需 Node 24 与 dsh
-`0.2.1-rc.2`，并需校验同 Release 的 `SHA256SUMS`。解包后在解包目录执行同一条引导命令即可，
-无需 `pnpm install` 或 `pnpm build`：
+Release 的 runtime 包已包含编译产物与生产依赖，安装入口和源码完全相同：
 
 ```bash
-./install.sh
+# 直接装最新 Release：下载 → 校验 SHA256 → 解包 → 安装
+curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.sh \
+  | sh -s -- --release latest
+
+# 指定版本；或内网/离线用本地包
+./install.sh --release v2026.12.11-6
+./install.sh --archive ./dsh-wfxm-2026.12.11-6-runtime.tar.gz
 ```
 
-尚未配置飞书时它会停在配置阶段并打印要填的项。正式启动前仍需完成模型与飞书配置。
-`serve --check` 自身会强制 loopback/rule，不建立飞书长连接、不调用模型，但会迁移并恢复指定
-数据库。
+- 下载 `dsh-wfxm-<ver>-runtime.tar.gz` 与同 Release 的 `SHA256SUMS`，校验通过才解包；
+  含绝对路径或 `..` 的成员会被拒绝。
+- 解包到 `~/.local/share/dsh-wfxm/app/dsh-wfxm-<ver>`，并把 `current` 软链指向它；
+  `--app-dir` 可换位置，`--repo` 可换仓库，`--force` 强制重新解包。
+- 随后执行包内的 `install.sh`，与源码安装走同一条流程：生成 `deploy.env` → 填好重跑 →
+  启动 supervisor → 打印 `/bind`。其余参数（`--no-start`/`--dry-run`/`--json`/`--env-file`）
+  原样转发。
+- 仍需目标机有 Node 24 与 dsh `0.2.1-rc.2`（包内不含它们）；归档按 linux/x64 与构建时
+  Node ABI 提供，其他平台请用源码。升级用 `./dsh-wfxm update`，或重跑 `--release`。
 
 完整下载、校验、解包与升级步骤见 [部署手册 §1.2 和 §六](docs/16-部署与运行.md)。
-runtime 包按 linux/x64 与构建时 Node ABI 提供；其他平台请使用源码部署。
 
 ## 正式使用：手工路径与运维命令
 
