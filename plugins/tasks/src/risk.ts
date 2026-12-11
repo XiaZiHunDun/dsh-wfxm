@@ -76,7 +76,7 @@ export function managedUnitFor(intent: string): string | null {
   return null
 }
 
-const FILE_WRITE_OP = /(创建|新建|写入|写到|写进|生成|保存|追加|修改|改成|编辑)/
+const FILE_WRITE_OP = /(创建|新建|写入|写到|写进|写成|生成|保存|追加|修改|改成|编辑)/
 /**
  * Absolute path with ≥2 segments and an extension. A relative path is *not*
  * escalated: `file_exists` stats the path verbatim, and the service cwd is the

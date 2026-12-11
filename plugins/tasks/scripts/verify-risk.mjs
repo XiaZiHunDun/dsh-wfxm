@@ -202,6 +202,7 @@ check('发送 + 归档同时出现时保留两条断言且风险取 R3', () => {
 check('全角括号/引号里的绝对路径也升 R2（2026-12-11：「（/etc/…）」被判 R1 直接执行）', () => {
   for (const text of [
     '把配置写到（/etc/dsh-wfxm/conf/app.yaml）',
+    '把端口写成（/etc/dsh-wfxm/app.conf）',
     '生成「/tmp/report.txt」',
     '保存到【/var/log/dsh-wfxm/app.log】',
     '结果写入《/etc/dsh-wfxm/app.conf》',
