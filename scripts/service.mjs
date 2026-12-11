@@ -24,6 +24,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -182,6 +183,10 @@ function updateHint() {
     const stateRoot = userStateRoot(env)
     const check = JSON.parse(readFileSync(join(stateRoot, 'update', 'check.json'), 'utf8'))
     if (check?.updateAvailable !== true) return
+    // The cache describes one release root; after a switch it is stale, and a
+    // `status` run from another checkout must not advertise someone else's check.
+    const ownRoot = realpathSync(repoRoot)
+    if (typeof check.currentRoot !== 'string' || realpathSync(check.currentRoot) !== ownRoot) return
     const checkedAt = Date.parse(check.checkedAt)
     if (!Number.isFinite(checkedAt) || Date.now() - checkedAt > 7 * 24 * 3600_000) return
     process.stdout.write(

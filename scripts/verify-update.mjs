@@ -285,7 +285,24 @@ try {
       timeout: 60_000,
     })
     equal(hint.status, 0, `status: ${hint.stdout}${hint.stderr}`)
-    assert(/release 2026\.12\.11-1 is available/.test(hint.stdout), `status hint: ${hint.stdout}`)
+    // The cache names its release root; a run from this checkout must ignore it...
+    assert(!/is available/.test(hint.stdout), `foreign check cache must stay hidden: ${hint.stdout}`)
+    // ...while a cache written for this very root is shown.
+    writeFileSync(join(f.stateDir, 'update', 'check.json'), `${JSON.stringify({
+      schema: 1,
+      checkedAt: new Date().toISOString(),
+      current: f.version,
+      currentRoot: realpathSync(root),
+      latest: '2026.12.12-1',
+      updateAvailable: true,
+      source: 'archive',
+    })}\n`)
+    const ownHint = spawnSync(process.execPath, [serviceScript, 'status'], {
+      env: prefixEnv(f),
+      encoding: 'utf8',
+      timeout: 60_000,
+    })
+    assert(/release 2026\.12\.12-1 is available/.test(ownHint.stdout), `own hint: ${ownHint.stdout}`)
 
     const same = makeArchive(f, f.version)
     const noop = runUpdate(f, ['--archive', same.archive, '--sha256', same.checksum, '--json'])
@@ -315,6 +332,10 @@ try {
     equal(receipt.rolledBack, false, 'receipt rolledBack')
     assert(readdirSync(join(f.stateDir, 'update')).some((name) => name.startsWith('update-') && name.endsWith('.log')),
       'update log written')
+    assert(!existsSync(join(f.prefix, '.tmp')), 'download cache removed after success')
+    const cache = JSON.parse(readFileSync(join(f.stateDir, 'update', 'check.json'), 'utf8'))
+    equal(cache.current, '2026.12.11-1', 'check cache points at the new version')
+    equal(cache.updateAvailable, false, 'check cache no longer advertises an update')
   })
 
   check('checksum mismatch leaves current and the service untouched', () => {

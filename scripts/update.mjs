@@ -581,6 +581,24 @@ function pruneReleases() {
   return removable.length === 0 ? 'nothing to remove' : `removed ${removable.join(', ')}`
 }
 
+/**
+ * Leave no download cache behind and make the cached check match the new
+ * release, so `status` cannot keep advertising the version we just installed.
+ */
+function tidyAfterSuccess(version, source) {
+  rmSync(join(prefix, '.tmp'), { recursive: true, force: true })
+  writeJson(checkPath, {
+    schema: 1,
+    checkedAt: new Date().toISOString(),
+    current: version,
+    currentRoot: join(prefix, 'releases', version),
+    latest: version,
+    updateAvailable: false,
+    source,
+  })
+  return 'removed download cache; check cache points at the new version'
+}
+
 function finish(fields, code) {
   const receipt = { schema: 1, at: new Date().toISOString(), ...fields, steps }
   try {
@@ -652,6 +670,7 @@ async function execute() {
     })
     if (current !== null && resolved.version === current) {
       record('noop', 'PASS', `already at ${current}`)
+      tidyAfterSuccess(current, resolved.source)
       return finish({ ok: true, noop: true, from: current, to: current }, 0)
     }
 
@@ -689,6 +708,7 @@ async function execute() {
       await step('doctor', async () => doctorCheck(staged.targetDir))
       if (noRestart) {
         record('no-restart', 'PASS', 'current switched; start the service after verifying the new version')
+        record('cleanup', 'PASS', tidyAfterSuccess(stagedVersion, resolved.source))
         return finish({ ok: true, rolledBack: false, stage: 'switched', ...descriptor, switched }, 0)
       }
       phase = 'start'
@@ -697,6 +717,8 @@ async function execute() {
       await step('health', async () => waitForHealth(switchAt))
       phase = 'prune'
       const pruned = await step('prune', async () => pruneReleases())
+      phase = 'cleanup'
+      await step('cleanup', async () => tidyAfterSuccess(stagedVersion, resolved.source))
       return finish({ ok: true, rolledBack: false, stage: 'running', ...descriptor, switched, pruned }, 0)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
