@@ -237,6 +237,12 @@ try {
     assert(report.next.some((command) => command.includes('setup-feishu')), 'next command names setup-feishu')
     assert(!existsSync(fixture.yamlFile), 'dry-run creates no wfxm.yaml')
     assert(!existsSync(fixture.envFile), 'dry-run creates no serve.env')
+
+    // The human-readable run must print the hint as one command, not one
+    // character per line (a plain string iterated with for…of).
+    const text = run(fixture, ['--non-interactive', '--dry-run'])
+    assert(text.stdout.includes('→ ./dsh-wfxm setup-feishu'), 'next hint is a single line')
+    assert(!/^ {6}→ .$/m.test(text.stdout), 'no per-character hint lines')
   })
 
   check('answers file drives dirs/profiles/feishu/models/doctor to completion', () => {

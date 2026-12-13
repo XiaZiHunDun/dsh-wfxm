@@ -396,8 +396,20 @@ async function askSecret(ctx, label) {
   })
 }
 
+/** `next` is a command or a list of them; multi-line text is split for display. */
+function toLines(value) {
+  if (value === undefined || value === null) return []
+  const list = Array.isArray(value) ? value : [value]
+  return list
+    .flatMap((entry) => String(entry).split('\n'))
+    .filter((line) => line.trim() !== '')
+}
+
 function result(status, detail, extra = {}) {
-  return { status, detail, ...extra }
+  const shape = { status, detail, ...extra }
+  // A single string must not be iterated character by character when printed.
+  if (extra.next !== undefined) shape.next = toLines(extra.next)
+  return shape
 }
 
 /* ---------------------------------------------------------------- stages */
@@ -870,12 +882,12 @@ function printStage(ctx, item) {
     console.log(`      FAIL ${check.id}: ${check.detail}`)
     if (check.remediation) console.log(`           → ${check.remediation}`)
   }
-  for (const step of item.next ?? []) console.log(`      → ${step}`)
+  for (const step of toLines(item.next)) console.log(`      → ${step}`)
 }
 
 function emit(ctx, results, exitCode) {
   const lastSummary = results.find((item) => item.name === 'summary')
-  const nextCommands = lastSummary?.next ?? []
+  const nextCommands = toLines(lastSummary?.next)
   if (ctx.json) {
     const body = {
       ok: !results.some((item) => item.status === 'failed'),
