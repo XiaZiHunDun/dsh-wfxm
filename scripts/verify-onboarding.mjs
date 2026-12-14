@@ -83,6 +83,12 @@ try {
     equal(replaced.match(/FEISHU_APP_SECRET/g).length, 1, 'single ref after replace')
     const empty = mergeRefSecret('', 'FEISHU_APP_SECRET', 'abc')
     equal(parseRefsYaml(empty).refs.get('FEISHU_APP_SECRET'), 'abc', 'empty file gets refs')
+    // dsh 0.2.1 rejects a store without the version header, which turned every
+    // model call into MISSING_CREDENTIAL: new and legacy files must both get it.
+    assert(merged.startsWith('version: 1\n'), 'legacy flat file gains version: 1')
+    assert(empty.startsWith('version: 1\n'), 'new file starts with version: 1')
+    const versioned = 'version: 1\nrefs:\n  A: b\n'
+    equal(mergeRefSecret(versioned, 'C', 'd').match(/version:/g).length, 1, 'version header not duplicated')
   })
 
   check('serve.env merge uncomments old paths and adds explicit app selector', () => {

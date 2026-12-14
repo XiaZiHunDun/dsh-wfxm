@@ -116,7 +116,7 @@ function makeFixture(label) {
   // The doctor now resolves the configured provider against credential refs.
   // A dummy ref exercises that path without calling a model.
   writeFileSync(join(dshHome, '.credentials.yaml'),
-    'refs:\n  DEEPSEEK_API_KEY: setup-smoke-dummy\n', { mode: 0o600 })
+    'version: 1\nrefs:\n  DEEPSEEK_API_KEY: setup-smoke-dummy\n', { mode: 0o600 })
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
     if (key.startsWith('DSH_') || key.startsWith('MINIMAX_') || key.startsWith('GITHUB_')) delete env[key]

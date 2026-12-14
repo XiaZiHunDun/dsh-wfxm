@@ -86,7 +86,7 @@ export function parseRefsYaml(text, path = 'credentials.yaml') {
 }
 
 export function readRefsFile(path) {
-  if (!existsSync(path)) return { refs: new Map(), hasRefs: false, text: '' }
+  if (!existsSync(path)) return { refs: new Map(), hasRefs: false, hasVersion: false, text: '' }
   let text
   try {
     text = readFileSync(path, 'utf8')
@@ -95,7 +95,8 @@ export function readRefsFile(path) {
       path, code: 'unreadable',
     })
   }
-  return { ...parseRefsYaml(text, path), text }
+  // dsh 0.2.1+ rejects a flat `refs:` file: it needs `version: 1` on top.
+  return { ...parseRefsYaml(text, path), hasVersion: /^version:\s*1\s*$/m.test(text), text }
 }
 
 export function inspectFeishuConfig({
@@ -209,7 +210,14 @@ function yamlScalar(value) {
 /** Merge one refs key while preserving all existing lines and comments. */
 export function mergeRefSecret(text, key, value) {
   const newline = text.includes('\r\n') ? '\r\n' : '\n'
-  const lines = text.split(/\r?\n/)
+  // dsh 0.2.1 refuses a flat `refs:` file, and a store it cannot load makes
+  // every model call fail with MISSING_CREDENTIAL. New files get the header;
+  // files written by older dsh-wfxm get it added on the next write.
+  if (text.trim() === '') {
+    return `version: 1${newline}refs:${newline}  ${key}: ${yamlScalar(value)}${newline}`
+  }
+  const body = /^version:\s*\d+\s*$/m.test(text) ? text : `version: 1${newline}${text}`
+  const lines = body.split(/\r?\n/)
   let refsIndex = -1
   let refsIndent = 0
   let insertAt = -1
@@ -236,8 +244,8 @@ export function mergeRefSecret(text, key, value) {
   }
   if (replaced) return lines.join(newline)
   if (refsIndex === -1) {
-    const prefix = text.trim() === '' ? '' : `${text.replace(/\s+$/, '')}${newline}`
-    return `${prefix}refs:${newline}  ${key}: ${yamlScalar(value)}${newline}`
+    // `body` already carries the version header, so there is no empty prefix.
+    return `${body.replace(/\s+$/, '')}${newline}refs:${newline}  ${key}: ${yamlScalar(value)}${newline}`
   }
   const at = insertAt === -1 ? refsIndex + 1 : insertAt
   lines.splice(at, 0, `${' '.repeat(refsIndent + 2)}${key}: ${yamlScalar(value)}`)

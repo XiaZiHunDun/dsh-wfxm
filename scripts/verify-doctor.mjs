@@ -245,7 +245,7 @@ try {
     writeFileSync(configPath, JSON.stringify({
       bots: [{ appId: 'cli_doctor123', secretRef: 'MISSING_REF' }],
     }))
-    writeFileSync(credentialsPath, 'refs:\n  OTHER: not-the-secret\n')
+    writeFileSync(credentialsPath, 'version: 1\nrefs:\n  OTHER: not-the-secret\n')
     const env = {
       HOME: home,
       DSH_HOME: join(home, '.dsh'),
@@ -265,7 +265,7 @@ try {
     equal(feishu?.status, 'FAIL', 'feishu config failed')
     assert(/MISSING_REF/.test(feishu.detail), 'names missing ref without printing values')
     assert(report.checks.some((item) => item.id === 'feishu-probe' && item.status === 'SKIP'), 'no network by default')
-    writeFileSync(credentialsPath, 'refs:\n  MISSING_REF: fake-secret\n')
+    writeFileSync(credentialsPath, 'version: 1\nrefs:\n  MISSING_REF: fake-secret\n')
     const passed = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
     equal(passed.status, 0, `valid local config passes: ${passed.stdout}${passed.stderr}`)
     assert(!passed.stdout.includes('fake-secret'), 'secret never printed')
@@ -381,7 +381,7 @@ exit 0
 `)
     chmodSync(bin, 0o755)
     const env = { HOME: home, DSH_HOME: dshHome, DSH_WFXM_DSH_BIN: bin }
-    writeFileSync(join(dshHome, '.credentials.yaml'), 'refs:\n  OTHER: unrelated\n', { mode: 0o600 })
+    writeFileSync(join(dshHome, '.credentials.yaml'), 'version: 1\nrefs:\n  OTHER: unrelated\n', { mode: 0o600 })
     const missing = runDoctor(['--json'], env)
     const missingReport = JSON.parse(missing.stdout)
     const missingCheck = missingReport.checks.find((item) => item.id === 'model-credential')
@@ -389,10 +389,19 @@ exit 0
     assert(missingCheck.detail.includes('DEEPSEEK_API_KEY 未找到'), 'detail names the missing ref')
 
     writeFileSync(join(dshHome, '.credentials.yaml'),
-      'refs:\n  DEEPSEEK_API_KEY: dummy-not-a-real-key\n', { mode: 0o600 })
+      'version: 1\nrefs:\n  DEEPSEEK_API_KEY: dummy-not-a-real-key\n', { mode: 0o600 })
     const present = runDoctor(['--json'], env)
     const presentCheck = JSON.parse(present.stdout).checks.find((item) => item.id === 'model-credential')
     equal(presentCheck.status, 'PASS', 'resolved ref passes')
+
+    // A store without the header is unreadable for dsh 0.2.1, so the key being
+    // present is not enough: doctor must fail and say what to add.
+    writeFileSync(join(dshHome, '.credentials.yaml'),
+      'refs:\n  DEEPSEEK_API_KEY: dummy-not-a-real-key\n', { mode: 0o600 })
+    const flat = JSON.parse(runDoctor(['--json'], env).stdout).checks
+      .find((item) => item.id === 'model-credential')
+    equal(flat.status, 'FAIL', 'flat store without version: 1 fails')
+    assert(flat.remediation.includes('version: 1'), 'remediation names the missing header')
   })
 
   check('rootless install: deploy-user → supervise start → status → stop in isolated HOME', () => {

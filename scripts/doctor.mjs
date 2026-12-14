@@ -506,8 +506,13 @@ function checkModelCredential(report, env) {
   const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
   let refs = new Map()
   let refsNote = ''
+  let credentialsVersioned = true
   try {
-    refs = readRefsFile(join(dshHome, '.credentials.yaml')).refs
+    const store = readRefsFile(join(dshHome, '.credentials.yaml'))
+    refs = store.refs
+    // dsh 0.2.1 rejects a flat `refs:` file; the store then reads as empty and
+    // every model call fails with MISSING_CREDENTIAL even though the key is there.
+    credentialsVersioned = store.hasVersion || store.refs.size === 0
   } catch (error) {
     refsNote = `凭据文件无法解析：${error instanceof Error ? error.message : String(error)}`
   }
@@ -548,6 +553,15 @@ function checkModelCredential(report, env) {
       'FAIL',
       detail,
       '运行 `dsh-wfxm doctor --fix`（或 install-profiles --fix）为 headless 启用 credentials；-6 起全新安装会自动写入。',
+    )
+    return
+  }
+  if (!credentialsVersioned) {
+    report.add(
+      'model-credential',
+      'FAIL',
+      `${detail}；凭据文件缺少 version: 1（dsh 0.2.1 会拒绝加载整份凭据）`,
+      `在 ${join(dshHome, '.credentials.yaml')} 顶部加一行 \`version: 1\`（旧版 dsh-wfxm 写的扁平格式），或重跑 \`dsh-wfxm setup --stage models\` 重写。`,
     )
     return
   }

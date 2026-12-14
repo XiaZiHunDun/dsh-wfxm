@@ -140,7 +140,7 @@ function install(rootDir, home, label) {
   const dshHome = join(home, '.dsh')
   mkdirSync(dshHome, { recursive: true })
   writeFileSync(join(dshHome, '.credentials.yaml'),
-    'refs:\n  DEEPSEEK_API_KEY: release-smoke-dummy\n', { mode: 0o600 })
+    'version: 1\nrefs:\n  DEEPSEEK_API_KEY: release-smoke-dummy\n', { mode: 0o600 })
   const answers = writeAnswers(work)
   const result = node(rootDir, 'setup.mjs', [
     '--home', home,
