@@ -1040,13 +1040,40 @@ function doctor(ctx) {
   const next = failed
     .map((check) => check.remediation)
     .filter((item) => typeof item === 'string' && item !== '')
-  const summary = `${failed.length} FAIL · ${warnings.length} WARN`
+  // Local checks cannot tell a working app from a deleted one: a real install
+  // reported "0 FAIL" and then every message failed with `app has been deleted`.
+  // Probe the live credential for interactive installs; a failure means "needs
+  // you", never a silent success.
+  let probeNote = ''
+  const feishuWritten = existsSync(join(ctx.configDir, 'credentials', 'feishu.json'))
+  if (!ctx.nonInteractive && !ctx.dryRun && failed.length === 0 && feishuWritten) {
+    const probe = runScript(ctx, 'doctor.mjs', [
+      '--json',
+      '--probe-feishu',
+      ...(existsSync(ctx.envFile) ? ['--env-file', ctx.envFile] : []),
+    ], { timeout: 120_000 })
+    let probeReport = null
+    try {
+      probeReport = JSON.parse(probe.stdout)
+    } catch {
+      probeReport = null
+    }
+    const check = (probeReport?.checks ?? []).find((item) => item.id === 'feishu-probe')
+    if (check && check.status !== 'PASS') {
+      probeNote = check.detail
+      if (typeof check.remediation === 'string' && check.remediation !== '') next.push(check.remediation)
+    }
+  }
+  const summary = `${failed.length} FAIL · ${warnings.length} WARN${probeNote === '' ? '' : ' · 飞书在线鉴权未通过'}`
+  const status = failed.length > 0
+    ? (run.status === 0 ? 'ok' : run.status === 1 ? 'pending' : 'failed')
+    : probeNote === '' ? 'ok' : 'pending'
   return {
-    ...result(run.status === 0 ? 'ok' : run.status === 1 ? 'pending' : 'failed', summary, {
-      checks: report.checks ?? [],
+    ...result(status, summary, {
+      checks: [...(report.checks ?? []), ...(probeNote === '' ? [] : [{ id: 'feishu-probe', status: 'FAIL', detail: probeNote }])],
       next,
     }),
-    reportOk: report.ok === true,
+    reportOk: report.ok === true && probeNote === '',
   }
 }
 
