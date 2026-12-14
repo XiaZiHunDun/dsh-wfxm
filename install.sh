@@ -137,6 +137,15 @@ MSG
   exit 1
 fi
 
+# 让子进程（dsh、pnpm、包内 install.sh）也用同一个 Node 24，而不是用户
+# shell 里默认的旧版本。原始 PATH 仍保留在后面。
+case "$NODE" in
+  /*)
+    PATH="$(dirname "$NODE"):$PATH"
+    export PATH
+    ;;
+esac
+
 # ------------------------------------------------------------------- release
 fetch_text() {
   if command -v curl >/dev/null 2>&1; then

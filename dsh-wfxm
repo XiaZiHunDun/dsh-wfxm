@@ -56,4 +56,12 @@ fi
 # clear version/error instead of dying here.
 [ -n "$NODE" ] || NODE="${DSH_WFXM_NODE_BIN:-node}"
 
+# Keep child processes (dsh, task runners) on the same Node as the CLI.
+case "$NODE" in
+  /*)
+    PATH="$(dirname "$NODE"):$PATH"
+    export PATH
+    ;;
+esac
+
 exec "$NODE" "$root/scripts/wfxm.mjs" "$@"
