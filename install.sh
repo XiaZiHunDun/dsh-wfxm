@@ -167,9 +167,19 @@ resolve_tag() {
         # 镜像只需提供一个最新 tag 的纯文本文件。
         fetch_text "$RELEASE_ENDPOINT/latest" | head -n 1
       else
-        fetch_text "https://api.github.com/repos/$REPO/releases/latest" \
+        tag=$(fetch_text "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
           | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-          | head -n 1
+          | head -n 1)
+        # 未认证的 API 有 60 次/小时限额，超额返回 403/空。此时退回到
+        # `releases/latest` 的 302 跳转地址，它不需要 API 配额。
+        if [ -z "$tag" ] && command -v curl >/dev/null 2>&1; then
+          effective=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+            "https://github.com/$REPO/releases/latest" 2>/dev/null || true)
+          case "$effective" in
+            */tag/*) tag=${effective##*/} ;;
+          esac
+        fi
+        printf '%s\n' "$tag"
       fi
       ;;
     v*) printf '%s\n' "$RELEASE" ;;
