@@ -212,6 +212,21 @@ function smokeRuntime(archive) {
   const status = node(rootDir, 'pair.mjs', ['status', '--env-file', installed.envFile], { env })
   must(status.status === 0, 'runtime-pair-status', `exit ${status.status}`)
 
+  // The model CLI lives only in the runtime archive; a missing file here is a
+  // packaging regression, not an operator mistake.
+  must(existsSync(join(rootDir, 'scripts', 'model.mjs')), 'runtime-model-cli',
+    'scripts/model.mjs must ship in the runtime archive')
+  const modelStatus = node(rootDir, 'model.mjs', ['status', '--json', '--env-file', installed.envFile], { env })
+  let modelReport = null
+  try {
+    modelReport = JSON.parse(modelStatus.stdout)
+  } catch {
+    // reported below
+  }
+  must(modelStatus.status === 0 && modelReport?.roles?.frontdesk?.model === 'deepseek-flash',
+    'runtime-model-status',
+    `exit ${modelStatus.status}: ${(modelStatus.stderr || modelStatus.stdout).slice(-400)}`)
+
   const start = node(rootDir, 'service.mjs', ['start', '--supervise', '--env-file', installed.envFile], { env, timeout: 180_000 })
   must(start.status === 0, 'runtime-service-start', `exit ${start.status}: ${(start.stderr || start.stdout).slice(-400)}`)
   try {

@@ -62,6 +62,7 @@ const REQUIRED_FILES = [
   'scripts/setup-feishu.mjs',
   'scripts/pair.mjs',
   'scripts/upgrade.mjs',
+  'scripts/model.mjs',
   'scripts/install-profiles.mjs',
   'scripts/lib/startup.mjs',
   'plugins/host/package.json',
