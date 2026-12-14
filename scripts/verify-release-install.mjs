@@ -10,8 +10,9 @@
  * throwaway HOME with a real `dsh`. Nothing here opens Feishu or calls a model:
  * the Feishu app is a fake id + local secret file, the foreground is `rule`, and
  * the channel is `loopback`. `--old-runtime` adds a cross-version data drill:
- * old install → pairing + workspace file → new `upgrade --apply` backup/drill →
- * new code starts on the upgraded data.
+ * old install → pairing + workspace file → new `upgrade --apply` closed loop
+ * (backup/drill → doctor → start → health) → stop → offline --check on the
+ * upgraded data.
  *
  * This is the gate the Release workflow runs before uploading assets, so a
  * broken archive, install step or upgrade path fails the tag instead of shipping.
@@ -280,10 +281,18 @@ function smokeUpgrade(newRoot, oldArchive) {
   } catch {
     // reported below
   }
-  must(upgrade.status === 0 && report?.stage === 'ready-for-manual-migration-and-start',
+  // `upgrade --apply` now runs the whole switch (doctor/start/health). The
+  // offline --check below needs the data dir to itself, so the service the
+  // closed loop started is stopped first.
+  must(upgrade.status === 0 && report?.stage === 'running',
     'upgrade-apply', `exit ${upgrade.status}: ${(upgrade.stderr || upgrade.stdout).slice(-600)}`)
   must(report?.restoreDrill?.status === 'PASS', 'upgrade-restore-drill', JSON.stringify(report?.restoreDrill ?? null).slice(0, 300))
+  must(report?.steps?.some((item) => item.name === 'health' && item.status === 'PASS'),
+    'upgrade-health', JSON.stringify(report?.steps ?? null).slice(0, 400))
   must(existsSync(sentinel), 'upgrade-workspace-kept', 'workspace sentinel survived')
+
+  const stopped = node(newRoot, 'service.mjs', ['stop', '--env-file', installed.envFile], { env, timeout: 120_000 })
+  must(stopped.status === 0, 'upgrade-stop-new', `exit ${stopped.status}: ${(stopped.stderr || stopped.stdout).slice(-400)}`)
 
   const check = node(newRoot, 'serve.mjs', ['--check'], { env: { ...env, DSH_HOME: join(home, '.dsh') }, timeout: 600_000 })
   must(check.status === 0, 'upgrade-new-startup', `exit ${check.status}: ${(check.stderr || check.stdout).slice(-600)}`)
