@@ -119,6 +119,9 @@ jobs:
           DSH_WFXM_FEISHU_DOMAIN=feishu
           DSH_WFXM_MODEL_PROVIDER=deepseek-official
           DSH_WFXM_MODEL=deepseek-flash
+          # Fake key: doctor asserts the ref exists, never calls the provider.
+          DSH_WFXM_MODEL_API_KEY=sk-ci-deploy-placeholder
+          DSH_WFXM_MODEL_API_KEY_REF=DEEPSEEK_API_KEY
           ENV
           chmod 600 "$work/config/deploy.env"
           HOME="$work/home" ./install.sh --archive "$runtime" \
