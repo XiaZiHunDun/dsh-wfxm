@@ -549,6 +549,15 @@ function nextCommands(ctx) {
   return commands
 }
 
+/** Next steps for a stopped install: no "start the service" hints. */
+function stoppedNext(ctx, extra) {
+  const lines = [...(extra.next ?? nextCommands(ctx))]
+  if (!lines.some((line) => line.includes('./install.sh'))) {
+    lines.push('修好后重跑 ./install.sh')
+  }
+  return lines
+}
+
 function finish(ctx, exitCode, extra = {}) {
   const report = {
     ok: exitCode === 0,
@@ -564,7 +573,7 @@ function finish(ctx, exitCode, extra = {}) {
     // A stopped install must not suggest starting the service.
     next: exitCode === 0
       ? [...(extra.next ?? []), ...nextCommands(ctx)]
-      : [...(extra.next ?? nextCommands(ctx)), ...(extra.next ? [] : ['修好后重跑 ./install.sh'])],
+      : stoppedNext(ctx, extra),
   }
   if (ctx.json) {
     console.log(JSON.stringify(report, null, 2))

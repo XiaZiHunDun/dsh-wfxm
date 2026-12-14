@@ -13,6 +13,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -22,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -120,6 +121,27 @@ try {
     assert(argv.includes('--no-start'), 'forwarded --no-start')
     assert(argv.includes('/tmp/custom.env'), 'forwarded --env-file value')
     assert(!argv.includes('--archive') && !argv.includes('--app-dir'), 'release flags are consumed')
+  })
+
+  check('DSH_WFXM_RELEASE_BASE installs --release latest from a mirror', () => {
+    const fixture = makePackage('mirror', '2026.12.14-7')
+    const mirror = join(fixture.dir, 'mirror', 'releases', 'download')
+    const tagDir = join(mirror, `v${fixture.version}`)
+    mkdirSync(tagDir, { recursive: true })
+    copyFileSync(fixture.archive, join(tagDir, basename(fixture.archive)))
+    copyFileSync(join(fixture.dir, 'SHA256SUMS'), join(tagDir, 'SHA256SUMS'))
+    writeFileSync(join(mirror, 'latest'), `v${fixture.version}\n`)
+
+    const appDir = join(fixture.dir, 'app')
+    const result = run(['--release', 'latest', '--app-dir', appDir, '--no-start'], {
+      DSH_WFXM_RELEASE_BASE: `file://${mirror}`,
+    })
+    equal(result.status, 0, `mirror install: ${result.stdout}${result.stderr}`)
+    assert(result.stdout.includes('sha256 ok'), 'checksum verified from the mirror')
+    assert(result.stdout.includes('unpacked'), 'package unpacked from the mirror')
+    equal(readlinkSync(join(appDir, 'current')), `dsh-wfxm-${fixture.version}`, 'current switched')
+    const argv = readFileSync(fixture.argvFile, 'utf8').split('\n')
+    assert(argv.includes('--no-start'), 'flags forwarded through the release path')
   })
 
   check('a second run reuses the unpacked tree', () => {

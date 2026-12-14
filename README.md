@@ -141,6 +141,10 @@ curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.s
 # 指定版本；或内网/离线用本地包
 ./install.sh --release v2026.12.11-6
 ./install.sh --archive ./dsh-wfxm-2026.12.11-6-runtime.tar.gz
+
+# 镜像/内网：与 GitHub 同构的目录（其下有 <tag>/ 与 latest 纯文本文件）
+DSH_WFXM_RELEASE_BASE=https://mirror.example/dsh-wfxm/releases/download \
+  ./install.sh --release latest
 ```
 
 - 下载 `dsh-wfxm-<ver>-runtime.tar.gz` 与同 Release 的 `SHA256SUMS`，校验通过才解包；

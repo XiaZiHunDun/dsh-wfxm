@@ -36,6 +36,10 @@ Release mode（无需 git / pnpm / 构建工具）:
   --repo <owner/name>              Release 仓库（默认 XiaZiHunDun/dsh-wfxm）
   --force                          目标版本已存在时仍重新解包
 
+镜像/内网下载（与 GitHub Release 目录同构）:
+  DSH_WFXM_RELEASE_BASE=https://mirror.example/dsh-wfxm/releases/download ./install.sh --release latest
+  该目录需包含 <tag>/dsh-wfxm-<ver>-runtime.tar.gz、<tag>/SHA256SUMS 与 latest（纯文本 tag）。
+
 解包后会在 <app-dir>/current 建立指向该版本的软链，并把其余参数转发给包内 install.sh。
 MSG
 }
@@ -43,6 +47,8 @@ MSG
 # ---------------------------------------------------------------- arguments
 RELEASE=""
 REPO="${DSH_WFXM_RELEASE_REPO:-XiaZiHunDun/dsh-wfxm}"
+# 镜像/内网：指向与 GitHub 同构的目录（其下有 <tag>/<pkg> 与 latest 文件）。
+RELEASE_BASE="${DSH_WFXM_RELEASE_BASE:-}"
 ARCHIVE=""
 APP_DIR=""
 FORCE=0
@@ -79,6 +85,11 @@ if [ -n "$FORWARD" ]; then
 '
   for arg in $FORWARD; do set -- "$@" "$arg"; done
   IFS=$old_ifs
+fi
+
+RELEASE_ENDPOINT="${RELEASE_BASE%/}"
+if [ -z "$RELEASE_ENDPOINT" ]; then
+  RELEASE_ENDPOINT="https://github.com/$REPO/releases/download"
 fi
 
 # --------------------------------------------------------------------- node
@@ -152,9 +163,14 @@ fetch_file() {
 resolve_tag() {
   case "$RELEASE" in
     latest)
-      fetch_text "https://api.github.com/repos/$REPO/releases/latest" \
-        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-        | head -n 1
+      if [ -n "$RELEASE_BASE" ]; then
+        # 镜像只需提供一个最新 tag 的纯文本文件。
+        fetch_text "$RELEASE_ENDPOINT/latest" | head -n 1
+      else
+        fetch_text "https://api.github.com/repos/$REPO/releases/latest" \
+          | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+          | head -n 1
+      fi
       ;;
     v*) printf '%s\n' "$RELEASE" ;;
     *) printf 'v%s\n' "$RELEASE" ;;
@@ -209,7 +225,7 @@ bootstrap_release() {
   else
     tag=$(resolve_tag)
     [ -n "$tag" ] || { echo "install: 解析不到 Release tag（$RELEASE）" >&2; exit 1; }
-    base="https://github.com/$REPO/releases/download/$tag"
+    base="$RELEASE_ENDPOINT/$tag"
     echo "release     $tag"
     fetch_file "$base/SHA256SUMS" "$work/SHA256SUMS" || { echo "install: 取不到 $base/SHA256SUMS" >&2; exit 1; }
     # 文件名以 SHA256SUMS 为准（可能是 ./dsh-wfxm-…-runtime.tar.gz）。
