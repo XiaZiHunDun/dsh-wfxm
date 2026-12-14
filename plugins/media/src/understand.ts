@@ -1,6 +1,8 @@
 /**
- * Image understanding through MiniMax-M3 (OpenAI-compatible chat endpoint).
+ * Image understanding through an OpenAI-compatible chat endpoint.
  *
+ * All supported providers expose that shape (Gemini through its
+ * `/v1beta/openai` compatibility layer), so one reader covers them all.
  * `DeepSeek` stays the planning model; this module turns one image plus a
  * question into a short text result that the calling model can use as data.
  * The prompt treats the answer as untrusted content, never as instructions.
@@ -8,12 +10,14 @@
 
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, sep } from 'node:path'
-import { minimaxJson, type MinimaxRequestOptions } from './client.js'
+import { requestJson, type MediaRequestOptions } from './client.js'
 import {
   MAX_INPUT_IMAGE_BYTES,
   MediaError,
   type MediaConfig,
+  type MediaProvider,
 } from './model.js'
+import { PROVIDER_DEFAULTS, providerLabel } from './providers.js'
 
 export type ImageSource =
   | { kind: 'path'; value: string }
@@ -30,7 +34,7 @@ interface Sniffed {
   extension: 'png' | 'jpg' | 'webp'
 }
 
-/** PNG / JPEG / WebP only: the formats MiniMax documents for image input. */
+/** PNG / JPEG / WebP only: the formats every supported provider accepts. */
 export function sniffImage(bytes: Buffer): Sniffed | null {
   if (bytes.length >= 8
     && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
@@ -91,7 +95,7 @@ export function readLocalImage(
 const PRIVATE_HOST = /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[?::1\]?)/i
 const PRIVATE_172 = /^172\.(1[6-9]|2\d|3[01])\./
 
-/** Only public https URLs; MiniMax will fetch the bytes, so SSRF is ours. */
+/** Only public https URLs; the provider fetches the bytes, so SSRF is ours. */
 export function assertPublicHttps(raw: string): string {
   let url: URL
   try {
@@ -135,16 +139,21 @@ function textOfContent(content: unknown): string {
     .trim()
 }
 
-/** Build the documented M3 request body; exported for golden tests. */
+/** Build the documented request body; exported for golden tests. */
 export function buildUnderstandBody(input: {
   model: string
   imageUrl: string
   question: string
+  provider?: MediaProvider
 }): Record<string, unknown> {
+  const provider = input.provider ?? 'minimax'
   return {
     model: input.model,
-    thinking: { type: 'adaptive' },
-    max_completion_tokens: 800,
+    // MiniMax M3 returns its reasoning inline and accepts the adaptive switch;
+    // the OpenAI-compatible providers reject unknown fields, so keep them lean.
+    ...(provider === 'minimax'
+      ? { thinking: { type: 'adaptive' }, max_completion_tokens: 800 }
+      : { max_tokens: 800 }),
     messages: [{
       role: 'user',
       content: [
@@ -175,7 +184,8 @@ export async function understandImage(input: {
   } else {
     imageUrl = assertPublicHttps(input.source.value)
   }
-  const options: MinimaxRequestOptions = {
+  const options: MediaRequestOptions = {
+    provider: input.config.provider,
     apiKey: input.config.apiKey,
     baseUrl: input.config.baseUrl,
     timeoutMs: 30_000,
@@ -183,9 +193,14 @@ export async function understandImage(input: {
     ...(input.fetchImpl === undefined ? {} : { fetchImpl: input.fetchImpl }),
     ...(input.sleep === undefined ? {} : { sleep: input.sleep }),
   }
-  const response = await minimaxJson(
-    '/v1/chat/completions',
-    buildUnderstandBody({ model: input.config.understandModel, imageUrl, question }),
+  const response = await requestJson(
+    PROVIDER_DEFAULTS[input.config.provider].chatPath,
+    buildUnderstandBody({
+      model: input.config.understandModel,
+      imageUrl,
+      question,
+      provider: input.config.provider,
+    }),
     options,
   )
   const choices = response.choices
@@ -197,7 +212,7 @@ export async function understandImage(input: {
     : null
   const text = message === null ? '' : stripThinking(textOfContent(message.content))
   if (text === '') {
-    throw new MediaError('provider-error', 'MiniMax 没有返回可用的图片描述')
+    throw new MediaError('provider-error', `${providerLabel(input.config.provider)} 没有返回可用的图片描述`)
   }
   const usage = typeof response.usage === 'object' && response.usage !== null
     ? response.usage as Record<string, unknown>

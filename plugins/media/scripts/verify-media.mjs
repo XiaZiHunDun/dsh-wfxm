@@ -16,9 +16,18 @@ import {
   readMediaConfig,
   shanghaiDayStartIso,
 } from '../lib/model.js'
-import { minimaxJson } from '../lib/client.js'
+import { requestJson } from '../lib/client.js'
 import { assertPublicHttps, sniffImage, stripThinking, understandImage } from '../lib/understand.js'
-import { buildGenerateBody, generateImage } from '../lib/generate.js'
+import {
+  buildGenerateBody,
+  generateImage,
+} from '../lib/generate.js'
+import {
+  buildGoogleBody,
+  buildMinimaxBody,
+  buildOpenAiBody,
+  PROVIDER_DEFAULTS,
+} from '../lib/providers.js'
 import { createMediaStore } from '../lib/store.js'
 import { MEDIA_TOOL_RISK, registerMediaTools } from '../lib/tools.js'
 import { apply, name as pluginName } from '../lib/index.js'
@@ -50,7 +59,9 @@ const PNG = Buffer.from(
 
 function config(overrides = {}) {
   return {
+    provider: 'minimax',
     apiKey: 'test-key',
+    apiKeyRef: 'IMAGE_API_KEY',
     baseUrl: 'https://api.minimaxi.com',
     imageModel: 'image-01',
     understandModel: 'MiniMax-M3',
@@ -59,6 +70,16 @@ function config(overrides = {}) {
     mode: 'workspace',
     readRoots: [ROOT],
     now: () => NOW,
+    ...overrides,
+  }
+}
+
+function requestOptions(overrides = {}) {
+  return {
+    provider: 'minimax',
+    apiKey: 'k',
+    baseUrl: 'https://api.minimaxi.com',
+    timeoutMs: 1000,
     ...overrides,
   }
 }
@@ -89,22 +110,45 @@ async function expectCode(code, fn) {
   }
 }
 
-await check('unconfigured key fails visibly', () => expectCode('unconfigured', () => minimaxJson(
+await check('unconfigured key fails visibly', () => expectCode('unconfigured', () => requestJson(
   '/v1/image_generation',
   {},
-  { apiKey: null, baseUrl: 'https://api.minimaxi.com', timeoutMs: 1000 },
+  requestOptions({ apiKey: null }),
 )))
 
-await check('provider quota code 1008 maps to media quota', () => expectCode('quota', () => minimaxJson(
+await check('unconfigured base URL fails visibly for a custom gateway', () => expectCode('unconfigured', () => requestJson(
+  '/v1/images/generations',
+  {},
+  requestOptions({ provider: 'openai-compatible', baseUrl: '' }),
+)))
+
+await check('provider quota code 1008 maps to media quota', () => expectCode('quota', () => requestJson(
   '/v1/image_generation',
   {},
-  {
-    apiKey: 'k',
-    baseUrl: 'https://api.minimaxi.com',
-    timeoutMs: 1000,
+  requestOptions({
     fetchImpl: async () => jsonResponse({ base_resp: { status_code: 1008, status_msg: 'no balance' } }),
-  },
+  }),
 )))
+
+await check('generic provider maps HTTP 401/429/500 without a MiniMax envelope', async () => (
+  await expectCode('auth', () => requestJson('/v1/images/generations', {}, requestOptions({
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com',
+    fetchImpl: async () => jsonResponse({ error: { message: 'bad key' } }, 401),
+  })))
+  && await expectCode('rate-limited', () => requestJson('/v1/images/generations', {}, requestOptions({
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com',
+    retries: 0,
+    fetchImpl: async () => jsonResponse({ error: { message: 'slow down' } }, 429),
+  })))
+  && await expectCode('provider-error', () => requestJson('/v1beta/models/x:generateContent', {}, requestOptions({
+    provider: 'google',
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    retries: 0,
+    fetchImpl: async () => jsonResponse({ error: {} }, 500),
+  })))
+))
 
 await check('shanghai day boundary is 16:00Z of the previous day', () => (
   mediaDay(new Date('2026-12-02T17:30:00.000Z')) === '2026-12-03'
@@ -148,6 +192,73 @@ await check('generate writes a generated file under media/<day>/', async () => {
     && fetchImpl.calls[0].url === 'https://api.minimaxi.com/v1/image_generation'
     && fetchImpl.calls[0].init.headers.authorization === 'Bearer test-key'
 })
+
+await check('provider bodies follow each documented contract', () => {
+  const openai = buildOpenAiBody({ model: 'gpt-image-1', prompt: 'a cat', aspectRatio: '9:16', n: 1 })
+  const google = buildGoogleBody({ model: 'gemini-2.5-flash-image', prompt: 'a cat', aspectRatio: '16:9', n: 1 })
+  const minimax = buildMinimaxBody({ model: 'image-01', prompt: 'a cat', aspectRatio: '1:1', n: 1 })
+  return openai.size === '1024x1536'
+    && openai.response_format === 'b64_json'
+    && !('aspect_ratio' in openai)
+    && google.generationConfig.responseModalities.join(',') === 'TEXT,IMAGE'
+    && google.contents[0].parts[0].text.includes('16:9')
+    && minimax.response_format === 'base64'
+    && PROVIDER_DEFAULTS.google.chatPath === '/v1beta/openai/chat/completions'
+    && PROVIDER_DEFAULTS.openai.imagePath('gpt-image-1') === '/v1/images/generations'
+})
+
+await check('openai provider posts to /v1/images/generations and writes files', async () => {
+  const fetchImpl = fakeFetch(() => jsonResponse({ data: [{ b64_json: PNG.toString('base64') }] }))
+  const result = await generateImage({
+    args: { prompt: 'a cat', aspectRatio: '9:16' },
+    config: config({ provider: 'openai', baseUrl: 'https://api.openai.com', imageModel: 'gpt-image-1' }),
+    fetchImpl,
+  })
+  const call = fetchImpl.calls[0]
+  return result.provider === 'openai'
+    && result.files.length === 1
+    && call.url === 'https://api.openai.com/v1/images/generations'
+    && call.body.size === '1024x1536'
+    && call.body.response_format === 'b64_json'
+})
+
+await check('google provider loops n times over :generateContent', async () => {
+  const fetchImpl = fakeFetch(() => jsonResponse({
+    candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG.toString('base64') } }] } }],
+  }))
+  const result = await generateImage({
+    args: { prompt: 'a cat', n: 2, aspectRatio: '16:9' },
+    config: config({
+      provider: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      imageModel: 'gemini-2.5-flash-image',
+    }),
+    fetchImpl,
+  })
+  return result.provider === 'google'
+    && result.files.length === 2
+    && fetchImpl.calls.length === 2
+    && fetchImpl.calls[0].url.includes(':generateContent')
+    && fetchImpl.calls[0].init.headers['x-goog-api-key'] === 'test-key'
+})
+
+await check('minimax-only features are rejected on other providers', async () => (
+  await expectCode('invalid-input', () => generateImage({
+    args: { prompt: 'a cat', style: '漫画' },
+    config: config({ provider: 'openai' }),
+    fetchImpl: fakeFetch(() => jsonResponse({})),
+  }))
+  && await expectCode('invalid-input', () => generateImage({
+    args: { prompt: 'a cat', aspectRatio: '21:9' },
+    config: config({ provider: 'openai' }),
+    fetchImpl: fakeFetch(() => jsonResponse({})),
+  }))
+  && await expectCode('invalid-input', () => generateImage({
+    args: { prompt: 'a cat', referencePath: join(ROOT, 'ref.png') },
+    config: config({ provider: 'google' }),
+    fetchImpl: fakeFetch(() => jsonResponse({})),
+  }))
+))
 
 await check('generate rejects style on image-01', () => expectCode('invalid-input', () => generateImage({
   args: { prompt: 'a cat', style: '漫画' },
@@ -336,18 +447,42 @@ await check('workspace mode returns paths without touching the outbox', async ()
     && existsSync(result.files[0].path)
 })
 
-await check('readMediaConfig reads refs from a credentials file without a key leak', () => {
+await check('readMediaConfig resolves generic names, provider defaults and legacy aliases', () => {
   const dir = mkdtempSync(join(tmpdir(), 'media-cred-'))
   const file = join(dir, '.credentials.yaml')
-  writeFileSync(file, 'refs:\n  DEEPSEEK_API_KEY: sk-deep\n  MINIMAX_API_KEY: "mm-123"\nother: x\n')
-  const parsed = readMediaConfig({
+  writeFileSync(file, 'refs:\n  DEEPSEEK_API_KEY: sk-deep\n  IMAGE_API_KEY: "img-123"\n  MINIMAX_API_KEY: "mm-123"\nother: x\n')
+  const openai = readMediaConfig({
     DSH_WFXM_CREDENTIALS: file,
     DSH_WFXM_DATA_DIR: join(dir, 'data'),
+    DSH_WFXM_IMAGE_PROVIDER: 'openai',
+    DSH_WFXM_IMAGE_API_KEY_REF: 'IMAGE_API_KEY',
   })
-  return parsed.apiKey === 'mm-123'
-    && parsed.mediaDir === join(dir, 'data', 'media')
-    && parsed.dailyUnits === 100
-    && parsed.mode === 'workspace'
+  const legacy = readMediaConfig({
+    DSH_WFXM_CREDENTIALS: file,
+    DSH_WFXM_DATA_DIR: join(dir, 'data'),
+    MINIMAX_API_KEY: 'direct-legacy',
+    MINIMAX_IMAGE_MODEL: 'image-01-live',
+  })
+  const google = readMediaConfig({
+    DSH_WFXM_CREDENTIALS: file,
+    DSH_WFXM_IMAGE_PROVIDER: 'google',
+    DSH_WFXM_IMAGE_API_KEY_REF: 'IMAGE_API_KEY',
+  })
+  return openai.provider === 'openai'
+    && openai.apiKey === 'img-123'
+    && openai.apiKeyRef === 'IMAGE_API_KEY'
+    && openai.baseUrl === 'https://api.openai.com'
+    && openai.imageModel === 'gpt-image-1'
+    && openai.mediaDir === join(dir, 'data', 'media')
+    && openai.dailyUnits === 100
+    && openai.mode === 'workspace'
+    && legacy.provider === 'minimax'
+    && legacy.apiKey === 'direct-legacy'
+    && legacy.apiKeyRef === 'MINIMAX_API_KEY'
+    && legacy.imageModel === 'image-01-live'
+    && google.provider === 'google'
+    && google.understandModel === 'gemini-2.5-flash'
+    && google.baseUrl === 'https://generativelanguage.googleapis.com'
 })
 
 await check('migration creates the media_usage table', () => {
@@ -369,12 +504,14 @@ await check('apply honors TOOL_ONLY and registers cleanup effects', () => {
     DSH_WFXM_MEDIA_DIR: process.env.DSH_WFXM_MEDIA_DIR,
     DSH_WFXM_MEDIA_TOOL_ONLY: process.env.DSH_WFXM_MEDIA_TOOL_ONLY,
     DSH_WFXM_MEDIA_MODE: process.env.DSH_WFXM_MEDIA_MODE,
+    DSH_WFXM_IMAGE_API_KEY: process.env.DSH_WFXM_IMAGE_API_KEY,
     MINIMAX_API_KEY: process.env.MINIMAX_API_KEY,
   }
   process.env.DSH_HOME = home
   process.env.DSH_WFXM_MEDIA_DIR = join(home, 'media')
   process.env.DSH_WFXM_MEDIA_TOOL_ONLY = 'image_understand'
   process.env.DSH_WFXM_MEDIA_MODE = 'workspace'
+  delete process.env.DSH_WFXM_IMAGE_API_KEY
   delete process.env.MINIMAX_API_KEY
   const tools = new Map()
   const cleanups = []
@@ -395,7 +532,7 @@ await check('apply honors TOOL_ONLY and registers cleanup effects', () => {
   return pluginName === 'dsh-wfxm-media'
     && tools.size === 1
     && tools.has('image_understand')
-    && logs.some((line) => line.includes('[media] mode=workspace'))
+    && logs.some((line) => line.includes('[media] provider=minimax mode=workspace'))
     && logs.some((line) => line.includes('key=missing'))
 })
 

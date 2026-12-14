@@ -56,3 +56,92 @@ jobs:
 
       # Host-only suites (real credentials, live Feishu/ops DB) are skipped.
       - run: node scripts/verify-all.mjs --ci
+
+  # A green unit suite does not prove the release can be deployed. This job
+  # builds the same runtime archive the Release workflow publishes and installs
+  # it into a throwaway HOME with a pinned dsh: setup → pair code → service
+  # start/restart → backup → restore drill. A broken archive, install step or
+  # service start therefore fails CI before a tag exists.
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: node scripts/build.mjs
+
+      - name: Install pinned dsh
+        shell: bash
+        run: |
+          set -euo pipefail
+          pinned=$(node -e "import('./scripts/lib/compat.mjs').then((m) => console.log(m.DSH_PINNED_VERSION))")
+          npm install --global "@deepseek-ai/dsh@${pinned}"
+          dsh --version
+
+      - name: Build the runtime archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release
+          node scripts/release-artifact.mjs runtime \
+            --version 0.0.0-ci --commit "$GITHUB_SHA" --out artifacts/release
+
+      - name: Deploy smoke (archive → install → pair → service → backup → restore)
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(ls artifacts/release/*-runtime.tar.gz | head -1)
+          node scripts/verify-release-install.mjs \
+            --runtime "$runtime" --json --work "$RUNNER_TEMP/deploy-smoke" \
+            | tee artifacts/release/deploy-smoke.json
+
+      - name: Install through the shell wrapper with an env file
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime=$(ls artifacts/release/*-runtime.tar.gz | head -1)
+          work="$RUNNER_TEMP/wrapper-install"
+          mkdir -p "$work/home" "$work/config"
+          cat > "$work/config/deploy.env" <<'ENV'
+          DSH_WFXM_FEISHU_APP_ID=cli_cideploy00001
+          DSH_WFXM_FEISHU_SECRET=ci-deploy-secret
+          DSH_WFXM_FEISHU_DOMAIN=feishu
+          DSH_WFXM_MODEL_PROVIDER=deepseek-official
+          DSH_WFXM_MODEL=deepseek-flash
+          ENV
+          chmod 600 "$work/config/deploy.env"
+          HOME="$work/home" ./install.sh --archive "$runtime" \
+            --no-start --non-interactive --json \
+            --config "$work/config" --data "$work/data" --dsh-home "$work/home/.dsh" \
+            --env-file "$work/config/deploy.env" > "$work/install.json"
+          node - "$work/install.json" <<'NODE'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+          if (report.ok !== true) {
+            console.error('wrapper install failed', JSON.stringify(report.steps ?? [], null, 2))
+            process.exit(1)
+          }
+          if (!fs.existsSync(report.serveEnv)) {
+            console.error('serve.env missing', report.serveEnv)
+            process.exit(1)
+          }
+          const env = fs.readFileSync(report.serveEnv, 'utf8')
+          for (const key of ['DSH_WFXM_CHANNEL', 'DSH_WFXM_DATA_DIR', 'DSH_WFXM_FEISHU_APP_ID']) {
+            if (!env.includes(key)) {
+              console.error(`serve.env missing ${key}`)
+              process.exit(1)
+            }
+          }
+          console.log('wrapper install ok', report.serveEnv)
+          NODE

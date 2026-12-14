@@ -28,13 +28,21 @@ const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 export const SCHEMA_VERSION = 1
 export const CONFIG_FILE_NAME = 'wfxm.yaml'
-/** plugins/media resolves this fixed ref name; other names would be dead config. */
-export const MEDIA_API_KEY_REF = 'MINIMAX_API_KEY'
+/**
+ * Default credentials ref for image keys. Generic on purpose: the same ref
+ * works for MiniMax, OpenAI-compatible gateways and Gemini. Older configs that
+ * still say `MINIMAX_API_KEY` keep working because `apiKeyRef` is honoured as
+ * written and only defaults to this name when absent.
+ */
+export const MEDIA_API_KEY_REF = 'IMAGE_API_KEY'
+/** Pre-neutralisation ref name; recognised so existing installs keep working. */
+export const LEGACY_MEDIA_API_KEY_REF = 'MINIMAX_API_KEY'
 
 const CHANNELS = ['feishu', 'loopback']
 const FOREGROUNDS = ['orchestrator', 'rule']
 const DOMAINS = ['feishu', 'lark']
 const MEMORY_PROVIDERS = ['local', 'agent-rag']
+const MEDIA_PROVIDERS = ['minimax', 'openai', 'google', 'openai-compatible']
 const REF_RE = /^[A-Za-z0-9_./-]+$/
 
 const ROLE_KEYS = ['provider', 'model', 'baseUrl', 'apiKeyRef']
@@ -60,14 +68,40 @@ const ENV_MAP = [
   ['feishu.appId', 'DSH_WFXM_FEISHU_APP_ID'],
   ['feishu.configPath', 'DSH_WFXM_FEISHU_CONFIG'],
   ['feishu.credentialsPath', 'DSH_WFXM_CREDENTIALS'],
-  ['media.baseUrl', 'MINIMAX_BASE_URL'],
-  ['media.imageModel', 'MINIMAX_IMAGE_MODEL'],
-  ['media.understandModel', 'MINIMAX_UNDERSTAND_MODEL'],
+  ['media.provider', 'DSH_WFXM_IMAGE_PROVIDER'],
+  ['media.baseUrl', 'DSH_WFXM_IMAGE_BASE_URL'],
+  ['media.imageModel', 'DSH_WFXM_IMAGE_MODEL'],
+  ['media.understandModel', 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL'],
+  ['media.apiKeyRef', 'DSH_WFXM_IMAGE_API_KEY_REF'],
   ['models.speech.baseUrl', 'DSH_WFXM_ASR_BASE_URL'],
   ['models.speech.apiKeyFile', 'DSH_WFXM_ASR_API_KEY_FILE'],
   ['models.speech.model', 'DSH_WFXM_ASR_MODEL'],
   ['models.speech.language', 'DSH_WFXM_ASR_LANGUAGE'],
 ]
+
+/**
+ * Model-branded names from before the neutralisation. They are read one
+ * deprecation cycle so an existing `serve.env` keeps working, and reported by
+ * `deprecatedEnvKeys()` so setup/install can tell the user what to rename.
+ */
+const LEGACY_ENV_MAP = [
+  ['media.baseUrl', 'MINIMAX_BASE_URL', 'DSH_WFXM_IMAGE_BASE_URL'],
+  ['media.imageModel', 'MINIMAX_IMAGE_MODEL', 'DSH_WFXM_IMAGE_MODEL'],
+  ['media.understandModel', 'MINIMAX_UNDERSTAND_MODEL', 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL'],
+]
+
+/** Deprecated keys present in `env`, with the generic replacement. */
+export function deprecatedEnvKeys(env = process.env) {
+  const found = []
+  for (const [field, key, replacement] of LEGACY_ENV_MAP) {
+    const value = env[key]
+    if (typeof value === 'string' && value.trim() !== '') found.push({ field, key, replacement })
+  }
+  if (typeof env.DSH_WFXM_MINIMAX_API_KEY === 'string' && env.DSH_WFXM_MINIMAX_API_KEY.trim() !== '') {
+    found.push({ field: 'media.apiKey', key: 'DSH_WFXM_MINIMAX_API_KEY', replacement: 'DSH_WFXM_IMAGE_API_KEY' })
+  }
+  return found
+}
 
 function expandHome(value, env = process.env) {
   if (typeof value !== 'string') return value
@@ -499,15 +533,19 @@ export function validateWfxmConfig(config, { env = process.env, credentialsPath 
     if (!isPlainObject(config.media)) err('media', 'media 必须是映射')
     else {
       checkKeys(config.media, ['provider', 'baseUrl', 'imageModel', 'understandModel', 'apiKeyRef'], 'media', err)
-      checkEnum(config.media, 'provider', 'media', ['minimax'], err)
+      checkEnum(config.media, 'provider', 'media', MEDIA_PROVIDERS, err)
       checkUrl(config.media, 'baseUrl', 'media', err)
       checkString(config.media, 'imageModel', 'media', err)
       checkString(config.media, 'understandModel', 'media', err)
-      if (config.media.apiKeyRef !== undefined && config.media.apiKeyRef !== MEDIA_API_KEY_REF) {
-        err(
-          'media.apiKeyRef',
-          `media.apiKeyRef 目前固定为 ${MEDIA_API_KEY_REF}（plugins/media 读取该 ref）`,
-        )
+      checkString(config.media, 'apiKeyRef', 'media', err, {
+        pattern: REF_RE,
+        patternMessage: 'media.apiKeyRef 只能包含字母、数字、_ . / -',
+      })
+      // A gateway without an address cannot be called; MiniMax/OpenAI/Gemini
+      // each have a documented default, so only this provider demands one.
+      if (config.media.provider === 'openai-compatible'
+        && (typeof config.media.baseUrl !== 'string' || config.media.baseUrl.trim() === '')) {
+        err('media.baseUrl', 'media.provider=openai-compatible 时必须配置 media.baseUrl')
       }
     }
   }
@@ -564,7 +602,10 @@ export function validateWfxmConfig(config, { env = process.env, credentialsPath 
   }
 
   if (config.models?.vision !== undefined && config.media?.apiKeyRef === undefined) {
-    warn('models.vision', `视觉能力沿用 media.apiKeyRef（${MEDIA_API_KEY_REF}）；未配置时工具会明确报未配置`)
+    warn(
+      'models.vision',
+      `视觉能力沿用 media.apiKeyRef（默认为 ${MEDIA_API_KEY_REF}）；未配置时工具会明确报未配置`,
+    )
   }
 
   return { ok: errors.length === 0, errors, warnings, notes }
@@ -619,6 +660,15 @@ export function resolveWfxmConfig(fileConfig = {}, { env = process.env, repoRoot
     setPath(config, field, value.trim())
     sources[field] = 'env'
   }
+  // Legacy model-branded keys fill a field only when the generic one is absent.
+  for (const [field, key] of LEGACY_ENV_MAP) {
+    const value = env[key]
+    if (typeof value !== 'string' || value.trim() === '') continue
+    if (sources[field] === 'env') continue
+    if (getPath(config, field) !== undefined && sources[field] !== undefined) continue
+    setPath(config, field, value.trim())
+    sources[field] = 'env-legacy'
+  }
 
   for (const field of ['runtime.dataDir', 'runtime.nodeBin', 'feishu.configPath', 'feishu.credentialsPath']) {
     const value = getPath(config, field)
@@ -633,7 +683,7 @@ export function resolveWfxmConfig(fileConfig = {}, { env = process.env, repoRoot
     speech: config.models?.speech ?? null,
   }
 
-  return { config, sources, roles }
+  return { config, sources, roles, deprecated: deprecatedEnvKeys(env) }
 }
 
 /** Mask identifiers for `show`; refs are names, not secrets, and stay visible. */
@@ -774,9 +824,17 @@ export function configFromEnv(env, { fileConfig = {} } = {}) {
 
   if (fileConfig.models !== undefined) config.models = JSON.parse(JSON.stringify(fileConfig.models))
 
-  assign('media.baseUrl', pickEnv(env, 'MINIMAX_BASE_URL'))
-  assign('media.imageModel', pickEnv(env, 'MINIMAX_IMAGE_MODEL'))
-  assign('media.understandModel', pickEnv(env, 'MINIMAX_UNDERSTAND_MODEL'))
+  assign('media.provider', pickEnv(env, 'DSH_WFXM_IMAGE_PROVIDER'))
+  assign('media.baseUrl', pickEnv(env, 'DSH_WFXM_IMAGE_BASE_URL') ?? pickEnv(env, 'MINIMAX_BASE_URL'))
+  assign(
+    'media.imageModel',
+    pickEnv(env, 'DSH_WFXM_IMAGE_MODEL') ?? pickEnv(env, 'MINIMAX_IMAGE_MODEL'),
+  )
+  assign(
+    'media.understandModel',
+    pickEnv(env, 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL') ?? pickEnv(env, 'MINIMAX_UNDERSTAND_MODEL'),
+  )
+  assign('media.apiKeyRef', pickEnv(env, 'DSH_WFXM_IMAGE_API_KEY_REF'))
 
   const speech = {}
   for (const [key, field] of [

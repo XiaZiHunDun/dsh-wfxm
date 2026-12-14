@@ -132,15 +132,15 @@ function makeFixture(label) {
 function deployEnvText(fixture, overrides = {}) {
   const values = {
     DSH_WFXM_FEISHU_APP_ID: 'cli_install12345',
-    FEISHU_APP_SECRET: fixture.secret,
+    DSH_WFXM_FEISHU_SECRET: fixture.secret,
     DSH_WFXM_FEISHU_DOMAIN: 'feishu',
-    DSH_WFXM_FRONTDESK_PROVIDER: 'deepseek-official',
-    DSH_WFXM_FRONTDESK_MODEL: 'deepseek-chat',
+    DSH_WFXM_MODEL_PROVIDER: 'deepseek-official',
+    DSH_WFXM_MODEL: 'deepseek-chat',
     DSH_WFXM_TASK_PROVIDER: 'deepseek-official',
     DSH_WFXM_TASK_MODEL: 'deepseek-reasoner',
     DSH_WFXM_MODEL_API_KEY: fixture.modelKey,
     DSH_WFXM_MODEL_API_KEY_REF: 'DEEPSEEK_API_KEY',
-    MINIMAX_API_KEY: fixture.mediaKey,
+    DSH_WFXM_IMAGE_API_KEY: fixture.mediaKey,
     ...overrides,
   }
   return `${Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n')}\n`
@@ -175,19 +175,24 @@ function step(report, id) {
 }
 
 try {
-  check('env template documents the four groups and a provider list', () => {
+  check('env template documents the four groups with neutral names', () => {
     assert(existsSync(template), 'deploy/wfxm.env.example exists')
     const text = readFileSync(template, 'utf8')
     for (const key of [
-      'DSH_WFXM_FEISHU_APP_ID', 'FEISHU_APP_SECRET',
-      'DSH_WFXM_FRONTDESK_PROVIDER', 'DSH_WFXM_FRONTDESK_MODEL',
-      'DSH_WFXM_TASK_PROVIDER', 'MINIMAX_API_KEY',
+      'DSH_WFXM_FEISHU_APP_ID', 'DSH_WFXM_FEISHU_SECRET',
+      'DSH_WFXM_MODEL_PROVIDER', 'DSH_WFXM_MODEL',
+      'DSH_WFXM_TASK_PROVIDER', 'DSH_WFXM_IMAGE_PROVIDER',
+      'DSH_WFXM_IMAGE_API_KEY', 'DSH_WFXM_IMAGE_BASE_URL',
     ]) {
       assert(text.includes(key), `template documents ${key}`)
+    }
+    for (const legacy of ['MINIMAX_API_KEY', 'MINIMAX_IMAGE_MODEL', 'FEISHU_APP_SECRET', 'DSH_WFXM_FRONTDESK_']) {
+      assert(!text.split('\n').some((line) => line.startsWith(`${legacy}=`)), `template no longer ships ${legacy}`)
     }
     for (const provider of ['deepseek-official', 'openai', 'anthropic', 'google', 'openrouter']) {
       assert(text.includes(provider), `template lists provider ${provider}`)
     }
+    assert(text.includes('minimax'), 'template lists the image providers')
     assert(text.includes('DSH_WFXM_MODEL_API_KEY_REF'), 'template explains the credential ref')
   })
 
@@ -228,8 +233,8 @@ try {
     const report = parse(result)
     const detail = step(report, 'config').detail
     assert(detail.includes('DSH_WFXM_FEISHU_APP_ID'), 'reports the missing app id')
-    assert(detail.includes('FEISHU_APP_SECRET'), 'reports the missing app secret')
-    assert(!detail.includes('DSH_WFXM_FRONTDESK_MODEL'), 'the shipped default model needs no edit')
+    assert(detail.includes('DSH_WFXM_FEISHU_SECRET'), 'reports the missing app secret')
+    assert(!detail.includes('DSH_WFXM_MODEL='), 'the shipped default model needs no edit')
     assert(!existsSync(fixture.serveEnv), 'nothing is written while the file is incomplete')
   })
 
@@ -288,7 +293,7 @@ try {
 
     const refs = readFileSync(join(fixture.configDir, 'credentials', 'credentials.yaml'), 'utf8')
     assert(refs.includes('FEISHU_APP_SECRET'), 'Feishu secret stored in refs')
-    assert(refs.includes('MINIMAX_API_KEY'), 'media key stored in refs')
+    assert(refs.includes('IMAGE_API_KEY'), 'media key stored in refs')
     const dshRefs = readFileSync(join(fixture.dshHome, '.credentials.yaml'), 'utf8')
     assert(dshRefs.includes('DEEPSEEK_API_KEY'), 'model key written to the dsh credential store')
     assert(!existsSync(join(fixture.configDir, 'deploy.answers.json')), 'answers temp file removed')
@@ -304,7 +309,7 @@ try {
     const fixture = makeFixture('edit')
     writeDeployEnv(fixture)
     equal(run(fixture, ['--no-start', '--json']).status, 0, 'first install')
-    writeDeployEnv(fixture, { DSH_WFXM_FRONTDESK_MODEL: 'deepseek-v4-pro' })
+    writeDeployEnv(fixture, { DSH_WFXM_MODEL: 'deepseek-v4-pro' })
     const second = run(fixture, ['--no-start', '--json'])
     equal(second.status, 0, `re-install: ${second.stdout}${second.stderr}`)
     const sdk = readFileSync(join(fixture.dshHome, 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
@@ -315,7 +320,7 @@ try {
     const fixture = makeFixture('rotate')
     writeDeployEnv(fixture)
     equal(run(fixture, ['--no-start', '--json']).status, 0, 'first install')
-    writeDeployEnv(fixture, { FEISHU_APP_SECRET: 'rotated-secret-value' })
+    writeDeployEnv(fixture, { DSH_WFXM_FEISHU_SECRET: 'rotated-secret-value' })
     const second = run(fixture, ['--no-start', '--json'])
     equal(second.status, 0, `rotate: ${second.stdout}${second.stderr}`)
     const refs = readFileSync(join(fixture.configDir, 'credentials', 'credentials.yaml'), 'utf8')
@@ -327,13 +332,56 @@ try {
   check('an unknown provider needs an explicit credential ref', () => {
     const fixture = makeFixture('ref')
     writeDeployEnv(fixture, {
-      DSH_WFXM_FRONTDESK_PROVIDER: 'google',
+      DSH_WFXM_MODEL_PROVIDER: 'google',
       DSH_WFXM_MODEL_API_KEY_REF: '',
     })
     const result = run(fixture, ['--json'])
     equal(result.status, 2, `unknown ref exit: ${result.stderr}`)
     assert(step(parse(result), 'config').detail.includes('DSH_WFXM_MODEL_API_KEY_REF'),
       'asks for the explicit ref name')
+  })
+  check('image provider is selectable and written to wfxm.yaml', () => {
+    const fixture = makeFixture('image-provider')
+    writeDeployEnv(fixture, {
+      DSH_WFXM_IMAGE_PROVIDER: 'openai',
+      DSH_WFXM_IMAGE_MODEL: 'gpt-image-1',
+      DSH_WFXM_IMAGE_UNDERSTAND_MODEL: 'gpt-4.1-mini',
+    })
+    const result = run(fixture, ['--no-start', '--json'])
+    equal(result.status, 0, `install: ${result.stdout}${result.stderr}`)
+    const yaml = readFileSync(fixture.yamlFile, 'utf8')
+    assert(yaml.includes('provider: openai'), 'image provider written')
+    assert(yaml.includes('imageModel: gpt-image-1'), 'image model written')
+    assert(yaml.includes('understandModel: gpt-4.1-mini'), 'vision model written')
+    assert(yaml.includes('apiKeyRef: IMAGE_API_KEY'), 'neutral credentials ref written')
+    const refs = readFileSync(join(fixture.configDir, 'credentials', 'credentials.yaml'), 'utf8')
+    assert(refs.includes('IMAGE_API_KEY'), 'image key stored under the neutral ref')
+  })
+
+  check('legacy env names still install and are reported as deprecated', () => {
+    const fixture = makeFixture('legacy')
+    writeDeployEnv(fixture, {
+      DSH_WFXM_FEISHU_SECRET: '',
+      FEISHU_APP_SECRET: fixture.secret,
+      DSH_WFXM_MODEL_PROVIDER: '',
+      DSH_WFXM_FRONTDESK_PROVIDER: 'deepseek-official',
+      DSH_WFXM_MODEL: '',
+      DSH_WFXM_FRONTDESK_MODEL: 'deepseek-chat',
+      DSH_WFXM_IMAGE_API_KEY: '',
+      MINIMAX_API_KEY: fixture.mediaKey,
+    })
+    const result = run(fixture, ['--no-start', '--json'])
+    equal(result.status, 0, `legacy install: ${result.stdout}${result.stderr}`)
+    const report = parse(result)
+    const aliases = report.deprecated.map((item) => item.key)
+    for (const key of ['FEISHU_APP_SECRET', 'DSH_WFXM_FRONTDESK_PROVIDER', 'DSH_WFXM_FRONTDESK_MODEL', 'MINIMAX_API_KEY']) {
+      assert(aliases.includes(key), `${key} reported as deprecated`)
+    }
+    const yaml = readFileSync(fixture.yamlFile, 'utf8')
+    assert(yaml.includes('provider: minimax'), 'legacy image defaults to the minimax shape')
+    const sdk = readFileSync(join(fixture.dshHome, 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
+    equal(readModelBlock(sdk).model, 'deepseek-chat', 'legacy front-desk model applied')
+    assert(!`${result.stdout}${result.stderr}`.includes(fixture.secret), 'secret is not printed')
   })
 } finally {
   for (const dir of temps) {

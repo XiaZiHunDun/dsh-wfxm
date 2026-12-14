@@ -1,9 +1,10 @@
 /**
  * Shared types and constants for the media capability (docs/25 H-5/H-6).
  *
- * The module talks to MiniMax only through its documented HTTP API:
- * - `POST /v1/chat/completions` with `MiniMax-M3` for image understanding;
- * - `POST /v1/image_generation` with `image-01` / `image-01-live` for generation.
+ * The module speaks three documented HTTP shapes, selected by `provider`
+ * (see `providers.ts`): MiniMax, OpenAI/OpenAI-compatible, and Gemini. No model
+ * vendor name is hard-coded into the configuration surface any more: the
+ * defaults below only describe each provider's documented wire format.
  *
  * Nothing here imports dsh: the tool surface is registered from `tools.ts`.
  */
@@ -12,10 +13,16 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { PROVIDER_DEFAULTS } from './providers.js'
+
+export const MEDIA_PROVIDERS = ['minimax', 'openai', 'google', 'openai-compatible'] as const
+export type MediaProvider = (typeof MEDIA_PROVIDERS)[number]
+
+/** Backwards-compatible single-value export (MiniMax was the first provider). */
 export const DEFAULT_BASE_URL = 'https://api.minimaxi.com'
 export const DEFAULT_IMAGE_MODEL = 'image-01'
 export const DEFAULT_UNDERSTAND_MODEL = 'MiniMax-M3'
-/** MiniMax caps local reference images at 10MB. */
+/** Providers cap local reference images; 10MB is the conservative common value. */
 export const MAX_INPUT_IMAGE_BYTES = 10 * 1024 * 1024
 /** Our own cap for generated files (matches the task attachment ceiling). */
 export const MAX_OUTPUT_IMAGE_BYTES = 20 * 1024 * 1024
@@ -66,8 +73,12 @@ export class MediaError extends Error {
 }
 
 export interface MediaConfig {
+  /** `minimax` | `openai` | `google` | `openai-compatible`. */
+  readonly provider: MediaProvider
   /** Resolved key; null means every call fails visibly with `media-unconfigured`. */
   readonly apiKey: string | null
+  /** Credentials ref this key was read from (or should be written to). */
+  readonly apiKeyRef: string
   readonly baseUrl: string
   readonly imageModel: string
   readonly understandModel: string
@@ -117,13 +128,24 @@ function readCredentialRef(file: string, name: string): string | null {
   return null
 }
 
-function resolveApiKey(env: NodeJS.ProcessEnv): string | null {
-  const direct = readString(env, 'MINIMAX_API_KEY') ?? readString(env, 'DSH_WFXM_MINIMAX_API_KEY')
+export function parseMediaProvider(raw: string | null | undefined): MediaProvider {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  return (MEDIA_PROVIDERS as readonly string[]).includes(value) ? value as MediaProvider : 'minimax'
+}
+
+function resolveApiKey(env: NodeJS.ProcessEnv, provider: MediaProvider, ref: string): string | null {
+  const direct = readString(env, 'DSH_WFXM_IMAGE_API_KEY')
   if (direct !== null) return direct
+  // Provider-native names are still honoured as a direct source; the config
+  // surface itself never asks the user to name a vendor.
+  for (const key of PROVIDER_DEFAULTS[provider].apiKeyEnv) {
+    const value = readString(env, key)
+    if (value !== null) return value
+  }
   const explicit = readString(env, 'DSH_WFXM_CREDENTIALS') ?? readString(env, 'DSH_CREDENTIALS')
   const home = readString(env, 'DSH_HOME') ?? join(homedir(), '.dsh')
   const file = explicit ?? join(home, '.credentials.yaml')
-  return readCredentialRef(file, 'MINIMAX_API_KEY')
+  return readCredentialRef(file, ref)
 }
 
 function resolveMediaDir(env: NodeJS.ProcessEnv): string {
@@ -140,14 +162,32 @@ function resolveReadRoots(env: NodeJS.ProcessEnv): string[] {
   return raw.split(':').map((item) => item.trim()).filter((item) => item !== '')
 }
 
+/** Generic first, then the legacy MiniMax aliases (one deprecation cycle). */
+function readLegacy(env: NodeJS.ProcessEnv, provider: MediaProvider, legacyKey: string): string | null {
+  return provider === 'minimax' ? readString(env, legacyKey) : null
+}
+
 export function readMediaConfig(env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): MediaConfig {
-  const baseUrl = (readString(env, 'MINIMAX_BASE_URL') ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+  const provider = parseMediaProvider(readString(env, 'DSH_WFXM_IMAGE_PROVIDER'))
+  const defaults = PROVIDER_DEFAULTS[provider]
+  const baseUrl = (
+    readString(env, 'DSH_WFXM_IMAGE_BASE_URL')
+    ?? readLegacy(env, provider, 'MINIMAX_BASE_URL')
+    ?? defaults.baseUrl
+  ).replace(/\/+$/, '')
+  const apiKeyRef = readString(env, 'DSH_WFXM_IMAGE_API_KEY_REF') ?? defaults.apiKeyRef
   const mode = readString(env, 'DSH_WFXM_MEDIA_MODE') === 'outbox' ? 'outbox' : 'workspace'
   return {
-    apiKey: resolveApiKey(env),
+    provider,
+    apiKey: resolveApiKey(env, provider, apiKeyRef),
+    apiKeyRef,
     baseUrl,
-    imageModel: readString(env, 'MINIMAX_IMAGE_MODEL') ?? DEFAULT_IMAGE_MODEL,
-    understandModel: readString(env, 'MINIMAX_UNDERSTAND_MODEL') ?? DEFAULT_UNDERSTAND_MODEL,
+    imageModel: readString(env, 'DSH_WFXM_IMAGE_MODEL')
+      ?? readLegacy(env, provider, 'MINIMAX_IMAGE_MODEL')
+      ?? defaults.imageModel,
+    understandModel: readString(env, 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL')
+      ?? readLegacy(env, provider, 'MINIMAX_UNDERSTAND_MODEL')
+      ?? defaults.understandModel,
     mediaDir: resolveMediaDir(env),
     dailyUnits: readInt(env, 'DSH_WFXM_MEDIA_DAILY_UNITS', 100, 0, 1_000_000),
     mode,

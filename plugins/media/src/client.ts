@@ -1,13 +1,15 @@
 /**
- * Thin MiniMax HTTP client: one JSON POST, bounded timeout, one retry for
- * transient failures, and a single place that maps provider error codes.
+ * One JSON POST with a bounded timeout, one retry for transient failures, and a
+ * single place that maps HTTP/provider error codes to `MediaError`.
  *
  * `fetchImpl` is injectable so every verify suite runs without network.
  */
 
-import { MediaError, type MediaErrorCode } from './model.js'
+import { MediaError, type MediaErrorCode, type MediaProvider } from './model.js'
+import { authHeaders, providerLabel } from './providers.js'
 
-export interface MinimaxRequestOptions {
+export interface MediaRequestOptions {
+  readonly provider: MediaProvider
   readonly apiKey: string | null
   readonly baseUrl: string
   readonly timeoutMs: number
@@ -18,46 +20,62 @@ export interface MinimaxRequestOptions {
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-function providerError(statusCode: number, statusMessage: string): MediaError {
-  const message = statusMessage === '' ? `MiniMax error ${statusCode}` : statusMessage
-  switch (statusCode) {
+/** MiniMax business codes (the `base_resp` envelope other providers lack). */
+function minimaxProviderError(code: number, message: string): MediaError {
+  const text = message === '' ? `MiniMax error ${code}` : message
+  switch (code) {
     case 1002:
-      return new MediaError('rate-limited', message, { retryable: true, providerCode: statusCode })
+      return new MediaError('rate-limited', text, { retryable: true, providerCode: code })
     case 1004:
     case 2049:
-      return new MediaError('auth', message, { providerCode: statusCode })
+      return new MediaError('auth', text, { providerCode: code })
     case 1008:
-      return new MediaError('quota', message, { providerCode: statusCode })
+      return new MediaError('quota', text, { providerCode: code })
     case 1026:
-      return new MediaError('content-blocked', message, { providerCode: statusCode })
+      return new MediaError('content-blocked', text, { providerCode: code })
     case 2013:
-      return new MediaError('invalid-input', message, { providerCode: statusCode })
+      return new MediaError('invalid-input', text, { providerCode: code })
     default:
-      return new MediaError('provider-error', message, { providerCode: statusCode })
+      return new MediaError('provider-error', text, { providerCode: code })
   }
 }
 
-function httpError(status: number, body: string): MediaError {
+function httpError(provider: MediaProvider, status: number, body: string): MediaError {
+  const label = providerLabel(provider)
   if (status === 401 || status === 403) {
-    return new MediaError('auth', `MiniMax authentication failed (HTTP ${status})`)
+    return new MediaError('auth', `${label} authentication failed (HTTP ${status})`)
   }
   if (status === 429) {
-    return new MediaError('rate-limited', 'MiniMax rate limit reached (HTTP 429)', { retryable: true })
+    return new MediaError('rate-limited', `${label} rate limit reached (HTTP 429)`, { retryable: true })
   }
   if (status >= 500) {
-    return new MediaError('provider-error', `MiniMax is unavailable (HTTP ${status})`, { retryable: true })
+    return new MediaError('provider-error', `${label} is unavailable (HTTP ${status})`, { retryable: true })
   }
-  return new MediaError('provider-error', `MiniMax rejected the request (HTTP ${status}): ${body.slice(0, 200)}`)
+  return new MediaError('provider-error', `${label} rejected the request (HTTP ${status}): ${body.slice(0, 200)}`)
+}
+
+/** True when the provider wraps business errors in `base_resp` (MiniMax only). */
+function checkEnvelope(provider: MediaProvider, record: Record<string, unknown>): MediaError | null {
+  if (provider !== 'minimax') return null
+  const base = record.base_resp
+  if (typeof base !== 'object' || base === null || Array.isArray(base)) return null
+  const statusCode = Number((base as Record<string, unknown>).status_code ?? 0)
+  if (!Number.isFinite(statusCode) || statusCode === 0) return null
+  return minimaxProviderError(statusCode, String((base as Record<string, unknown>).status_msg ?? ''))
 }
 
 /** POST one JSON body; returns the parsed object or throws `MediaError`. */
-export async function minimaxJson(
+export async function requestJson(
   path: string,
   body: unknown,
-  options: MinimaxRequestOptions,
+  options: MediaRequestOptions,
 ): Promise<Record<string, unknown>> {
+  const label = providerLabel(options.provider)
   if (options.apiKey === null || options.apiKey === '') {
-    throw new MediaError('unconfigured', 'MINIMAX_API_KEY is not configured')
+    throw new MediaError('unconfigured', `${options.provider} 的图片 API key 未配置`)
+  }
+  if (options.baseUrl === '') {
+    throw new MediaError('unconfigured', `${options.provider} 的 base URL 未配置`)
   }
   const fetchImpl = options.fetchImpl ?? fetch
   const sleep = options.sleep ?? defaultSleep
@@ -72,14 +90,14 @@ export async function minimaxJson(
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${options.apiKey}`,
+          ...authHeaders(options.provider, options.apiKey),
         },
         body: JSON.stringify(body),
         signal: controller.signal,
       })
       const text = await response.text()
       if (!response.ok) {
-        last = httpError(response.status, text)
+        last = httpError(options.provider, response.status, text)
         if (last.retryable && attempt < retries) {
           await sleep(300 * (attempt + 1))
           continue
@@ -90,32 +108,27 @@ export async function minimaxJson(
       try {
         parsed = JSON.parse(text)
       } catch {
-        throw new MediaError('provider-error', 'MiniMax returned invalid JSON')
+        throw new MediaError('provider-error', `${label} returned invalid JSON`)
       }
       if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        throw new MediaError('provider-error', 'MiniMax returned a non-object response')
+        throw new MediaError('provider-error', `${label} returned a non-object response`)
       }
       const record = parsed as Record<string, unknown>
-      const base = record.base_resp
-      if (typeof base === 'object' && base !== null && !Array.isArray(base)) {
-        const statusCode = Number((base as Record<string, unknown>).status_code ?? 0)
-        if (Number.isFinite(statusCode) && statusCode !== 0) {
-          const statusMessage = String((base as Record<string, unknown>).status_msg ?? '')
-          const error = providerError(statusCode, statusMessage)
-          if (error.retryable && attempt < retries) {
-            last = error
-            await sleep(300 * (attempt + 1))
-            continue
-          }
-          throw error
+      const envelope = checkEnvelope(options.provider, record)
+      if (envelope !== null) {
+        if (envelope.retryable && attempt < retries) {
+          last = envelope
+          await sleep(300 * (attempt + 1))
+          continue
         }
+        throw envelope
       }
       return record
     } catch (error) {
       if (error instanceof MediaError) throw error
       const name = error instanceof Error ? error.name : ''
       if (name === 'AbortError') {
-        last = new MediaError('timeout', `MiniMax request timed out after ${options.timeoutMs}ms`, { retryable: true })
+        last = new MediaError('timeout', `${label} request timed out after ${options.timeoutMs}ms`, { retryable: true })
         if (attempt < retries) {
           await sleep(300 * (attempt + 1))
           continue
@@ -124,7 +137,7 @@ export async function minimaxJson(
       }
       last = new MediaError(
         'provider-error',
-        `MiniMax request failed: ${error instanceof Error ? error.message : String(error)}`,
+        `${label} request failed: ${error instanceof Error ? error.message : String(error)}`,
         { retryable: true },
       )
       if (attempt < retries) {
@@ -136,7 +149,7 @@ export async function minimaxJson(
       clearTimeout(timer)
     }
   }
-  throw last ?? new MediaError('provider-error', 'MiniMax request failed')
+  throw last ?? new MediaError('provider-error', `${label} request failed`)
 }
 
 export function errorCodeOf(error: unknown): MediaErrorCode | null {

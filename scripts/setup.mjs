@@ -62,11 +62,33 @@ import {
 
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STAGES = ['preflight', 'dirs', 'profiles', 'feishu', 'models', 'doctor', 'summary']
-const DEFAULT_MEDIA = {
-  baseUrl: 'https://api.minimaxi.com',
-  imageModel: 'image-01',
-  understandModel: 'MiniMax-M3',
+/**
+ * Image provider defaults. Kept as a plain table so the wizard works before
+ * `plugins/media` is built; the plugin repeats the same values for runtime.
+ */
+const MEDIA_DEFAULTS = {
+  minimax: {
+    baseUrl: 'https://api.minimaxi.com',
+    imageModel: 'image-01',
+    understandModel: 'MiniMax-M3',
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com',
+    imageModel: 'gpt-image-1',
+    understandModel: 'gpt-4.1-mini',
+  },
+  google: {
+    baseUrl: 'https://generativelanguage.googleapis.com',
+    imageModel: 'gemini-2.5-flash-image',
+    understandModel: 'gemini-2.5-flash',
+  },
+  'openai-compatible': {
+    baseUrl: '',
+    imageModel: 'gpt-image-1',
+    understandModel: 'gpt-4.1-mini',
+  },
 }
+const MEDIA_PROVIDERS = Object.keys(MEDIA_DEFAULTS)
 
 const args = process.argv.slice(2)
 function option(name, fallback = null) {
@@ -394,6 +416,21 @@ async function askSecret(ctx, label) {
     process.stdin.resume()
     process.stdin.on('data', onData)
   })
+}
+
+/**
+ * Interactive image-provider answers. The key is collected separately (hidden)
+ * after the config is assembled, so this only asks the non-secret shape.
+ */
+async function promptMedia(ctx) {
+  const provider = (await ask(ctx, `图片 provider (${MEDIA_PROVIDERS.join('/')})`, 'minimax')).toLowerCase()
+  const defaults = MEDIA_DEFAULTS[provider] ?? MEDIA_DEFAULTS.minimax
+  return {
+    provider,
+    baseUrl: await ask(ctx, '图片 API baseUrl', defaults.baseUrl),
+    imageModel: await ask(ctx, '图片生成模型', defaults.imageModel),
+    understandModel: await ask(ctx, '图片理解模型', defaults.understandModel),
+  }
 }
 
 /** `next` is a command or a list of them; multi-line text is split for display. */
@@ -743,31 +780,50 @@ async function models(ctx) {
     notes.push(`task → headless (${(task ?? frontdesk).provider}/${(task ?? frontdesk).model})`)
   }
 
-  const mediaAnswer = ctx.answers.media ?? null
+  let mediaAnswer = ctx.answers.media ?? null
+  if (mediaAnswer === null && !config.media && !ctx.nonInteractive && !ctx.dryRun) {
+    if (await askYesNo(ctx, '启用图片生成/理解？', false)) {
+      mediaAnswer = await promptMedia(ctx)
+    }
+  }
   if (mediaAnswer) {
+    const provider = String(mediaAnswer.provider ?? config.media?.provider ?? 'minimax').trim()
+    if (!MEDIA_PROVIDERS.includes(provider)) {
+      return result('failed', `media.provider 只能是 ${MEDIA_PROVIDERS.join(' / ')}`)
+    }
+    const defaults = MEDIA_DEFAULTS[provider]
+    const baseUrl = String(mediaAnswer.baseUrl ?? config.media?.baseUrl ?? defaults.baseUrl).trim()
     const media = {
-      provider: 'minimax',
-      baseUrl: mediaAnswer.baseUrl ?? config.media?.baseUrl ?? DEFAULT_MEDIA.baseUrl,
-      imageModel: mediaAnswer.imageModel ?? config.media?.imageModel ?? DEFAULT_MEDIA.imageModel,
-      understandModel: mediaAnswer.understandModel ?? config.media?.understandModel ?? DEFAULT_MEDIA.understandModel,
-      apiKeyRef: MEDIA_API_KEY_REF,
+      provider,
+      ...(baseUrl === '' ? {} : { baseUrl }),
+      imageModel: mediaAnswer.imageModel ?? config.media?.imageModel ?? defaults.imageModel,
+      understandModel: mediaAnswer.understandModel
+        ?? config.media?.understandModel
+        ?? defaults.understandModel,
+      apiKeyRef: mediaAnswer.apiKeyRef ?? config.media?.apiKeyRef ?? MEDIA_API_KEY_REF,
+    }
+    if (provider === 'openai-compatible' && baseUrl === '') {
+      return result('failed', 'openai-compatible 需要 media.baseUrl（自建网关地址）')
     }
     config.media = media
-    let key = null
+    let key = mediaAnswer.apiKey ?? null
     if (mediaAnswer.apiKeyFile) {
       const file = resolve(mediaAnswer.apiKeyFile)
       if (!existsSync(file)) return result('failed', `media.apiKeyFile 不存在：${file}`)
       key = readFileSync(file, 'utf8').trim()
-    } else if (ctx.env.MINIMAX_API_KEY?.trim()) {
-      key = ctx.env.MINIMAX_API_KEY.trim()
-    } else if (!ctx.nonInteractive) {
-      key = await askSecret(ctx, 'MiniMax API key（写入 credentials refs，不输出）')
+    } else if (!key) {
+      key = ctx.env.DSH_WFXM_IMAGE_API_KEY?.trim() || ctx.env.MINIMAX_API_KEY?.trim() || null
+    }
+    if (!key && !ctx.nonInteractive && !ctx.dryRun) {
+      key = await askSecret(ctx, `${provider} 图片 API key（写入 credentials refs，不输出）`)
     }
     if (key) {
-      const ref = writeRef(ctx, credentialPath(ctx, config), MEDIA_API_KEY_REF, key)
-      notes.push(ref.planned ? `将写入 refs.${MEDIA_API_KEY_REF}` : ref.written ? `已写入 refs.${MEDIA_API_KEY_REF}` : 'refs 已存在')
+      const ref = writeRef(ctx, credentialPath(ctx, config), media.apiKeyRef, key)
+      notes.push(ref.planned
+        ? `将写入 refs.${media.apiKeyRef}`
+        : ref.written ? `已写入 refs.${media.apiKeyRef}` : 'refs 已存在')
     } else {
-      notes.push(`未提供 ${MEDIA_API_KEY_REF}；图片工具会明确报未配置`)
+      notes.push(`未提供 ${media.apiKeyRef}；图片工具会明确报未配置`)
     }
   } else if (!config.media) {
     notes.push('图片能力未配置（可选）')

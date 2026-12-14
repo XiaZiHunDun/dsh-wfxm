@@ -62,11 +62,14 @@ export function apply(ctx: ContextLike): void {
   })
 
   ctx.logger?.info?.(
-    `[media] mode=${config.mode} storage=${config.mediaDir} daily=${config.dailyUnits === 0 ? 'unlimited' : config.dailyUnits}`
+    `[media] provider=${config.provider} mode=${config.mode} storage=${config.mediaDir}`
+      + ` daily=${config.dailyUnits === 0 ? 'unlimited' : config.dailyUnits}`
       + ` key=${config.apiKey === null ? 'missing' : 'configured'}`
       + ` tools=${only === undefined ? 'both' : only.length === 0 ? 'none' : only.join(',')}`,
   )
   if (config.apiKey === null) {
-    ctx.logger?.warn?.('[media] MINIMAX_API_KEY is not configured; image tools will fail with media-unconfigured')
+    ctx.logger?.warn?.(
+      `[media] 图片 API key 未配置（refs.${config.apiKeyRef}）；图片工具会失败并提示 media-unconfigured`,
+    )
   }
 }

@@ -1,4 +1,5 @@
-# dsh-wfxm media bundle (image understanding / generation through MiniMax).
+# dsh-wfxm media bundle (image understanding / generation; provider chosen by
+# DSH_WFXM_IMAGE_PROVIDER: minimax | openai | google | openai-compatible).
 # Inserted into a profile by `node scripts/install-profile-bundle.mjs`.
 - insert:
     - id: dsh-wfxm-media

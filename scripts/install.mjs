@@ -4,16 +4,16 @@
  *
  *   ./install.sh [--env-file <path>] [--no-start] [--no-pair] [--dry-run] [--json]
  *
- * The user owns exactly one file: `~/.config/dsh-wfxm/deploy.env`
- * (template: `deploy/wfxm.env.example`). Directories, dsh profiles, Feishu
- * credentials, model roles, the background service and the first `/bind` code
- * are all derived from it, so the only commands a user needs are this one, and
- * this one again after editing the env file.
+ * Two supported shapes:
+ * - TTY, no config file → interactive wizard (`scripts/setup.mjs`) writes
+ *   `~/.config/dsh-wfxm/wfxm.yaml` plus credential files. No env file needed.
+ * - `--env-file` / non-TTY (CI, containers) → the file supplies the answers and
+ *   the same staged setup runs non-interactively.
  *
- * No `export`, no `unset`, no PATH surgery: the shell wrapper
- * (`install.sh`) resolves Node >= 24 and drops `LD_LIBRARY_PATH` before exec.
- * Secrets are read from the env file and written to `0600` credential files;
- * they never appear on argv or in output.
+ * No `export`, no `unset`, no PATH surgery: the shell wrapper (`install.sh`)
+ * resolves Node >= 24 and drops `LD_LIBRARY_PATH` before exec. Secrets are read
+ * from the env file or the TTY and written to `0600` credential files; they
+ * never appear on argv or in output.
  */
 import { spawnSync } from 'node:child_process'
 import {
@@ -63,6 +63,7 @@ function usage() {
     '  --env-file <path>   你的配置文件（默认 ~/.config/dsh-wfxm/deploy.env）',
     '  --no-start          只安装配置，不启动常驻服务',
     '  --no-pair           启动后不生成首次 /bind 配对码',
+    '  --non-interactive   从不提问；缺配置时退出 2（CI / 容器用）',
     '  --dry-run           只校验配置并打印将要执行的步骤，不写任何文件',
     '  --json              输出一份机器可读结果',
     '  --home <dir>        HOME（隔离测试用）',
@@ -71,8 +72,9 @@ function usage() {
     '  --dsh-home <dir>    DSH_HOME（默认 ~/.dsh）',
     '  --root <dir>        仓库或 Release 解包根目录',
     '',
-    '首次运行会创建配置文件并退出（退出码 2）：填好后再运行同一条命令。',
-    '退出码：0 完成 · 1 环境或步骤失败 · 2 还缺用户输入（配置文件未填）。',
+    'TTY 下首次运行直接进入交互向导（不写配置文件）；',
+    '用 --env-file 时则按文件安装，缺项会列出变量名并退出 2。',
+    '退出码：0 完成 · 1 环境或步骤失败 · 2 还缺用户输入。',
   ].join('\n')
 }
 
@@ -126,6 +128,8 @@ function buildContext() {
     deployEnv: resolve(option('env-file', join(configDir, 'deploy.env'))),
     serveEnv: join(configDir, 'serve.env'),
     values: {},
+    deprecated: [],
+    interactive: false,
     injected: {},
   }
 }
@@ -150,8 +154,8 @@ function injectableEnv(ctx) {
   const values = ctx.values
   const injected = { DSH_WFXM_DATA_DIR: ctx.dataRoot }
   const optional = [
-    'DSH_WFXM_FEISHU_APP_ID', 'DSH_WFXM_FEISHU_DOMAIN', 'FEISHU_APP_SECRET',
-    'DSH_WFXM_FRONTDESK_PROVIDER', 'DSH_WFXM_FRONTDESK_MODEL', 'DSH_WFXM_FRONTDESK_BASE_URL',
+    'DSH_WFXM_FEISHU_APP_ID', 'DSH_WFXM_FEISHU_DOMAIN', 'DSH_WFXM_FEISHU_SECRET',
+    'DSH_WFXM_MODEL_PROVIDER', 'DSH_WFXM_MODEL', 'DSH_WFXM_MODEL_BASE_URL',
     'DSH_WFXM_TASK_PROVIDER', 'DSH_WFXM_TASK_MODEL', 'DSH_WFXM_TASK_BASE_URL',
     'DSH_WFXM_NODE_BIN', 'DSH_WFXM_DSH_BIN',
   ]
@@ -159,8 +163,11 @@ function injectableEnv(ctx) {
     const value = String(values[key] ?? '').trim()
     if (value !== '') injected[key] = value
   }
-  if (String(values.MINIMAX_API_KEY ?? '').trim() !== '') {
-    for (const key of ['MINIMAX_API_KEY', 'MINIMAX_BASE_URL', 'MINIMAX_IMAGE_MODEL', 'MINIMAX_UNDERSTAND_MODEL']) {
+  if (String(values.DSH_WFXM_IMAGE_API_KEY ?? '').trim() !== '') {
+    for (const key of [
+      'DSH_WFXM_IMAGE_API_KEY', 'DSH_WFXM_IMAGE_PROVIDER', 'DSH_WFXM_IMAGE_BASE_URL',
+      'DSH_WFXM_IMAGE_MODEL', 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL', 'DSH_WFXM_IMAGE_API_KEY_REF',
+    ]) {
       const value = String(values[key] ?? '').trim()
       if (value !== '') injected[key] = value
     }
@@ -176,12 +183,15 @@ function injectableEnv(ctx) {
 
 /* ------------------------------------------------------------- utilities */
 
-function runScript(ctx, script, scriptArgs, { timeout = 600_000 } = {}) {
+function runScript(ctx, script, scriptArgs, { timeout = 600_000, inherit = false } = {}) {
   const result = spawnSync(process.execPath, [join(ctx.root, 'scripts', script), ...scriptArgs], {
     cwd: ctx.root,
     env: { ...ctx.env, ...ctx.injected, LD_LIBRARY_PATH: '' },
     encoding: 'utf8',
     timeout,
+    // The interactive wizard owns the TTY: pass it straight through so prompts
+    // and hidden input behave exactly like running `wfxm setup` yourself.
+    ...(inherit ? { stdio: 'inherit' } : {}),
   })
   return {
     status: result.status,
@@ -214,6 +224,38 @@ function isPlaceholder(value) {
   return PLACEHOLDER_RE.test(String(value ?? '').trim())
 }
 
+/**
+ * Generic name → model-branded aliases from earlier releases. Values are
+ * normalised once at load time, so the rest of the installer only ever reads
+ * neutral keys; the alias that was used is reported as a deprecation.
+ */
+const ENV_ALIASES = {
+  DSH_WFXM_FEISHU_SECRET: ['FEISHU_APP_SECRET'],
+  DSH_WFXM_MODEL_PROVIDER: ['DSH_WFXM_FRONTDESK_PROVIDER'],
+  DSH_WFXM_MODEL: ['DSH_WFXM_FRONTDESK_MODEL'],
+  DSH_WFXM_MODEL_BASE_URL: ['DSH_WFXM_FRONTDESK_BASE_URL'],
+  DSH_WFXM_IMAGE_API_KEY: ['MINIMAX_API_KEY'],
+  DSH_WFXM_IMAGE_BASE_URL: ['MINIMAX_BASE_URL'],
+  DSH_WFXM_IMAGE_MODEL: ['MINIMAX_IMAGE_MODEL'],
+  DSH_WFXM_IMAGE_UNDERSTAND_MODEL: ['MINIMAX_UNDERSTAND_MODEL'],
+}
+
+function normalizeDeployValues(raw) {
+  const values = { ...raw }
+  const deprecated = []
+  for (const [key, aliases] of Object.entries(ENV_ALIASES)) {
+    if (String(values[key] ?? '').trim() !== '') continue
+    for (const alias of aliases) {
+      const value = String(raw[alias] ?? '').trim()
+      if (value === '') continue
+      values[key] = value
+      deprecated.push({ key: alias, replacement: key })
+      break
+    }
+  }
+  return { values, deprecated }
+}
+
 const MODEL_KEY_REFS = {
   'deepseek-official': 'DEEPSEEK_API_KEY',
   deepseek: 'DEEPSEEK_API_KEY',
@@ -221,7 +263,7 @@ const MODEL_KEY_REFS = {
   anthropic: 'ANTHROPIC_API_KEY',
 }
 
-function ensureDeployEnv(ctx) {
+function ensureDeployEnv(ctx, { createTemplate = true } = {}) {
   if (existsSync(ctx.deployEnv)) {
     if ((statSync(ctx.deployEnv).mode & 0o077) !== 0) {
       chmodSync(ctx.deployEnv, 0o600)
@@ -229,9 +271,20 @@ function ensureDeployEnv(ctx) {
     } else {
       record('config-file', 'ok', ctx.deployEnv)
     }
-    ctx.values = loadEnvFile(ctx.deployEnv)
+    const normalized = normalizeDeployValues(loadEnvFile(ctx.deployEnv))
+    ctx.values = normalized.values
+    ctx.deprecated = normalized.deprecated
+    if (normalized.deprecated.length > 0) {
+      record(
+        'env-alias',
+        'warn',
+        `旧变量名仍可用，请改名：${normalized.deprecated.map((item) => `${item.key}→${item.replacement}`).join('，')}`,
+      )
+    }
     return true
   }
+
+  if (!createTemplate) return false
 
   const template = join(ctx.root, 'deploy', 'wfxm.env.example')
   if (!existsSync(template)) {
@@ -262,9 +315,9 @@ function validateValues(ctx) {
   if (appId !== '' && !isPlaceholder(appId) && !/^cli_[A-Za-z0-9]+$/.test(appId)) {
     problems.push('DSH_WFXM_FEISHU_APP_ID 格式不正确：必须是 cli_ 加字母数字')
   }
-  required('FEISHU_APP_SECRET', '飞书应用 App Secret')
-  const provider = required('DSH_WFXM_FRONTDESK_PROVIDER', '前台模型 provider')
-  required('DSH_WFXM_FRONTDESK_MODEL', '前台模型 model')
+  required('DSH_WFXM_FEISHU_SECRET', '飞书应用 App Secret')
+  const provider = required('DSH_WFXM_MODEL_PROVIDER', '前台模型 provider')
+  required('DSH_WFXM_MODEL', '前台模型 model')
 
   const taskProvider = String(values.DSH_WFXM_TASK_PROVIDER ?? '').trim()
   const taskModel = String(values.DSH_WFXM_TASK_MODEL ?? '').trim()
@@ -291,15 +344,31 @@ function validateValues(ctx) {
       + `（常见 ${Object.values(MODEL_KEY_REFS).join(' / ')}）`,
     )
   }
+
+  const imageProvider = String(values.DSH_WFXM_IMAGE_PROVIDER ?? '').trim()
+  const imageConfig = [
+    'DSH_WFXM_IMAGE_PROVIDER',
+    'DSH_WFXM_IMAGE_API_KEY',
+    'DSH_WFXM_IMAGE_BASE_URL',
+    'DSH_WFXM_IMAGE_MODEL',
+    'DSH_WFXM_IMAGE_UNDERSTAND_MODEL',
+    'DSH_WFXM_IMAGE_API_KEY_REF',
+  ].some((key) => String(values[key] ?? '').trim() !== '')
+  if (imageConfig && !['minimax', 'openai', 'google', 'openai-compatible'].includes(imageProvider || 'minimax')) {
+    problems.push('DSH_WFXM_IMAGE_PROVIDER 只能是 minimax / openai / google / openai-compatible')
+  }
+  if (imageProvider === 'openai-compatible' && String(values.DSH_WFXM_IMAGE_BASE_URL ?? '').trim() === '') {
+    problems.push('DSH_WFXM_IMAGE_PROVIDER=openai-compatible 时必须填写 DSH_WFXM_IMAGE_BASE_URL')
+  }
   return problems
 }
 
-function roleValues(values, prefix) {
-  const provider = String(values[`${prefix}_PROVIDER`] ?? '').trim()
-  const model = String(values[`${prefix}_MODEL`] ?? '').trim()
+function roleValues(values, providerKey, modelKey, baseUrlKey) {
+  const provider = String(values[providerKey] ?? '').trim()
+  const model = String(values[modelKey] ?? '').trim()
   if (isPlaceholder(provider) || isPlaceholder(model)) return null
   const role = { provider, model }
-  const baseUrl = String(values[`${prefix}_BASE_URL`] ?? '').trim()
+  const baseUrl = String(values[baseUrlKey] ?? '').trim()
   if (baseUrl !== '') role.baseUrl = baseUrl
   return role
 }
@@ -310,12 +379,12 @@ function buildAnswers(ctx) {
   const answers = {
     feishu: {
       appId: String(values.DSH_WFXM_FEISHU_APP_ID).trim(),
-      appSecretEnv: 'FEISHU_APP_SECRET',
+      appSecretEnv: 'DSH_WFXM_FEISHU_SECRET',
       domain: String(values.DSH_WFXM_FEISHU_DOMAIN ?? '').trim() || 'feishu',
     },
-    models: { frontdesk: roleValues(values, 'DSH_WFXM_FRONTDESK') },
+    models: { frontdesk: roleValues(values, 'DSH_WFXM_MODEL_PROVIDER', 'DSH_WFXM_MODEL', 'DSH_WFXM_MODEL_BASE_URL') },
   }
-  const task = roleValues(values, 'DSH_WFXM_TASK')
+  const task = roleValues(values, 'DSH_WFXM_TASK_PROVIDER', 'DSH_WFXM_TASK_MODEL', 'DSH_WFXM_TASK_BASE_URL')
   if (task !== null) answers.models.task = task
 
   const asrBase = String(values.DSH_WFXM_ASR_BASE_URL ?? '').trim()
@@ -330,12 +399,21 @@ function buildAnswers(ctx) {
     if (asrLanguage !== '') answers.models.speech.language = asrLanguage
   }
 
-  if (String(values.MINIMAX_API_KEY ?? '').trim() !== '') {
-    const media = {}
+  const imageConfigured = [
+    'DSH_WFXM_IMAGE_API_KEY',
+    'DSH_WFXM_IMAGE_BASE_URL',
+    'DSH_WFXM_IMAGE_MODEL',
+    'DSH_WFXM_IMAGE_UNDERSTAND_MODEL',
+  ].some((key) => String(values[key] ?? '').trim() !== '')
+  if (imageConfigured) {
+    const media = {
+      provider: String(values.DSH_WFXM_IMAGE_PROVIDER ?? '').trim() || 'minimax',
+    }
     for (const [envKey, field] of [
-      ['MINIMAX_BASE_URL', 'baseUrl'],
-      ['MINIMAX_IMAGE_MODEL', 'imageModel'],
-      ['MINIMAX_UNDERSTAND_MODEL', 'understandModel'],
+      ['DSH_WFXM_IMAGE_BASE_URL', 'baseUrl'],
+      ['DSH_WFXM_IMAGE_MODEL', 'imageModel'],
+      ['DSH_WFXM_IMAGE_UNDERSTAND_MODEL', 'understandModel'],
+      ['DSH_WFXM_IMAGE_API_KEY_REF', 'apiKeyRef'],
     ]) {
       const value = String(values[envKey] ?? '').trim()
       if (value !== '') media[field] = value
@@ -354,7 +432,7 @@ function writeModelKey(ctx) {
     record('model-key', 'skip', '未填模型 key；沿用 dsh 已有凭据')
     return true
   }
-  const provider = String(values.DSH_WFXM_FRONTDESK_PROVIDER).trim()
+  const provider = String(values.DSH_WFXM_MODEL_PROVIDER).trim()
   const ref = String(values.DSH_WFXM_MODEL_API_KEY_REF ?? '').trim() || MODEL_KEY_REFS[provider]
   const path = join(ctx.dshHome, '.credentials.yaml')
   let prior
@@ -386,7 +464,7 @@ function writeModelKey(ctx) {
  * `setup-feishu` performs, without re-running the whole stage.
  */
 function syncFeishuSecret(ctx) {
-  const secret = String(ctx.values.FEISHU_APP_SECRET ?? '').trim()
+  const secret = String(ctx.values.DSH_WFXM_FEISHU_SECRET ?? '').trim()
   if (secret === '') return true
   const read = readWfxmConfig({ file: join(ctx.configDir, 'wfxm.yaml'), env: ctx.env })
   const configured = read.fileConfig?.feishu ?? {}
@@ -457,24 +535,26 @@ function runSetup(ctx, answers) {
   if (!existsSync(ctx.serveEnv)) {
     writePrivateFile(ctx.serveEnv, '', { mode: 0o600 })
   }
-  const answersPath = join(ctx.configDir, 'deploy.answers.json')
-  writePrivateFile(answersPath, `${JSON.stringify(answers, null, 2)}\n`, { mode: 0o600 })
-  const setupArgs = [
-    '--non-interactive',
-    '--answers', answersPath,
-    '--env-file', ctx.serveEnv,
-    '--root', ctx.root,
-  ]
+  const setupArgs = ['--env-file', ctx.serveEnv, '--root', ctx.root]
+  let answersPath = null
+  if (answers !== null) {
+    // `--answers` means batch mode: the caller already collected every value.
+    answersPath = join(ctx.configDir, 'deploy.answers.json')
+    writePrivateFile(answersPath, `${JSON.stringify(answers, null, 2)}\n`, { mode: 0o600 })
+    setupArgs.push('--non-interactive', '--answers', answersPath)
+  }
   if (ctx.only.home) setupArgs.push('--home', ctx.home)
   if (ctx.only.config) setupArgs.push('--config', ctx.configDir)
   if (ctx.only.data) setupArgs.push('--data', ctx.dataRoot)
   if (ctx.only.dshHome) setupArgs.push('--dsh-home', ctx.dshHome)
   if (ctx.dryRun) setupArgs.push('--dry-run')
-  const result = runScript(ctx, 'setup.mjs', setupArgs)
-  try {
-    unlinkSync(answersPath)
-  } catch {
-    // The answers file holds no secret; leaving it behind is harmless.
+  const result = runScript(ctx, 'setup.mjs', setupArgs, { inherit: answers === null })
+  if (answersPath !== null) {
+    try {
+      unlinkSync(answersPath)
+    } catch {
+      // The answers file holds no secret; leaving it behind is harmless.
+    }
   }
   return result
 }
@@ -534,7 +614,8 @@ function printSteps(ctx) {
 
 function nextCommands(ctx) {
   const commands = []
-  if (!existsSync(ctx.deployEnv) || steps.some((step) => step.id === 'config' && step.status === 'pending')) {
+  if (ctx.interactive !== true
+    && (!existsSync(ctx.deployEnv) || steps.some((step) => step.id === 'config' && step.status === 'pending'))) {
     commands.push(`编辑 ${ctx.deployEnv}（第 1、2 组必填），然后重跑 ./install.sh`)
     return commands
   }
@@ -545,7 +626,9 @@ function nextCommands(ctx) {
     commands.push(`把安装末尾打印的 /bind <code> 发到机器人私聊，完成首次绑定`)
     commands.push(`./dsh-wfxm status --env-file ${ctx.serveEnv}`)
   }
-  commands.push(`之后改配置只需编辑 ${ctx.deployEnv} 并重跑 ./install.sh`)
+  commands.push(ctx.interactive === true
+    ? `之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后重跑 ./install.sh`
+    : `之后改配置只需编辑 ${ctx.deployEnv} 并重跑 ./install.sh`)
   return commands
 }
 
@@ -568,7 +651,9 @@ function finish(ctx, exitCode, extra = {}) {
     envFile: ctx.deployEnv,
     serveEnv: ctx.serveEnv,
     dryRun: ctx.dryRun,
+    interactive: ctx.interactive === true,
     steps,
+    deprecated: ctx.deprecated,
     ...extra,
     // A stopped install must not suggest starting the service.
     next: exitCode === 0
@@ -583,7 +668,7 @@ function finish(ctx, exitCode, extra = {}) {
   if (exitCode === 0) console.log(ctx.dryRun ? 'install dry-run complete (no file written)' : 'install complete')
   else if (exitCode === 2) console.log('install paused: 还差配置')
   else console.log('install stopped: 需要先修复上面的 FAIL')
-  console.log(`config    ${ctx.deployEnv}`)
+  console.log(`config    ${ctx.interactive === true ? join(ctx.configDir, 'wfxm.yaml') : ctx.deployEnv}`)
   console.log(`serve.env ${ctx.serveEnv}`)
   if (report.next.length > 0) {
     console.log('next:')
@@ -613,8 +698,32 @@ function main() {
     `${describePlatform()}${isSupportedPlatform() ? '' : '（未承诺支持，继续执行）'}`,
   )
 
-  const ready = ensureDeployEnv(ctx)
-  if (!ready) {
+  // A TTY install with no (or incomplete) env file asks the five essentials
+  // directly instead of making the user learn a file format first.
+  const interactive = !ctx.json && !ctx.dryRun
+    && process.stdin.isTTY === true && !has('non-interactive')
+  ctx.interactive = interactive
+  const ready = ensureDeployEnv(ctx, { createTemplate: !interactive })
+
+  let answers = null
+  if (ready) {
+    ctx.dataRoot = resolveDataRoot(ctx)
+    ctx.injected = injectableEnv(ctx)
+    const problems = validateValues(ctx)
+    if (problems.length > 0) {
+      if (!interactive) {
+        record('config', 'pending', `还缺 ${problems.length} 项：${problems.join('；')}`)
+        printSteps(ctx)
+        return finish(ctx, 2)
+      }
+      record('config', 'warn', `env 文件不完整（${problems.length} 项），转入交互向导`)
+    } else {
+      record('config', 'ok', '必填项齐全')
+      answers = buildAnswers(ctx)
+    }
+  } else if (interactive) {
+    record('config', 'interactive', '未找到配置文件：进入交互向导')
+  } else {
     const broken = steps.at(-1)?.status === 'fail'
     if (!broken) {
       record('config', 'pending', '填写配置文件后重跑；只有第 1、2 组必填，第 3、4 组可留空')
@@ -623,32 +732,28 @@ function main() {
     return finish(ctx, broken ? 1 : 2)
   }
 
-  ctx.dataRoot = resolveDataRoot(ctx)
+  if (ctx.dataRoot === null) ctx.dataRoot = resolveDataRoot(ctx)
   ctx.injected = injectableEnv(ctx)
 
-  const problems = validateValues(ctx)
-  if (problems.length > 0) {
-    record('config', 'pending', `还缺 ${problems.length} 项：${problems.join('；')}`)
-    printSteps(ctx)
-    return finish(ctx, 2)
+  if (answers !== null) {
+    record(
+      'roles',
+      'ok',
+      `前台 ${answers.models.frontdesk.provider}/${answers.models.frontdesk.model}`
+      + (answers.models.task
+        ? ` · 任务 ${answers.models.task.provider}/${answers.models.task.model}`
+        : ' · 任务沿用前台')
+      + (answers.media ? ' · 图片已启用' : ' · 图片未启用'),
+    )
   }
-  record('config', 'ok', '必填项齐全')
-
-  const answers = buildAnswers(ctx)
-  record(
-    'roles',
-    'ok',
-    `前台 ${answers.models.frontdesk.provider}/${answers.models.frontdesk.model}`
-    + (answers.models.task
-      ? ` · 任务 ${answers.models.task.provider}/${answers.models.task.model}`
-      : ' · 任务沿用前台')
-    + (answers.media ? ' · 图片已启用' : ' · 图片未启用'),
-  )
 
   if (ctx.dryRun) {
     record('deps', 'plan', '（dry-run 跳过 pnpm/setup/start）')
     printSteps(ctx)
-    return finish(ctx, 0, { answers: redactAnswers(answers), roles: answers.models })
+    return finish(ctx, 0, {
+      answers: answers === null ? null : redactAnswers(answers),
+      roles: answers?.models ?? null,
+    })
   }
 
   if (!ensureSourceDeps(ctx)) {
@@ -707,7 +812,13 @@ function main() {
 }
 
 function redactAnswers(answers) {
-  return { ...answers, feishu: { ...answers.feishu, appSecretEnv: 'FEISHU_APP_SECRET（从 env 文件读取，不打印）' } }
+  return {
+    ...answers,
+    feishu: {
+      ...answers.feishu,
+      appSecretEnv: 'DSH_WFXM_FEISHU_SECRET（从 env 文件读取，不打印）',
+    },
+  }
 }
 
 process.exitCode = main()

@@ -205,17 +205,52 @@ try {
     equal(fields.join(','), 'feishu.appId,feishu.secretRef', 'feishu fields')
   })
 
-  check('speech baseUrl without apiKeyFile and non-minimax media ref are rejected', () => {
+  check('speech baseUrl without apiKeyFile is rejected; media ref and provider are free-form', () => {
     const result = validateWfxmConfig(parseYaml([
       'schemaVersion: 1',
       'runtime: { channel: loopback }',
       'models:',
       '  frontdesk: { provider: p, model: m }',
       '  speech: { baseUrl: https://asr.example/v1 }',
-      'media: { apiKeyRef: OTHER_KEY }',
+      'media: { provider: openai, apiKeyRef: OPENAI_API_KEY }',
     ].join('\n')))
     const fields = errorFields(result).sort()
-    equal(fields.join(','), 'media.apiKeyRef,models.speech', 'fields')
+    equal(fields.join(','), 'models.speech', 'only the speech pair is invalid')
+    const badProvider = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models: { frontdesk: { provider: p, model: m } }',
+      'media: { provider: minimax-image }',
+    ].join('\n')))
+    assert(errorFields(badProvider).includes('media.provider'), 'unknown provider rejected')
+  })
+
+  check('openai-compatible requires a baseUrl; env aliases are reported as deprecated', () => {
+    const missing = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models: { frontdesk: { provider: p, model: m } }',
+      'media: { provider: openai-compatible }',
+    ].join('\n')))
+    assert(errorFields(missing).includes('media.baseUrl'), 'gateway without baseUrl rejected')
+
+    const fileConfig = parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models: { frontdesk: { provider: p, model: m } }',
+    ].join('\n'))
+    const env = {
+      HOME: '/tmp/wfxm-env-home',
+      DSH_WFXM_IMAGE_MODEL: 'generic-model',
+      MINIMAX_IMAGE_MODEL: 'legacy-model',
+      MINIMAX_BASE_URL: 'https://legacy.example',
+    }
+    const { config, sources, deprecated } = resolveWfxmConfig(fileConfig, { env })
+    equal(config.media.imageModel, 'generic-model', 'generic env wins')
+    equal(config.media.baseUrl, 'https://legacy.example', 'legacy value still read')
+    equal(sources['media.baseUrl'], 'env-legacy', 'legacy source labelled')
+    assert(deprecated.some((item) => item.key === 'MINIMAX_IMAGE_MODEL'), 'alias reported')
+    assert(deprecated.some((item) => item.replacement === 'DSH_WFXM_IMAGE_MODEL'), 'replacement named')
   })
 
   check('env overrides yaml and task inherits frontdesk', () => {
@@ -277,7 +312,8 @@ try {
     const result = run(['render', '--file', yamlPath, '--out', '-'], cleanEnv(home))
     equal(result.status, 0, `render exit: ${result.stderr}`)
     assert(result.stdout.includes('DSH_WFXM_CHANNEL=loopback'), 'prints channel')
-    assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=image-01-live'), 'prints media model')
+    assert(result.stdout.includes('DSH_WFXM_IMAGE_MODEL=image-01-live'), 'prints media model')
+    assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=') === false, 'no legacy media key')
     assert(result.stdout.includes('MINIMAX_API_KEY=') === false, 'no secret value')
     assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')
   })

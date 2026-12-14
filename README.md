@@ -39,35 +39,42 @@ cd dsh-wfxm
 curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.sh | sh -s -- --release latest
 ```
 
-首次运行只生成配置文件并退出（退出码 2）：
+首次运行的行为取决于有没有终端：
 
-```text
-new   config-file  ~/.config/dsh-wfxm/deploy.env（模板，0600）
-```
+- **有 TTY（日常安装）**：直接进入交互向导，依次问 5 个问题（飞书 App ID、App Secret、
+  前台模型、工具/任务模型、要不要图片能力）。密钥输入不回显；答案写进
+  `~/.config/dsh-wfxm/wfxm.yaml` 与 `~/.config/dsh-wfxm/credentials/`（0600），
+  **不需要**先准备任何 env 文件。
+- **无 TTY（CI / 容器 / 批量部署）**：生成 `~/.config/dsh-wfxm/deploy.env` 模板并退出 2，
+  填好后再跑同一条命令。也可以主动用 `--env-file <path>` 指定自己的配置文件。
 
-打开它，三组模型都可以分别指定（前两组必填，任务/图片留空即沿用或关闭）：
+env 文件只是「不想交互」时的覆盖入口，变量名一律通用（不绑定厂商）：
 
 ```dotenv
 # 1) 飞书（必填）
 DSH_WFXM_FEISHU_APP_ID=cli_你的AppID
-FEISHU_APP_SECRET=你的AppSecret
+DSH_WFXM_FEISHU_SECRET=你的AppSecret
 
 # 2) 前台（管家）模型（必填）：对话、决策、工具编排
-DSH_WFXM_FRONTDESK_PROVIDER=deepseek-official
-DSH_WFXM_FRONTDESK_MODEL=deepseek-flash
+DSH_WFXM_MODEL_PROVIDER=deepseek-official
+DSH_WFXM_MODEL=deepseek-flash
 
 # 3) 任务模型（可选，留空=沿用前台）：长任务跑在 headless profile
 DSH_WFXM_TASK_PROVIDER=deepseek-official
 DSH_WFXM_TASK_MODEL=deepseek-v4-pro
 
-# 4) 图片能力（可选，留空=关闭）：生成与理解是两个模型，可分别换
-MINIMAX_API_KEY=你的MiniMaxKey
-MINIMAX_IMAGE_MODEL=image-01
-MINIMAX_UNDERSTAND_MODEL=MiniMax-M3
+# 4) 图片能力（可选，留空=关闭）：provider 可选 minimax / openai / google / openai-compatible
+DSH_WFXM_IMAGE_PROVIDER=minimax
+DSH_WFXM_IMAGE_API_KEY=你的图片Key
+# 模型名留空用该 provider 的默认值；也可分别指定生成与理解模型
+DSH_WFXM_IMAGE_MODEL=
+DSH_WFXM_IMAGE_UNDERSTAND_MODEL=
 ```
 
-三组模型彼此独立：前台（管家）决定对话与工具编排，任务模型只跑后台任务，图片能力用
-MiniMax 的生成/理解模型；每组可以填不同的 provider 与 model，任务组甚至可以与前台不同厂商。
+三组模型彼此独立：前台（管家）决定对话与工具编排，任务模型只跑后台任务，图片能力单独选
+provider（MiniMax、OpenAI 兼容网关或 Gemini）；每组可以填不同的 provider 与 model。
+旧变量名（`FEISHU_APP_SECRET`、`DSH_WFXM_FRONTDESK_*`、`MINIMAX_*`）仍可读一个版本，
+重跑安装会提示改成上面的通用名。
 
 再执行一次同一条命令，安装就完成了：
 
@@ -79,14 +86,18 @@ MiniMax 的生成/理解模型；每组可以填不同的 provider 与 model，�
 初始化并接线 dsh `sdk`/`headless` profile → 写入飞书 bot 与 `secretRef` → 按角色写
 `agent-default-model` → 渲染 `serve.env` → 启动 supervisor → 打印一次性 `/bind <码>`。
 
-把 `/bind <码>` 发到机器人私聊即完成首次绑定（60 分钟有效，只保存哈希）。之后改任何配置只需
-编辑同一个 `deploy.env`，再跑一次 `./install.sh`。
+把 `/bind <码>` 发到机器人私聊即完成首次绑定（60 分钟有效，只保存哈希）。之后改配置：
+交互安装改 `~/.config/dsh-wfxm/wfxm.yaml`，env 安装改 `deploy.env`，改完都只需重跑一次
+`./install.sh`。
 
 常用参数：`--no-start`（只装配置）、`--no-pair`（不生成配对码）、`--dry-run`（只校验并打印
-计划，不写文件）、`--json`（机器可读）、`--env-file <path>`（换配置文件位置）。
+计划，不写文件）、`--json`（机器可读）、`--non-interactive`（CI / 容器，缺配置退出 2）、
+`--env-file <path>`（换配置文件位置）。
 
-`deploy.env` 是唯一的用户配置入口；`serve.env` 与 `wfxm.yaml` 由它派生，不要手工维护。
-文件里的 6 组含义与可选值都在注释里，模型与供应商取值见下文「模型与供应商支持」。
+**配置载体**：`wfxm.yaml` 是非密钥配置的唯一事实来源，密钥只进
+`~/.config/dsh-wfxm/credentials/`（0600）与 `$DSH_HOME/.credentials.yaml` 的 `refs`；
+`serve.env` 由 `wfxm config render` 生成，不要手工维护；`deploy.env` 只是非交互安装的
+批量覆盖入口。优先级固定为 `env > wfxm.yaml > 默认值`。
 
 ### 安装后自检（可选，不调用模型）
 
@@ -151,9 +162,9 @@ DSH_WFXM_RELEASE_BASE=https://mirror.example/dsh-wfxm/releases/download \
   含绝对路径或 `..` 的成员会被拒绝。
 - 解包到 `~/.local/share/dsh-wfxm/app/dsh-wfxm-<ver>`，并把 `current` 软链指向它；
   `--app-dir` 可换位置，`--repo` 可换仓库，`--force` 强制重新解包。
-- 随后执行包内的 `install.sh`，与源码安装走同一条流程：生成 `deploy.env` → 填好重跑 →
-  启动 supervisor → 打印 `/bind`。其余参数（`--no-start`/`--dry-run`/`--json`/`--env-file`）
-  原样转发。
+- 随后执行包内的 `install.sh`，与源码安装走同一条流程（TTY 进向导；`--env-file` 则按文件
+  批量安装）→ 启动 supervisor → 打印 `/bind`。其余参数（`--no-start`/`--dry-run`/`--json`/
+  `--non-interactive`/`--env-file`）原样转发。
 - 仍需目标机有 Node 24 与 dsh `0.2.1-rc.2`（包内不含它们）；归档按 linux/x64 与构建时
   Node ABI 提供，其他平台请用源码。升级用 `./dsh-wfxm update`，或重跑 `--release`。
 
@@ -184,12 +195,12 @@ node scripts/deploy-user.mjs
 
 ```json
 {
-  "feishu": { "appId": "cli_xxx", "appSecretEnv": "FEISHU_APP_SECRET" },
+  "feishu": { "appId": "cli_xxx", "appSecretEnv": "DSH_WFXM_FEISHU_SECRET" },
   "models": {
     "frontdesk": { "provider": "deepseek-official", "model": "deepseek-flash" },
     "task": { "provider": "deepseek-official", "model": "deepseek-v4-pro" }
   },
-  "media": { "imageModel": "image-01" }
+  "media": { "provider": "minimax", "imageModel": "image-01" }
 }
 ```
 
@@ -215,7 +226,7 @@ node scripts/deploy-user.mjs
 
 `doctor` 会读取 headless profile 实际生效的 provider/model，并在 `$DSH_HOME/.credentials.yaml`
 的 refs 中解析对应 key：已知 provider 缺 key 时 `model-credential` 直接 FAIL，不会等到第一条
-任务才报 `MISSING_CREDENTIAL`。`deploy.env` 里填了 `DSH_WFXM_MODEL_API_KEY` 会写入这份 refs；
+任务才报 `MISSING_CREDENTIAL`。安装时填了 `DSH_WFXM_MODEL_API_KEY`（或在向导里输入）会写入这份 refs；
 留空则沿用你在 dsh Models 页面已有的凭据。
 
 supervisor 会在异常退出后退避重启；退出码 3（已有实例持锁）不会反复重试。需要开机自启时，
@@ -271,12 +282,14 @@ wfxm 不限制供应商：`deploy.env`/`wfxm.yaml` 里的 `provider`/`model` 原
 - 模型名必须属于所选 provider（例如 `deepseek-official` 用 `deepseek-flash`/`deepseek-v4-pro`，
   `openai` 用 `gpt-5.x`）。不确定时看 dsh Web 的 Models 页面（列出本机注册的 provider 与模型），
   或 `dsh --profile sdk --dump-config` 看当前生效的角色。
-- 自建/代理网关：给对应角色填 `DSH_WFXM_FRONTDESK_BASE_URL`（任务用 `DSH_WFXM_TASK_BASE_URL`）。
+- 自建/代理网关：给对应角色填 `DSH_WFXM_MODEL_BASE_URL`（任务用 `DSH_WFXM_TASK_BASE_URL`）。
 - 凭据：`DSH_WFXM_MODEL_API_KEY` + `DSH_WFXM_MODEL_API_KEY_REF` 写入
   `$DSH_HOME/.credentials.yaml` 的 refs。已知 provider 自动推导 ref 名（deepseek* →
   `DEEPSEEK_API_KEY`、openai → `OPENAI_API_KEY`、anthropic → `ANTHROPIC_API_KEY`），其他
   provider 必须显式填 ref 名，安装脚本会提前报错而不是等到第一条任务。
-- 图片生成/理解走 MiniMax（`MINIMAX_API_KEY`），与对话模型相互独立，留空即关闭。
+- 图片生成/理解与对话模型完全独立：`DSH_WFXM_IMAGE_PROVIDER` 选 `minimax` / `openai` /
+  `google` / `openai-compatible`，key 写进 credentials 的 `IMAGE_API_KEY`（旧
+  `MINIMAX_API_KEY` 仍可读）；留空即关闭。自建网关需同时填 `DSH_WFXM_IMAGE_BASE_URL`。
 
 ## 备份、升级与 Release
 

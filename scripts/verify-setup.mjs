@@ -262,7 +262,7 @@ try {
     const yaml = readFileSync(fixture.yamlFile, 'utf8')
     assert(yaml.includes('deepseek-chat'), 'front-desk model written')
     assert(yaml.includes('deepseek-reasoner'), 'task model written')
-    assert(yaml.includes('apiKeyRef: MINIMAX_API_KEY'), 'media ref written')
+    assert(yaml.includes('apiKeyRef: IMAGE_API_KEY'), 'neutral media ref written')
 
     const sdk = readFileSync(join(fixture.dshHome, 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
     const headless = readFileSync(join(fixture.dshHome, 'profiles', 'headless', 'cordis.patch.yml'), 'utf8')
@@ -272,8 +272,22 @@ try {
     assert(!sdk.includes(CREDENTIALS_BLOCK_BEGIN), 'sdk keeps its shipped credentials setting')
     assert(existsSync(join(fixture.configDir, 'credentials', 'feishu.json')), 'Feishu bot written')
     const refs = readFileSync(join(fixture.configDir, 'credentials', 'credentials.yaml'), 'utf8')
-    assert(refs.includes('MINIMAX_API_KEY'), 'media ref stored')
+    assert(refs.includes('IMAGE_API_KEY'), 'media ref stored')
     assert(!result.stdout.includes('media-key-value'), 'media key not printed')
+  })
+
+  check('media answers select the provider, defaults and neutral ref', () => {
+    const fixture = makeFixture('media-openai')
+    const answers = writeAnswers(fixture)
+    answers.media = { provider: 'openai', imageModel: 'gpt-image-1', understandModel: 'gpt-4.1-mini' }
+    writeFileSync(fixture.answers, JSON.stringify(answers, null, 2))
+    const result = run(fixture, ['--non-interactive', '--answers', fixture.answers, '--json'])
+    equal(result.status, 0, `openai media run: ${result.stdout}\n${result.stderr}`)
+    const yaml = readFileSync(fixture.yamlFile, 'utf8')
+    assert(yaml.includes('provider: openai'), 'provider written')
+    assert(yaml.includes('api.openai.com'), 'provider default base URL written')
+    assert(yaml.includes('imageModel: gpt-image-1'), 'image model written')
+    assert(yaml.includes('apiKeyRef: IMAGE_API_KEY'), 'neutral ref written')
   })
 
   check('second run is idempotent (one managed block, same bytes)', () => {

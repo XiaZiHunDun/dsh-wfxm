@@ -96,7 +96,7 @@ function show() {
   const envFile = option('env-file')
   const env = { ...(envFile ? loadEnvFile(envFile) : {}), ...process.env }
   const { path, exists, resolved } = loadConfig(option('file'), env)
-  const { config, sources, roles } = resolved
+  const { config, sources, roles, deprecated = [] } = resolved
   const masked = maskWfxmConfig(config)
 
   if (has('json')) {
@@ -106,6 +106,7 @@ function show() {
       exists,
       schemaVersion: masked.schemaVersion ?? null,
       sources,
+      deprecated,
       config: masked,
       roles: {
         frontdesk: roles.frontdesk,
@@ -124,6 +125,9 @@ function show() {
     console.log(`  ${key.padEnd(32)} ${formatValue(value)}  [${source}]`)
   }
   if (roles.taskInherited) console.log('  roles.task                        (inherits models.frontdesk)')
+  for (const item of deprecated) {
+    console.log(`  warn  ${item.key} 已弃用，请改用 ${item.replacement}`)
+  }
 }
 
 function validate() {

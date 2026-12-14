@@ -200,7 +200,7 @@
         "scripts/verify-media-sweep.mjs",
         "docs/25-Agent能力差距与改进清单.md"
       ],
-      "note": "2026-12-03 Slice BM：@dsh-wfxm/media 注册 image_understand（R0，MiniMax-M3）与 image_generate（R1，image-01 / image-01-live）；任务层 workspace 模式返回 media/ 路径供 [[ATTACH]]，前台 outbox 模式直接发图。代码与离线验证完成（verify-media 24、verify-media-sweep 6）；MiniMax 真机 API 与飞书网页端到端均已通过：生成图由 image-01 返回并经 outbox 投递（external_msg_id 存在，新版网页端正常渲染），URL 看图由 MiniMax-M3 准确描述；media_usage 记录 generate/understand 各 1 units ok。旧版飞书网页端会把机器人图片消息显示为 forbidden-receive-image 占位，属客户端限制，服务端 message.get 为 image 且 image_key 资源可下载。"
+      "note": "2026-12-03 Slice BM：@dsh-wfxm/media 注册 image_understand（R0，MiniMax-M3）与 image_generate（R1，image-01 / image-01-live）；任务层 workspace 模式返回 media/ 路径供 [[ATTACH]]，前台 outbox 模式直接发图。代码与离线验证完成（verify-media 24、verify-media-sweep 6）；MiniMax 真机 API 与飞书网页端到端均已通过：生成图由 image-01 返回并经 outbox 投递（external_msg_id 存在，新版网页端正常渲染），URL 看图由 MiniMax-M3 准确描述；media_usage 记录 generate/understand 各 1 units ok。旧版飞书网页端会把机器人图片消息显示为 forbidden-receive-image 占位，属客户端限制，服务端 message.get 为 image 且 image_key 资源可下载。2026-12-14 增加 provider 适配层（minimax/openai/openai-compatible/google），配置改通用 DSH_WFXM_IMAGE_*，verify-media 30 例。"
     },
     {
       "id": "P7",

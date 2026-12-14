@@ -583,12 +583,17 @@ function checkOptionalCapabilities(report, env, config) {
     // A broken credentials file is reported by the required Feishu check.
   }
 
-  const mediaKey = Boolean(env.MINIMAX_API_KEY?.trim() || refs.has('MINIMAX_API_KEY'))
+  const mediaRefs = ['IMAGE_API_KEY', 'MINIMAX_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY']
+  const mediaKey = Boolean(
+    env.DSH_WFXM_IMAGE_API_KEY?.trim()
+    || env.MINIMAX_API_KEY?.trim()
+    || mediaRefs.some((ref) => refs.has(ref)),
+  )
   report.add(
     'vision',
     mediaKey ? 'PASS' : 'SKIP',
-    mediaKey ? 'MINIMAX_API_KEY 已配置（图片理解/生成可用）' : '未配置图片/视觉能力（可选）',
-    mediaKey ? null : '需要时在 wfxm.yaml 配 media，并把 MiniMax key 写入 credentials refs。',
+    mediaKey ? '图片 API key 已配置（图片理解/生成可用）' : '未配置图片/视觉能力（可选）',
+    mediaKey ? null : '需要时在 wfxm.yaml 配 media，并把图片 API key 写入 credentials refs。',
   )
 
   const asrFile = env.DSH_WFXM_ASR_API_KEY_FILE?.trim()
