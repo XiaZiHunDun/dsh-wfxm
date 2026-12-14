@@ -11,7 +11,7 @@
  */
 import { chmodSync, existsSync, readFileSync, copyFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 
 import { loadEnvFile } from './lib/env-file.mjs'
 import {
@@ -63,7 +63,11 @@ const fileEnv = explicitEnvPath !== null && !existsSync(explicitEnvPath)
   ? {}
   : loadEnvFile(explicitEnvPath)
 const env = { ...fileEnv, ...process.env }
-const configDir = userConfigDir(env)
+// serve.env lives in the config dir, so `--env-file <configDir>/serve.env` is
+// enough to target a non-default install (that is the form install prints).
+const configDir = explicitEnvPath !== null && basename(explicitEnvPath) === 'serve.env'
+  ? dirname(explicitEnvPath)
+  : userConfigDir(env)
 const configPath = resolve(option('config', env.DSH_WFXM_FEISHU_CONFIG
   ?? `${configDir}/credentials/feishu.json`))
 const credentialsPath = resolve(option('credentials', env.DSH_WFXM_CREDENTIALS

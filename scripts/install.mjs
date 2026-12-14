@@ -113,6 +113,13 @@ function buildContext() {
   const configDir = resolve(configOption ?? env.DSH_WFXM_CONFIG_DIR ?? userConfigDir(env))
   const dataOptionValue = dataOption ?? env.DSH_WFXM_DATA_DIR ?? null
   const dshHome = resolve(dshHomeOption ?? env.DSH_HOME ?? join(home, '.dsh'))
+  // Captured before the env carries our own values: the re-run hint compares
+  // against these, not against what this run just injected.
+  const pathDefaults = {
+    configDir: resolve(userConfigDir(env)),
+    dataRoot: join(userDataRoot(env), 'data'),
+    dshHome: join(home, '.dsh'),
+  }
   env.DSH_WFXM_CONFIG_DIR = configDir
   env.DSH_HOME = dshHome
   return {
@@ -122,6 +129,7 @@ function buildContext() {
     dataOption: dataOptionValue,
     dataRoot: null,
     dshHome,
+    pathDefaults,
     env,
     dryRun: has('dry-run'),
     json: has('json'),
@@ -621,11 +629,31 @@ function printSteps(ctx) {
   for (const step of steps) console.log(`${label(step.status).padEnd(5)} ${step.id.padEnd(11)} ${step.detail}`)
 }
 
+/**
+ * Re-running the installer must target the same layout. A bare `./install.sh`
+ * resolves `--config/--data/--dsh-home` to the defaults, so an install that
+ * used custom paths would quietly reconfigure `~/.config/dsh-wfxm` instead.
+ */
+function rerunCommand(ctx) {
+  const flags = []
+  if (resolve(ctx.configDir) !== resolve(ctx.pathDefaults.configDir)) {
+    flags.push(`--config ${ctx.configDir}`)
+  }
+  const dataRoot = ctx.dataRoot ?? (ctx.dataOption ? resolve(ctx.dataOption) : null)
+  if (dataRoot !== null && resolve(dataRoot) !== resolve(ctx.pathDefaults.dataRoot)) {
+    flags.push(`--data ${dataRoot}`)
+  }
+  if (resolve(ctx.dshHome) !== resolve(ctx.pathDefaults.dshHome)) {
+    flags.push(`--dsh-home ${ctx.dshHome}`)
+  }
+  return [join(ctx.root, 'install.sh'), ...flags].join(' ')
+}
+
 function nextCommands(ctx) {
   const commands = []
   if (ctx.interactive !== true
     && (!existsSync(ctx.deployEnv) || steps.some((step) => step.id === 'config' && step.status === 'pending'))) {
-    commands.push(`编辑 ${ctx.deployEnv}（第 1、2 组必填），然后重跑 ./install.sh`)
+    commands.push(`编辑 ${ctx.deployEnv}（第 1、2 组必填），然后重跑 ${rerunCommand(ctx)}`)
     return commands
   }
   if (ctx.noStart) {
@@ -636,16 +664,16 @@ function nextCommands(ctx) {
     commands.push(`${join(ctx.root, 'dsh-wfxm')} status --env-file ${ctx.serveEnv}`)
   }
   commands.push(ctx.interactive === true
-    ? `之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后重跑 ./install.sh`
-    : `之后改配置只需编辑 ${ctx.deployEnv} 并重跑 ./install.sh`)
+    ? `之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后重跑 ${rerunCommand(ctx)}`
+    : `之后改配置只需编辑 ${ctx.deployEnv} 并重跑 ${rerunCommand(ctx)}`)
   return commands
 }
 
 /** Next steps for a stopped install: no "start the service" hints. */
 function stoppedNext(ctx, extra) {
   const lines = [...(extra.next ?? nextCommands(ctx))]
-  if (!lines.some((line) => line.includes('./install.sh'))) {
-    lines.push('修好后重跑 ./install.sh')
+  if (!lines.some((line) => line.includes('install.sh'))) {
+    lines.push(`修好后重跑 ${join(ctx.root, 'install.sh')}`)
   }
   return lines
 }

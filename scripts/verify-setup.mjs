@@ -241,8 +241,24 @@ try {
     // The human-readable run must print the hint as one command, not one
     // character per line (a plain string iterated with for…of).
     const text = run(fixture, ['--non-interactive', '--dry-run'])
-    assert(text.stdout.includes('→ ./dsh-wfxm setup-feishu'), 'next hint is a single line')
+    assert(text.stdout.includes(`→ ${join(root, 'dsh-wfxm')} setup-feishu`), 'next hint is a single, absolute command')
     assert(!/^ {6}→ .$/m.test(text.stdout), 'no per-character hint lines')
+  })
+
+  check('--env-file alone targets the config dir it lives in', () => {
+    // Every printed next command carries `--env-file` but no `--config`, so a
+    // custom install must be found from the env file's own directory.
+    const fixture = makeFixture('envfile-dir')
+    const cfg = join(fixture.dir, 'custom-cfg')
+    mkdirSync(cfg, { recursive: true })
+    const envFile = join(cfg, 'serve.env')
+    writeFileSync(envFile, '# empty\n')
+    const result = spawnSync(process.execPath,
+      [setupScript, '--env-file', envFile, '--stage', 'dirs', '--dry-run'],
+      { cwd: root, env: fixture.env, encoding: 'utf8' })
+    equal(result.status, 0, `dirs stage: ${result.stderr}`)
+    assert(result.stdout.includes(cfg), `config dir derived from --env-file:\n${result.stdout}`)
+    assert(!existsSync(fixture.configDir), 'default config dir must stay untouched')
   })
 
   check('answers file drives dirs/profiles/feishu/models/doctor to completion', () => {

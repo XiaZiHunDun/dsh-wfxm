@@ -25,7 +25,7 @@ import {
   readFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
@@ -145,24 +145,35 @@ function buildContext() {
     delete env.XDG_CONFIG_HOME
     delete env.XDG_DATA_HOME
   }
-  const configDir = resolve(option('config', env.DSH_WFXM_CONFIG_DIR ?? userConfigDir(env)))
+  const envFileOption = option('env-file')
+  // serve.env always lives in the config dir, so the `--env-file` form every
+  // printed next command uses also identifies the config dir.
+  const envFileDir = envFileOption !== null && basename(resolve(envFileOption)) === 'serve.env'
+    ? dirname(resolve(envFileOption))
+    : null
+  const configDir = resolve(option('config', env.DSH_WFXM_CONFIG_DIR ?? envFileDir ?? userConfigDir(env)))
+  env.DSH_WFXM_CONFIG_DIR = configDir
+  const envFile = resolve(envFileOption ?? join(configDir, 'serve.env'))
+  env.DSH_WFXM_ENV_FILE = envFile
+  const yamlFile = configFilePath(env)
+  // An installed wfxm.yaml pins its data dir and DSH_HOME; a later manual
+  // `setup --env-file …` must reuse them instead of falling back to the
+  // defaults, or re-rendering would move the runtime data elsewhere.
+  const pinned = readPinnedRuntime(yamlFile, env)
   const dataOption = option('data')
   const dataRoot = dataOption
     ? resolve(dataOption)
-    : (env.DSH_WFXM_DATA_DIR ? resolve(env.DSH_WFXM_DATA_DIR) : userDataRoot(env))
-  env.DSH_WFXM_CONFIG_DIR = configDir
-  if (dataOption) env.DSH_WFXM_DATA_DIR = dataRoot
+    : (env.DSH_WFXM_DATA_DIR ? resolve(env.DSH_WFXM_DATA_DIR)
+      : (pinned.dataDir ? resolve(pinned.dataDir) : userDataRoot(env)))
+  if (dataOption || (pinned.dataDir !== '' && !env.DSH_WFXM_DATA_DIR)) env.DSH_WFXM_DATA_DIR = dataRoot
   const dshHomeOption = option('dsh-home')
   if (dshHomeOption) env.DSH_HOME = resolve(dshHomeOption)
-  const dshHome = env.DSH_HOME?.trim() || join(env.HOME, '.dsh')
+  const dshHome = env.DSH_HOME?.trim() || pinned.dshHome || join(env.HOME, '.dsh')
   env.DSH_HOME = dshHome
   // Pin the validated executable now; a bare `dsh` would be re-resolved by
   // cron/systemd later and could select a different installation.
   const dshResolved = resolveCommand(env.DSH_WFXM_DSH_BIN?.trim() || 'dsh', env)
   if (dshResolved !== null) env.DSH_WFXM_DSH_BIN = dshResolved
-  const envFile = resolve(option('env-file', join(configDir, 'serve.env')))
-  env.DSH_WFXM_ENV_FILE = envFile
-  const yamlFile = configFilePath(env)
   return {
     root,
     home,
@@ -209,6 +220,23 @@ function expandPath(value, env) {
   if (value === '~') return env.HOME
   if (value.startsWith('~/')) return join(env.HOME, value.slice(2))
   return value
+}
+
+/**
+ * Layout pinned by an existing wfxm.yaml. Best-effort: a broken file is
+ * reported by the stage that reads it, not by the context builder.
+ */
+function readPinnedRuntime(file, env) {
+  try {
+    const { fileConfig } = readWfxmConfig({ file, env })
+    const runtime = fileConfig?.runtime ?? {}
+    const pick = (value) => (typeof value === 'string' && value.trim() !== ''
+      ? expandPath(value.trim(), env)
+      : '')
+    return { dataDir: pick(runtime.dataDir), dshHome: pick(runtime.dshHome) }
+  } catch {
+    return { dataDir: '', dshHome: '' }
+  }
 }
 
 function ensureDir(path) {
@@ -669,7 +697,7 @@ async function feishu(ctx) {
   if (!/^cli_[A-Za-z0-9]+$/.test(appId)) {
     return result('pending',
       appId === '' ? '尚未提供飞书 App ID' : `App ID 格式不合法：${appId}`,
-      { next: `./dsh-wfxm setup-feishu --app-id cli_... --env-file ${ctx.envFile}` })
+      { next: `${join(ctx.root, 'dsh-wfxm')} setup-feishu --app-id cli_... --env-file ${ctx.envFile}` })
   }
 
   if (state.ready && state.bot.appId === appId) {
@@ -704,12 +732,12 @@ async function feishu(ctx) {
     const value = ctx.env[name]
     if (typeof value !== 'string' || value.trim() === '') {
       return result('pending', `answers.feishu.appSecretEnv 指向的 ${name} 没有值`,
-        { next: `在 env 文件或环境变量中提供 ${name}，或运行 ./dsh-wfxm setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
+        { next: `在 env 文件或环境变量中提供 ${name}，或运行 ${join(ctx.root, 'dsh-wfxm')} setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
     }
     secretInput = value.trim()
   } else if (ctx.nonInteractive) {
     return result('pending', '非交互模式缺少 feishu.appSecretFile',
-      { next: `在 answers 文件提供 feishu.appSecretFile，或运行 ./dsh-wfxm setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
+      { next: `在 answers 文件提供 feishu.appSecretFile，或运行 ${join(ctx.root, 'dsh-wfxm')} setup-feishu --app-id ${appId} --env-file ${ctx.envFile}` })
   }
 
   if (ctx.dryRun) {
@@ -855,7 +883,7 @@ async function models(ctx) {
     const taskPatch = applyRolePatch(ctx, 'headless', task ?? frontdesk)
     if (frontdeskPatch.missing || taskPatch.missing) {
       return result('pending', 'dsh profile 尚未初始化；先运行 wfxm setup --stage profiles',
-        { next: `./dsh-wfxm setup --stage profiles --env-file ${ctx.envFile}` })
+        { next: `${join(ctx.root, 'dsh-wfxm')} setup --stage profiles --env-file ${ctx.envFile}` })
     }
     notes.push(`frontdesk → sdk (${frontdesk.provider}/${frontdesk.model})`)
     notes.push(`task → headless (${(task ?? frontdesk).provider}/${(task ?? frontdesk).model})`)
