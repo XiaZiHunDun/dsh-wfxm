@@ -130,7 +130,14 @@ jobs:
             --env-file "$work/config/deploy.env" > "$work/install.json"
           node - "$work/install.json" <<'NODE'
           const fs = require('node:fs')
-          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+          const text = fs.readFileSync(process.argv[2], 'utf8')
+          // The bootstrap prints download/sha256 lines before the JSON report.
+          const start = text.indexOf('{\n')
+          if (start === -1) {
+            console.error('no JSON report in output', text.slice(-500))
+            process.exit(1)
+          }
+          const report = JSON.parse(text.slice(start))
           if (report.ok !== true) {
             console.error('wrapper install failed', JSON.stringify(report.steps ?? [], null, 2))
             process.exit(1)
