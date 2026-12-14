@@ -48,6 +48,10 @@ curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.s
 - **无 TTY（CI / 容器 / 批量部署）**：生成 `~/.config/dsh-wfxm/deploy.env` 模板并退出 2，
   填好后再跑同一条命令。也可以主动用 `--env-file <path>` 指定自己的配置文件。
 
+两个入口都自带环境处理，**不需要**先 `export PATH` 或 `unset` 任何变量：`./install.sh` 会自己
+找到 Node ≥ 24.9（PATH/nvm/fnm/volta）并在进入 Node 前清掉 `LD_LIBRARY_PATH`，`./dsh-wfxm`
+（status/doctor/logs/start）做同样处理，并把选中的 Node 传给 dsh/pnpm 子进程。
+
 env 文件只是「不想交互」时的覆盖入口，变量名一律通用（不绑定厂商）：
 
 ```dotenv
