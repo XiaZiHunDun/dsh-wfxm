@@ -317,7 +317,10 @@ function inputInterface() {
   lineInput.rl = createInterface({
     input: process.stdin,
     output: process.stdout,
-    terminal: Boolean(process.stdin.isTTY),
+    // Prompts are written outside readline, so terminal mode would redraw the
+    // line with its default `> ` marker after a backspace. Leave line editing
+    // to the tty driver instead.
+    terminal: false,
   })
   lineInput.rl.on('line', (line) => {
     const waiter = lineInput.waiters.shift()
@@ -372,7 +375,7 @@ async function askYesNo(ctx, question, defaultValue = true) {
 async function askSecret(ctx, label) {
   if (ctx.nonInteractive || !process.stdin.isTTY) return ''
   closeInputInterface()
-  process.stdout.write(`${label} (input hidden): `)
+  process.stdout.write(`${label}（不回显）: `)
   return new Promise((resolveSecret) => {
     let value = ''
     const onData = (chunk) => {
@@ -861,11 +864,8 @@ async function models(ctx) {
       continue
     }
     const known = findModelProvider(item.role.provider)
-    const hint = known?.keyHint ? `，${known.keyHint}` : ''
-    const key = await askSecret(
-      ctx,
-      `${item.name}模型 ${known?.label ?? item.role.provider} API key${hint}（写入 refs.${ref}，不输出）`,
-    )
+    if (known?.keyHint) process.stdout.write(`  key 获取：${known.keyHint}\n`)
+    const key = await askSecret(ctx, `${known?.label ?? item.role.provider} API key`)
     if (key !== '') {
       writeRef(ctx, credentials, ref, key)
       notes.push(`已写入 refs.${ref}`)
@@ -910,11 +910,8 @@ async function models(ctx) {
       key = ctx.env.DSH_WFXM_IMAGE_API_KEY?.trim() || ctx.env.MINIMAX_API_KEY?.trim() || null
     }
     if (!key && !ctx.nonInteractive && !ctx.dryRun) {
-      const hint = defaults?.keyHint ? `，${defaults.keyHint}` : ''
-      key = await askSecret(
-        ctx,
-        `${defaults?.label ?? provider} 图片 API key${hint}（写入 refs.${media.apiKeyRef}，不输出）`,
-      )
+      if (defaults?.keyHint) process.stdout.write(`  key 获取：${defaults.keyHint}\n`)
+      key = await askSecret(ctx, `${defaults?.label ?? provider} 图片 API key`)
     }
     if (key) {
       const ref = writeRef(ctx, credentialPath(ctx, config), media.apiKeyRef, key)

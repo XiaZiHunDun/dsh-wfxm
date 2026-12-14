@@ -16,7 +16,7 @@ export const MODEL_PROVIDERS = [
     id: 'deepseek-official',
     label: 'DeepSeek 官方',
     apiKeyRef: 'DEEPSEEK_API_KEY',
-    keyHint: 'platform.deepseek.com → API keys',
+    keyHint: 'platform.deepseek.com',
     defaultModel: 'deepseek-flash',
     models: [
       { id: 'deepseek-flash', label: 'deepseek-flash（快，默认）' },
@@ -29,7 +29,7 @@ export const MODEL_PROVIDERS = [
     id: 'openai',
     label: 'OpenAI',
     apiKeyRef: 'OPENAI_API_KEY',
-    keyHint: 'platform.openai.com → API keys',
+    keyHint: 'platform.openai.com',
     defaultModel: 'gpt-4.1',
     models: [
       { id: 'gpt-4.1', label: 'gpt-4.1（默认）' },
@@ -42,12 +42,90 @@ export const MODEL_PROVIDERS = [
     id: 'anthropic',
     label: 'Anthropic Claude',
     apiKeyRef: 'ANTHROPIC_API_KEY',
-    keyHint: 'console.anthropic.com → API keys',
+    keyHint: 'console.anthropic.com',
     defaultModel: 'claude-sonnet-4-5',
     models: [
       { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5（默认）' },
       { id: 'claude-opus-4-5', label: 'claude-opus-4-5（强）' },
       { id: 'claude-haiku-4-5', label: 'claude-haiku-4-5（快）' },
+    ],
+  },
+  {
+    id: 'google',
+    label: 'Google Gemini',
+    apiKeyRef: 'GEMINI_API_KEY',
+    keyHint: 'aistudio.google.com',
+    defaultModel: 'gemini-2.5-pro',
+    models: [
+      { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro（默认）' },
+      { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash（快）' },
+    ],
+  },
+  {
+    id: 'minimax',
+    label: 'MiniMax 国际',
+    apiKeyRef: 'MINIMAX_API_KEY',
+    keyHint: 'platform.minimax.io',
+    defaultModel: 'MiniMax-M3',
+    models: [
+      { id: 'MiniMax-M3', label: 'MiniMax-M3（默认）' },
+      { id: 'MiniMax-M2', label: 'MiniMax-M2' },
+    ],
+  },
+  {
+    id: 'minimax-cn',
+    label: 'MiniMax 国内',
+    apiKeyRef: 'MINIMAX_CN_API_KEY',
+    keyHint: 'platform.minimaxi.com',
+    defaultModel: 'MiniMax-M3',
+    models: [
+      { id: 'MiniMax-M3', label: 'MiniMax-M3（默认）' },
+      { id: 'MiniMax-M2', label: 'MiniMax-M2' },
+    ],
+  },
+  {
+    id: 'moonshotai',
+    label: 'Kimi / Moonshot',
+    apiKeyRef: 'MOONSHOT_API_KEY',
+    keyHint: 'platform.moonshot.cn',
+    defaultModel: 'kimi-k2-turbo-preview',
+    models: [
+      { id: 'kimi-k2-turbo-preview', label: 'kimi-k2-turbo-preview（默认）' },
+      { id: 'kimi-latest', label: 'kimi-latest' },
+    ],
+  },
+  {
+    id: 'zai',
+    label: '智谱 GLM',
+    apiKeyRef: 'ZAI_API_KEY',
+    keyHint: 'open.bigmodel.cn',
+    defaultModel: 'glm-4.6',
+    models: [
+      { id: 'glm-4.6', label: 'glm-4.6（默认）' },
+      { id: 'glm-4.5-air', label: 'glm-4.5-air（快）' },
+    ],
+  },
+  {
+    id: 'xai',
+    label: 'xAI Grok',
+    apiKeyRef: 'XAI_API_KEY',
+    keyHint: 'console.x.ai',
+    defaultModel: 'grok-4',
+    models: [
+      { id: 'grok-4', label: 'grok-4（默认）' },
+      { id: 'grok-3-mini', label: 'grok-3-mini（快）' },
+    ],
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter 聚合',
+    apiKeyRef: 'OPENROUTER_API_KEY',
+    keyHint: 'openrouter.ai/keys',
+    defaultModel: 'deepseek/deepseek-chat',
+    models: [
+      { id: 'deepseek/deepseek-chat', label: 'deepseek/deepseek-chat（默认）' },
+      { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
+      { id: 'openai/gpt-4.1', label: 'openai/gpt-4.1' },
     ],
   },
 ]
@@ -114,12 +192,11 @@ export function providerMenuOptions(currentId = '') {
   const options = MODEL_PROVIDERS.map((provider) => ({
     value: provider.id,
     label: `${provider.label}（${provider.id}）`,
-    hint: provider.keyHint,
   }))
   if (currentId && !findModelProvider(currentId)) {
-    options.unshift({ value: currentId, label: `当前配置（${currentId}）`, hint: '上次选择' })
+    options.unshift({ value: currentId, label: `当前配置（${currentId}）` })
   }
-  options.push({ value: CUSTOM, label: '其他 / 自定义 provider', hint: '手动输入 provider id' })
+  options.push({ value: CUSTOM, label: '其他 / 自定义 provider' })
   return options
 }
 
