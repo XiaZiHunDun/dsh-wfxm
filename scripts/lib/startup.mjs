@@ -13,11 +13,13 @@
 
 import {
   closeSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from 'node:fs'
@@ -306,15 +308,31 @@ function readLock(lockPath) {
   }
 }
 
+function lockAgeMs(lockPath) {
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
+
 /**
- * Single instance (docs/16 §五): `O_EXCL` create, stale lock reclaimed only
- * when the recorded pid is gone. A live holder is a refusal, never a takeover.
+ * Publish the holder's pid in one step: `link(2)` fails with EEXIST when the
+ * lock is taken, and unlike `open('wx')` + `write` no reader can observe an
+ * empty file and mistake it for a stale lock.
  */
-export function acquireInstanceLock(lockPath, options = {}) {
-  const now = options.now ?? (() => new Date())
-  const payload = `${JSON.stringify({ pid: process.pid, startedAt: now().toISOString() })}\n`
-  mkdirSync(dirname(lockPath), { recursive: true })
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+function createLockFile(lockPath, payload) {
+  const tmp = `${lockPath}.${process.pid}.${Date.now()}.tmp`
+  try {
+    writeFileSync(tmp, payload, { mode: 0o600 })
+    try {
+      linkSync(tmp, lockPath)
+      return true
+    } catch (error) {
+      if (error?.code === 'EEXIST') return false
+      // Filesystems without hard links fall back to O_EXCL.
+      if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EXDEV'].includes(error?.code)) throw error
+    }
     try {
       const fd = openSync(lockPath, 'wx')
       try {
@@ -322,21 +340,45 @@ export function acquireInstanceLock(lockPath, options = {}) {
       } finally {
         closeSync(fd)
       }
+      return true
+    } catch (fallback) {
+      if (fallback?.code === 'EEXIST') return false
+      throw fallback
+    }
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+/**
+ * Single instance (docs/16 §五): atomic create, stale lock reclaimed only when
+ * the recorded pid is gone. A live holder is a refusal, never a takeover; a
+ * lock whose content is not readable yet gets a grace period instead of being
+ * deleted, so two instances cannot both "reclaim" the same file.
+ */
+export function acquireInstanceLock(lockPath, options = {}) {
+  const now = options.now ?? (() => new Date())
+  const graceMs = options.graceMs ?? 5_000
+  const payload = `${JSON.stringify({ pid: process.pid, startedAt: now().toISOString() })}\n`
+  mkdirSync(dirname(lockPath), { recursive: true })
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (createLockFile(lockPath, payload)) {
       return {
         path: lockPath,
         release() {
           rmSync(lockPath, { force: true })
         },
       }
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error
-      const holder = readLock(lockPath)
-      if (holder !== null && isProcessAlive(holder.pid)) {
-        throw new AlreadyRunningError(lockPath, holder)
-      }
-      // Stale: the recorded process is gone (kill -9, power loss). Reclaim once.
-      rmSync(lockPath, { force: true })
     }
+    const holder = readLock(lockPath)
+    if (holder !== null && isProcessAlive(holder.pid)) {
+      throw new AlreadyRunningError(lockPath, holder)
+    }
+    if (holder === null && lockAgeMs(lockPath) < graceMs) {
+      throw new AlreadyRunningError(lockPath, { pid: null })
+    }
+    // Stale: the recorded process is gone (kill -9, power loss). Reclaim once.
+    rmSync(lockPath, { force: true })
   }
   throw new AlreadyRunningError(lockPath, readLock(lockPath))
 }

@@ -10,7 +10,7 @@
  *   node scripts/verify-service.mjs
  */
 
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   existsSync,
   mkdtempSync,
@@ -165,6 +165,60 @@ await check('exit code 3 stops retrying', async () => {
   assert(result.status === 3, `expected 3, got ${result.status}: ${result.stdout}${result.stderr}`)
   assert(!existsSync(join(dataDir, 'supervisor.json')), 'supervisor.json not cleaned up')
   return 'exit 3'
+})
+
+await check('a second start refuses with 3 and leaves the first instance alone', async () => {
+  const { dataDir, envFile, env } = fixture('second-start', { STUB_EXIT_SEQUENCE: '0' })
+  const first = run(['start', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(first.status === 0, `first start failed: ${first.stdout}${first.stderr}`)
+  const lock = readJson(join(dataDir, 'serve.lock'))
+  const again = run(['start', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(again.status === 3, `second start exited ${again.status}: ${again.stdout}${again.stderr}`)
+  assert(again.stdout.includes(`pid ${lock.pid}`), `second start does not name the holder: ${again.stdout}`)
+  assert(isAlive(lock.pid), 'the first instance died')
+  assert(readJson(join(dataDir, 'serve.lock'))?.pid === lock.pid, 'lock holder changed')
+  const supervised = run(['start', '--supervise', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(supervised.status === 3, `supervised over a direct serve exited ${supervised.status}`)
+  assert(!existsSync(join(dataDir, 'supervisor.json')), 'refused start wrote supervisor.json')
+  run(['stop', '--env-file', envFile], env)
+  return `pid ${lock.pid} kept`
+})
+
+await check('a second supervisor cannot overwrite the live one', async () => {
+  const { dataDir, envFile, env } = fixture('second-supervisor', { STUB_EXIT_SEQUENCE: '0' })
+  const started = run(['start', '--supervise', '--env-file', envFile, '--timeout', '20000'], env)
+  assert(started.status === 0, `supervised start failed: ${started.stdout}${started.stderr}`)
+  const before = readJson(join(dataDir, 'supervisor.json'))
+  const second = run(['supervise', '--env-file', envFile], env)
+  assert(second.status === 3, `second supervisor exited ${second.status}: ${second.stdout}${second.stderr}`)
+  const after = readJson(join(dataDir, 'supervisor.json'))
+  assert(after?.pid === before?.pid, `supervisor.json was overwritten (${before?.pid} -> ${after?.pid})`)
+  assert(isAlive(before.pid), 'the first supervisor died')
+  run(['stop', '--env-file', envFile], env)
+  return `supervisor ${before.pid} kept`
+})
+
+await check('status names the code root of a foreign instance', async () => {
+  const { dataDir, envFile, env } = fixture('foreign-root')
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' })
+  try {
+    writeFileSync(join(dataDir, 'supervisor.json'), `${JSON.stringify({
+      pid: sleeper.pid,
+      startedAt: new Date().toISOString(),
+      childPid: null,
+      restarts: 0,
+      dataDir,
+      codeRoot: '/opt/dsh-wfxm/app/dsh-wfxm-2026.12.14-8',
+    })}\n`)
+    const status = run(['status', '--env-file', envFile], env)
+    assert(status.status === 0, `status failed: ${status.stdout}${status.stderr}`)
+    assert(status.stdout.includes('from /opt/dsh-wfxm/app/dsh-wfxm-2026.12.14-8'),
+      `status hides the foreign code root: ${status.stdout}`)
+    return 'code root shown'
+  } finally {
+    sleeper.kill('SIGKILL')
+    rmSync(join(dataDir, 'supervisor.json'), { force: true })
+  }
 })
 
 await check('env file is overridden by process env', async () => {

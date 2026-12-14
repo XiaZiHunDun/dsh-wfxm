@@ -824,12 +824,15 @@ function main() {
   }
 
   const started = startService(ctx)
-  if (started.status !== 0) {
+  if (started.status === 3) {
+    record('service', 'ok', `已有实例在运行，未重复启动（${ctx.serveEnv}）`)
+  } else if (started.status !== 0) {
     record('service', 'fail', tail(started))
     printSteps(ctx)
     return finish(ctx, 1)
+  } else {
+    record('service', 'ok', `supervisor 已启动（${ctx.serveEnv}）`)
   }
-  record('service', 'ok', `supervisor 已启动（${ctx.serveEnv}）`)
 
   if (ctx.noPair) {
     record('pair', 'skip', '--no-pair：未生成配对码')

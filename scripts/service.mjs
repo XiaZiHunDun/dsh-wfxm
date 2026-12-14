@@ -24,6 +24,7 @@ import {
   openSync,
   readFileSync,
   readSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -207,6 +208,9 @@ function status() {
         `restarts ${supervisor.restarts ?? 0}`,
     )
     if (holder !== null && isAlive(holder.pid)) process.stdout.write(` pid ${holder.pid}`)
+    if (typeof supervisor.codeRoot === 'string' && supervisor.codeRoot !== repoRoot) {
+      process.stdout.write(` from ${supervisor.codeRoot}`)
+    }
     if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
     process.stdout.write(` (${dataDir})\n`)
     pairingHint(ready)
@@ -223,6 +227,8 @@ function status() {
   }
   process.stdout.write(`running pid ${holder.pid} (direct)`)
   if (holder.startedAt) process.stdout.write(` since ${holder.startedAt}`)
+  const holderRoot = codeRootOf(holder.pid)
+  if (holderRoot !== null && holderRoot !== repoRoot) process.stdout.write(` from ${holderRoot}`)
   if (ready !== null) process.stdout.write(` ready at ${ready.at ?? 'unknown'}`)
   process.stdout.write(`\n`)
   pairingHint(ready)
@@ -239,14 +245,47 @@ async function waitUntil(predicate, timeoutMs, stepMs = 100) {
   return false
 }
 
+/**
+ * Every process that serves this data dir, whichever code root started it.
+ * `serve.lock` already lives in the data dir, so a release from another
+ * directory (or an older install) is still visible here; `supervisor.json`
+ * adds the wrapper so `start` never wipes a live instance's state.
+ */
+function liveInstance() {
+  const supervisor = aliveSupervisor()
+  if (supervisor !== null) {
+    return { kind: 'supervisor', pid: supervisor.pid, codeRoot: supervisor.codeRoot ?? null }
+  }
+  const holder = readLock()
+  if (holder !== null && isAlive(holder.pid)) return { kind: 'serve', pid: holder.pid, codeRoot: null }
+  return null
+}
+
+/** The code root a foreign pid runs from, so the two versions are distinguishable. */
+function codeRootOf(pid) {
+  try {
+    return realpathSync(readlinkSync(`/proc/${pid}/cwd`))
+  } catch {
+    return null
+  }
+}
+
+/** Exit code 3 matches docs/16 §五 and `serve.mjs`'s own refusal. */
+function refuseBecauseRunning(instance) {
+  const root = instance.codeRoot ?? codeRootOf(instance.pid)
+  const from = root === null ? '' : ` from ${root}`
+  process.stdout.write(
+    `already running ${instance.kind} pid ${instance.pid}${from}; ` +
+      `stop it first (\`service.mjs stop\`), then start again\n`,
+  )
+  return 3
+}
+
 async function startDirect() {
   const timeoutMs = Number(option('timeout', '60000'))
   if (!assertNode24()) return 1
-  const holder = readLock()
-  if (holder !== null && isAlive(holder.pid)) {
-    process.stdout.write(`already running pid ${holder.pid}\n`)
-    return 0
-  }
+  const existing = liveInstance()
+  if (existing !== null) return refuseBecauseRunning(existing)
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(dirname(logPath), { recursive: true })
   // A readiness file left by an earlier run must not make us report "ready"
@@ -288,16 +327,10 @@ async function startDirect() {
 async function startSupervised() {
   const timeoutMs = Number(option('timeout', '60000'))
   if (!assertNode24()) return 1
-  const supervisor = aliveSupervisor()
-  if (supervisor !== null) {
-    process.stdout.write(`already supervised pid ${supervisor.pid}\n`)
-    return 0
-  }
-  const holder = readLock()
-  if (holder !== null && isAlive(holder.pid)) {
-    process.stdout.write(`already running pid ${holder.pid} (direct)\n`)
-    return 0
-  }
+  // Probe before touching any state file: deleting a live instance's
+  // supervisor.json/readiness is how two supervisors end up in one data dir.
+  const existing = liveInstance()
+  if (existing !== null) return refuseBecauseRunning(existing)
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(dirname(logPath), { recursive: true })
   // A readiness file from an earlier run must not make `start` look ready
@@ -342,12 +375,22 @@ async function supervise() {
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(dirname(logPath), { recursive: true })
   mkdirSync(dirname(supervisorPath), { recursive: true })
+  // A second supervisor must not overwrite the state of a live one.
+  const other = liveInstance()
+  if (other !== null) {
+    appendFileSync(
+      logPath,
+      `${new Date().toISOString()} supervise:already-running ${other.kind} pid ${other.pid}\n`,
+    )
+    return 3
+  }
   const state = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
     childPid: null,
     restarts: 0,
     dataDir,
+    codeRoot: repoRoot,
   }
   writeSupervisor(state)
   const logFd = openSync(logPath, 'a')

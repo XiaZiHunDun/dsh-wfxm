@@ -7,9 +7,10 @@
  *   dsh-wfxm update --archive <tar.gz> [--sha256 <file>] --yes
  *   dsh-wfxm update --restore-backup <tar.gz> --yes
  *
- * Code is immutable per version: every release unpacks into
- * `<prefix>/releases/<version>` and `<prefix>/current` is an atomic symlink, so a
- * failed update only has to switch the link back. The database is never rolled
+ * Code is immutable per version: every release unpacks next to its siblings
+ * (`<prefix>/releases/<version>` or `<app_dir>/dsh-wfxm-<version>`) and the
+ * `current` symlink is replaced atomically, so a failed update only has to
+ * switch the link back. The database is never rolled
  * back automatically — `--restore-backup` is an explicit operator command
  * (docs/32 §4.6).
  *
@@ -74,6 +75,8 @@ function usage() {
     '  --archive <tar.gz>            offline runtime archive instead of a GitHub download',
     '  --sha256 <file>               checksum file for --archive',
     '  --prefix <dir>                installed prefix (default: detected from this script)',
+    '                                accepts <prefix>/releases/<version> or the flat',
+    '                                <app_dir>/dsh-wfxm-<version> layout from install.sh',
     '  --env-file <path>             serve.env used by stop/start/doctor/backup',
     '  --keep <n>                    versions kept after success (default 2)',
     '  --no-restart                  switch and stop there, for manual verification',
@@ -101,26 +104,78 @@ const keep = Number(keepRaw)
 const timeoutMs = Number(option('timeout', '90000'))
 if (!Number.isFinite(timeoutMs) || timeoutMs < 5_000) throw new Error('--timeout must be >= 5000ms')
 
+/**
+ * Two installed layouts ship with `current`:
+ *   nested  `<prefix>/releases/<version>` (release prepare / hand installs)
+ *   flat    `<app_dir>/dsh-wfxm-<version>` (install.sh --release)
+ * `current` is a symlink in both; only the version directory lives elsewhere.
+ */
+const LAYOUT_NESTED = 'nested'
+const LAYOUT_FLAT = 'flat'
+const VERSION_DIR_RE = /^dsh-wfxm-(v?\d{4}\.\d{2}\.\d{2}-\d+)$/
+
+function versionFromDirName(name) {
+  const match = VERSION_DIR_RE.exec(name)
+  if (match !== null) return match[1].replace(/^v/, '')
+  return VERSION_RE.test(name) ? name : null
+}
+
 function resolvePrefix() {
   const explicit = option('prefix', null)
-  if (explicit !== null) return resolve(explicit)
+  if (explicit !== null) {
+    const dir = resolve(explicit)
+    // A version directory is also a valid target: use the app dir that links it.
+    if (VERSION_DIR_RE.test(basename(dir)) && existsSync(join(dirname(dir), 'current'))) {
+      return { prefix: dirname(dir), layout: LAYOUT_FLAT }
+    }
+    if (existsSync(join(dir, 'releases'))) return { prefix: dir, layout: LAYOUT_NESTED }
+    if (existsSync(join(dir, 'current'))) return { prefix: dir, layout: LAYOUT_FLAT }
+    return null
+  }
   // `<prefix>/releases/<version>/scripts/update.mjs` → prefix is two levels up.
   const releasesDir = dirname(root)
   if (basename(releasesDir) === 'releases') {
     const candidate = dirname(releasesDir)
-    if (existsSync(join(candidate, 'current'))) return candidate
+    if (existsSync(join(candidate, 'current'))) return { prefix: candidate, layout: LAYOUT_NESTED }
+  }
+  // `<app_dir>/dsh-wfxm-<version>/scripts/update.mjs` → app dir is one level up.
+  if (VERSION_DIR_RE.test(basename(root)) && existsSync(join(dirname(root), 'current'))) {
+    return { prefix: dirname(root), layout: LAYOUT_FLAT }
   }
   return null
 }
 
-const prefix = resolvePrefix()
-if (prefix === null) {
+const detected = resolvePrefix()
+if (detected === null) {
   console.error(
     'update: this is not an installed release prefix.\n' +
-      'Install a GitHub Release (<prefix>/releases/<version> + current symlink) and run\n' +
-      '`<prefix>/current/dsh-wfxm update`, or pass --prefix. Source checkouts upgrade with git.',
+      'Install a GitHub Release and run `current/scripts/update.mjs update`, or pass --prefix.\n' +
+      'Supported layouts: <prefix>/releases/<version> + current, and the flat\n' +
+      '<app_dir>/dsh-wfxm-<version> + current that `install.sh --release` creates.\n' +
+      'Source checkouts upgrade with git.',
   )
   process.exit(1)
+}
+const prefix = detected.prefix
+const layout = detected.layout
+
+function releaseDir(version) {
+  return layout === LAYOUT_FLAT ? join(prefix, `dsh-wfxm-${version}`) : join(prefix, 'releases', version)
+}
+function releaseLink(version) {
+  return layout === LAYOUT_FLAT ? `dsh-wfxm-${version}` : join('releases', version)
+}
+function listReleaseVersions() {
+  let names
+  try {
+    names = readdirSync(layout === LAYOUT_FLAT ? prefix : join(prefix, 'releases'))
+  } catch {
+    return []
+  }
+  return names
+    .map((name) => versionFromDirName(name))
+    .filter((version) => version !== null)
+    .sort(compareReleaseVersions)
 }
 const currentPath = join(prefix, 'current')
 if (!existsSync(currentPath)) {
@@ -409,7 +464,7 @@ function verifierPath() {
   throw new Error('release-artifact.mjs is missing; this release predates the update command (install one release manually first)')
 }
 
-/** Verify (SHA256 + archive members), extract, then move into `releases/<version>`. */
+/** Verify (SHA256 + archive members), extract, then move into the version dir. */
 function stageRelease({ archive, checksum, version }) {
   const staging = join(prefix, `.staging-${version}-${process.pid}`)
   rmSync(staging, { recursive: true, force: true })
@@ -431,13 +486,13 @@ function stageRelease({ archive, checksum, version }) {
     rmSync(staging, { recursive: true, force: true })
     throw new Error('update installs runtime archives only; a source archive needs pnpm install/build')
   }
-  const targetDir = join(prefix, 'releases', version)
+  const targetDir = releaseDir(version)
   let reused = false
   if (existsSync(targetDir)) {
     rmSync(staging, { recursive: true, force: true })
     reused = true
   } else {
-    mkdirSync(join(prefix, 'releases'), { recursive: true })
+    mkdirSync(dirname(targetDir), { recursive: true })
     renameSync(report.root, targetDir)
     rmSync(staging, { recursive: true, force: true })
   }
@@ -503,8 +558,13 @@ function startService(targetRoot, supervised) {
   if (supervised) startArgs.push('--supervise')
   if (envFile !== null) startArgs.push('--env-file', envFile)
   const result = runNode(script, startArgs, { cwd: targetRoot, timeout: Math.max(timeoutMs, 60_000) })
+  const last = (result.stdout ?? '').trim().split('\n').slice(-1)[0] ?? 'started'
+  // Exit 3 = another process already serves this data dir. That is a running
+  // service, not a failed start, and rolling the code back would only make the
+  // operator's next stop hit a version they did not expect.
+  if (result.status === 3) return `${last} (already running)`
   if (result.status !== 0) throw new Error(`service start failed: ${tail(result)}`)
-  return (result.stdout ?? '').trim().split('\n').slice(-1)[0] ?? 'started'
+  return last
 }
 
 function doctorCheck(targetRoot) {
@@ -557,27 +617,28 @@ async function waitForHealth(since) {
   throw new Error(`health check timed out after ${timeoutMs}ms (${lastReason}); see ${serviceLog}`)
 }
 
+/** `current` stays relative so moving the whole app dir does not break it. */
+function relativeLink(target) {
+  if (!isAbsolute(target)) return target
+  const dir = dirname(target)
+  if (layout === LAYOUT_FLAT && dir === prefix) return basename(target)
+  if (layout === LAYOUT_NESTED && dir === join(prefix, 'releases')) return join('releases', basename(target))
+  return target
+}
+
 function switchCurrent(linkTarget) {
-  // Keep the link relative to the prefix when the target lives in releases/,
-  // so moving the whole prefix does not break `current`.
-  let target = linkTarget
-  if (isAbsolute(target) && dirname(target) === join(prefix, 'releases')) {
-    target = join('releases', basename(target))
-  }
+  const target = relativeLink(linkTarget)
   const tmp = join(prefix, `.current-${process.pid}-${Date.now()}`)
   symlinkSync(target, tmp, 'dir')
   renameSync(tmp, join(prefix, 'current'))
 }
 
 function pruneReleases() {
-  const releasesDir = join(prefix, 'releases')
-  const current = basename(currentRoot)
-  const names = readdirSync(releasesDir)
-    .filter((name) => VERSION_RE.test(name))
-    .sort((left, right) => compareReleaseVersions(left, right))
+  const current = currentRelease.version ?? versionFromDirName(basename(currentRoot))
+  const names = listReleaseVersions()
   const others = names.filter((name) => name !== current)
   const removable = keep === 0 ? others : others.slice(0, Math.max(0, others.length - keep))
-  for (const name of removable) rmSync(join(releasesDir, name), { recursive: true, force: true })
+  for (const name of removable) rmSync(releaseDir(name), { recursive: true, force: true })
   return removable.length === 0 ? 'nothing to remove' : `removed ${removable.join(', ')}`
 }
 
@@ -591,7 +652,7 @@ function tidyAfterSuccess(version, source) {
     schema: 1,
     checkedAt: new Date().toISOString(),
     current: version,
-    currentRoot: join(prefix, 'releases', version),
+    currentRoot: releaseDir(version),
     latest: version,
     updateAvailable: false,
     source,
@@ -701,8 +762,8 @@ async function execute() {
       phase = 'switch'
       switched = await step('switch', async () => {
         const from = readlinkSync(currentPath)
-        switchCurrent(join('releases', stagedVersion))
-        return { from, to: join('releases', stagedVersion) }
+        switchCurrent(releaseLink(stagedVersion))
+        return { from, to: releaseLink(stagedVersion) }
       })
       phase = 'doctor'
       await step('doctor', async () => doctorCheck(staged.targetDir))

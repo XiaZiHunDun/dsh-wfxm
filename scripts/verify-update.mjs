@@ -204,12 +204,13 @@ function startFakeService(fixture, releaseDir = fixture.releaseDir) {
   equal(result.status, 0, `fixture service start: ${result.stdout}${result.stderr}`)
 }
 
-function fixture(label, { version = '2026.12.10-7', extraReleases = [] } = {}) {
+function fixture(label, { version = '2026.12.10-7', extraReleases = [], layout = 'nested' } = {}) {
   const dir = temp(label)
   const f = {
     dir,
     version,
-    prefix: join(dir, 'prefix'),
+    layout,
+    prefix: layout === 'flat' ? join(dir, 'app') : join(dir, 'prefix'),
     home: join(dir, 'home'),
     dataDir: join(dir, 'data'),
     backupDir: join(dir, 'backups'),
@@ -219,17 +220,28 @@ function fixture(label, { version = '2026.12.10-7', extraReleases = [] } = {}) {
   mkdirSync(join(f.dataDir, 'workspace'), { recursive: true })
   writeFileSync(join(f.dataDir, 'ops.sqlite'), '')
   writeFileSync(join(f.dataDir, 'workspace', 'sentinel.txt'), 'kept across update\n')
-  f.releaseDir = join(f.prefix, 'releases', version)
+  f.releaseDir = releaseDir(f, version)
   mkdirSync(f.releaseDir, { recursive: true })
   writeTree(f.releaseDir, version)
   for (const name of extraReleases) {
-    mkdirSync(join(f.prefix, 'releases', name), { recursive: true })
-    writeTree(join(f.prefix, 'releases', name), name)
+    mkdirSync(releaseDir(f, name), { recursive: true })
+    writeTree(releaseDir(f, name), name)
   }
-  symlinkSync(join('releases', version), join(f.prefix, 'current'), 'dir')
+  symlinkSync(releaseLink(f, version), join(f.prefix, 'current'), 'dir')
   fixtures.push(f)
   startFakeService(f)
   return f
+}
+
+/** `releases/<version>` for the nested layout, `dsh-wfxm-<version>` for install.sh. */
+function releaseDir(fixture, version) {
+  return fixture.layout === 'flat'
+    ? join(fixture.prefix, `dsh-wfxm-${version}`)
+    : join(fixture.prefix, 'releases', version)
+}
+
+function releaseLink(fixture, version) {
+  return fixture.layout === 'flat' ? `dsh-wfxm-${version}` : join('releases', version)
 }
 
 function makeArchive(fixture, version, options = {}) {
@@ -248,8 +260,8 @@ function makeArchive(fixture, version, options = {}) {
   return { archive, checksum, version, sha256 }
 }
 
-function runUpdate(fixture, args, extra = {}) {
-  return spawnSync(process.execPath, [updateScript, '--prefix', fixture.prefix, ...args], {
+function runUpdate(fixture, args, extra = {}, prefix = fixture.prefix) {
+  return spawnSync(process.execPath, [updateScript, '--prefix', prefix, ...args], {
     cwd: root,
     env: prefixEnv(fixture, extra),
     encoding: 'utf8',
@@ -258,7 +270,11 @@ function runUpdate(fixture, args, extra = {}) {
 }
 
 function releaseNames(fixture) {
-  return readdirSync(join(fixture.prefix, 'releases')).sort()
+  const dir = fixture.layout === 'flat' ? fixture.prefix : join(fixture.prefix, 'releases')
+  return readdirSync(dir)
+    .map((name) => /^dsh-wfxm-(.+)$/.exec(name)?.[1] ?? name)
+    .filter((name) => /^\d{4}\.\d{2}\.\d{2}-\d+$/.test(name))
+    .sort()
 }
 
 try {
@@ -404,6 +420,36 @@ try {
     equal(result.status, 3, `expected lock exit: ${result.stdout}${result.stderr}`)
     assert(/another update is running/.test(result.stderr), `holder reported: ${result.stderr}`)
     equal(realpathSync(join(f.prefix, 'current')), realpathSync(f.releaseDir), 'current unchanged')
+  })
+  check('flat install.sh layout updates in place and prunes', () => {
+    const f = fixture('flat', {
+      layout: 'flat',
+      extraReleases: ['2026.12.01-1', '2026.12.02-1', '2026.12.03-1'],
+    })
+    const next = makeArchive(f, '2026.12.11-1')
+    // Started from the version directory: `--prefix` must accept both layouts.
+    const result = runUpdate(
+      f,
+      ['--archive', next.archive, '--sha256', next.checksum, '--yes', '--json', '--keep', '2'],
+      {},
+      f.releaseDir,
+    )
+    equal(result.status, 0, `update: ${result.stdout}\n${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.ok, true, 'ok')
+    equal(report.stage, 'running', 'stage')
+    equal(report.to.version, '2026.12.11-1', 'to version')
+    equal(
+      realpathSync(join(f.prefix, 'current')),
+      join(f.prefix, 'dsh-wfxm-2026.12.11-1'),
+      'current switched in place',
+    )
+    assert(existsSync(join(f.prefix, 'dsh-wfxm-2026.12.11-1', 'release.json')),
+      'new version unpacked next to the old one')
+    assert(!existsSync(join(f.prefix, 'releases')), 'flat layout must not grow a releases/ directory')
+    equal(releaseNames(f).join(','), '2026.12.03-1,2026.12.10-7,2026.12.11-1', 'current + 2 kept')
+    assert(existsSync(join(f.dataDir, 'workspace', 'sentinel.txt')), 'data kept')
+    return 'flat layout'
   })
 } finally {
   for (const f of fixtures) {
