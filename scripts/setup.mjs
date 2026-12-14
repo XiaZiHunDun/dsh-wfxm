@@ -373,8 +373,13 @@ async function ask(ctx, question, defaultValue = '') {
 
 async function askYesNo(ctx, question, defaultValue = true) {
   if (ctx.nonInteractive) return defaultValue
-  const answer = await ask(ctx, `${question} (y/n)`, defaultValue ? 'y' : 'n')
-  return /^y(es)?$/i.test(answer)
+  for (;;) {
+    const answer = (await ask(ctx, `${question} (y/n)`, defaultValue ? 'y' : 'n')).trim()
+    if (/^y(es)?$/i.test(answer)) return true
+    if (/^n(o)?$/i.test(answer)) return false
+    // Anything else used to be read as "no" without a word; say so instead.
+    process.stdout.write('  请输入 y 或 n\n')
+  }
 }
 
 async function askSecret(ctx, label) {
@@ -441,14 +446,23 @@ async function askChoice(ctx, title, options, fallbackIndex = 0) {
   process.stdout.write(`${lines.join('\n')}\n`)
   const answer = await ask(ctx, '选择编号，或直接输入', String(fallbackIndex + 1))
   const index = Number.parseInt(answer, 10)
-  if (/^\d+$/.test(answer) && options[index - 1]) return options[index - 1].value
-  return answer
+  const picked = /^\d+$/.test(answer)
+    ? options[index - 1] ?? null
+    : options.find((option) => option.value === answer) ?? null
+  // Echo what the answer resolved to: pressing Enter on a default otherwise
+  // looks identical to having typed nothing at all.
+  process.stdout.write(`  → ${picked?.label ?? answer}\n`)
+  return picked?.value ?? answer
 }
 
 async function askModelChoice(ctx, title, options, fallback) {
   const found = options.findIndex((option) => option.value === fallback)
-  const chosen = await askChoice(ctx, title, options, found >= 0 ? found : 0)
-  return chosen === CUSTOM_CHOICE ? ask(ctx, '模型名', fallback) : chosen
+  const curated = options.some((option) => option.value !== CUSTOM_CHOICE)
+  // A provider without curated models has nothing to choose: a one-item
+  // "type it yourself" menu is just an extra step.
+  const chosen = curated ? await askChoice(ctx, title, options, found >= 0 ? found : 0) : CUSTOM_CHOICE
+  if (chosen === CUSTOM_CHOICE) return (await ask(ctx, title, fallback)).trim()
+  return chosen
 }
 
 /**

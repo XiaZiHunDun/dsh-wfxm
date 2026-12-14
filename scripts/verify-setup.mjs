@@ -433,6 +433,12 @@ try {
       'cli_abcdefg', 'deepseek-official', 'deepseek-flash',
       'n', 'deepseek-official', 'deepseek-reasoner', '',
     ].join('\n'), 'pasted', prompts)
+    // Pressing Enter on a menu default must still show what it resolved to.
+    const echoed = invoke([
+      'cli_abcdefg', 'deepseek-official', 'deepseek-flash',
+      'n', 'deepseek-official', 'deepseek-reasoner', '',
+    ].join('\n'), 'echo', prompts)
+    assert(echoed.includes('→ deepseek-reasoner'), 'menu answer is echoed back to the user')
     // A closed pipe / Ctrl-D must fall back to the defaults, not hang. The
     // default answer inherits the task model, so its two prompts are skipped.
     invoke('cli_abcdefg\n', 'early-eof', ['前台/管家模型 provider', '前台/管家模型 model'])
