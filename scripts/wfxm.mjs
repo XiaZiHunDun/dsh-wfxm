@@ -19,6 +19,7 @@ const commands = {
   deploy: ['install.mjs'],
   config: ['config.mjs'],
   setup: ['setup.mjs'],
+  model: ['model.mjs'],
   'setup-feishu': ['setup-feishu.mjs'],
   'install-cli': ['install-cli.mjs'],
   doctor: ['doctor.mjs'],
@@ -45,6 +46,7 @@ commands:
   install        one command: read deploy.env, wire profiles, start, print /bind
   config         show|validate|render|migrate the wfxm.yaml config
   setup          staged first install: preflight|dirs|profiles|feishu|models|doctor
+  model          status|use: switch a model role and restart/verify the service
   setup-feishu   write/merge Feishu app config and secretRef (no network)
   install-cli    symlink this launcher into ~/.local/bin (optional)
   doctor         local checks; --probe-feishu performs read-only bot validation
@@ -72,6 +74,8 @@ Examples:
   dsh-wfxm config render --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm setup --non-interactive --answers setup.json
   dsh-wfxm setup --manifest --json
+  dsh-wfxm model status --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm model use --model deepseek-v4-pro --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm install-cli  # optional: use dsh-wfxm from any directory
   dsh-wfxm setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
   dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env

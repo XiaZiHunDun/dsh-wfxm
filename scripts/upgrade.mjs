@@ -1,14 +1,20 @@
 #!/usr/bin/env node
 /**
- * Upgrade preflight and recovery point (docs/16 §六).
+ * Upgrade orchestration for a plain directory replacement (docs/16 §六).
  *
  *   node scripts/upgrade.mjs --env-file ... [--target-dir /path/new-release]
  *   node scripts/upgrade.mjs --apply --target-dir /path/new-release --yes
+ *   node scripts/upgrade.mjs --apply --stop-after-backup --yes --target-dir ...
  *
- * `--apply` deliberately stops at a verified backup and a generated operator
- * checklist. It does not switch directories, apply migrations to the live DB,
- * start the new code or claim automatic rollback. This avoids a false one-click
- * upgrade while the release matrix still lacks a production-data drill.
+ * `--apply` now runs the whole switch: stop the old service, create and drill a
+ * consistent backup, run `doctor --fix` from the target directory, start the
+ * target code and wait for readiness plus the Feishu long connection. Any
+ * failure stops the new instance and restarts the old code directory. The
+ * database is never rolled back automatically: if the target already applied
+ * migrations, restore the pre-upgrade backup before starting the old code.
+ *
+ * `--stop-after-backup` keeps the older behaviour (stop + backup + checklist)
+ * for operators who migrate and start by hand.
  */
 import { spawnSync } from 'node:child_process'
 import {
@@ -42,17 +48,20 @@ if (has('help') || has('h')) {
     'usage: node scripts/upgrade.mjs [--apply] [--yes] [options]',
     '',
     '  default             read-only preflight; no service stop, DB write or backup',
-    '  --apply             stop service and create a consistent pre-upgrade backup',
+    '  --apply             stop, backup, drill, doctor --fix, start target, health check',
     '  --yes               required with --apply (non-interactive safety gate)',
-    '  --target-dir <dir>  new source/Release directory you intend to start',
+    '  --target-dir <dir>  new source/Release directory to run after the switch',
+    '  --stop-after-backup stop after the verified backup (manual migration/start)',
     '  --env-file <path>   current serve.env',
     '  --backup-dir <dir>  override backup destination',
     '  --skip-backup-drill do not run restore-drill after backup (not recommended)',
     '  --ack-external-data acknowledge separate backup of custom DB/workspace/attachments',
+    '  --timeout <ms>      readiness/health timeout (default 90000)',
     '  --json              machine-readable preflight/result',
     '',
-    'This version does not switch code directories or migrate/start the live DB.',
-    'It writes next-step commands and records the old directory/version for rollback.',
+    'On failure the new instance is stopped and the old directory restarted; the',
+    'database is never rolled back automatically (restore the backup first when the',
+    'target already applied migrations).',
   ].join('\n'))
   process.exit(0)
 }
@@ -77,6 +86,9 @@ const yes = has('yes')
 const json = has('json')
 const skipDrill = has('skip-backup-drill')
 const ackExternalData = has('ack-external-data')
+const stopAfterBackup = has('stop-after-backup')
+const timeoutMs = Number(option('timeout', '90000'))
+if (!Number.isFinite(timeoutMs) || timeoutMs < 5_000) throw new Error('--timeout must be >= 5000ms')
 const checks = []
 function add(id, status, detail, remediation = null) {
   checks.push({ id, status, detail, remediation })
@@ -105,11 +117,136 @@ function processAlive(pid) {
 
 const currentRelease = releaseInfo(root)
 const lockPath = resolve(env.DSH_WFXM_LOCK ?? join(dataDir, 'serve.lock'))
+const readinessPath = resolve(env.DSH_WFXM_READINESS ?? join(dataDir, 'readiness'))
+const supervisorPath = resolve(env.DSH_WFXM_SUPERVISOR_STATE ?? join(dataDir, 'supervisor.json'))
+const serviceLog = resolve(env.DSH_WFXM_SERVICE_LOG ?? join(dataDir, 'serve.log'))
+const channel = String(env.DSH_WFXM_CHANNEL ?? 'feishu').trim()
 let servicePid = null
 try {
   const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
   if (typeof lock.pid === 'number' && processAlive(lock.pid)) servicePid = lock.pid
 } catch { /* no live lock */ }
+const supervisedBefore = (() => {
+  try {
+    const state = JSON.parse(readFileSync(supervisorPath, 'utf8'))
+    return typeof state.pid === 'number' && processAlive(state.pid)
+  } catch {
+    return false
+  }
+})()
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+function tail(result, limit = 1200) {
+  return `${result.stdout ?? ''}${result.stderr ?? ''}`.trim().slice(-limit)
+}
+function serviceArgs(action, dir) {
+  return [
+    join(dir, 'scripts', 'service.mjs'), action,
+    ...(envFile === null ? [] : ['--env-file', envFile]),
+  ]
+}
+function runService(action, dir, { timeout = 180_000 } = {}) {
+  const script = join(dir, 'scripts', 'service.mjs')
+  if (!existsSync(script)) throw new Error(`${dir} 没有 scripts/service.mjs`)
+  const result = spawnSync(process.execPath, serviceArgs(action, dir), {
+    cwd: dir,
+    env: { ...env, LD_LIBRARY_PATH: '', LD_PRELOAD: '' },
+    encoding: 'utf8',
+    timeout,
+  })
+  if (result.status !== 0) throw new Error(`service ${action} failed: ${tail(result)}`)
+  return (result.stdout ?? '').trim().split('\n').slice(-1)[0] ?? action
+}
+function stopService(dir) {
+  return runService('stop', dir)
+}
+function startService(dir, supervised) {
+  const args = ['start', ...(supervised ? ['--supervise'] : []),
+    ...(envFile === null ? [] : ['--env-file', envFile])]
+  const script = join(dir, 'scripts', 'service.mjs')
+  if (!existsSync(script)) throw new Error(`${dir} 没有 scripts/service.mjs`)
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: dir,
+    env: { ...env, LD_LIBRARY_PATH: '', LD_PRELOAD: '' },
+    encoding: 'utf8',
+    timeout: Math.max(timeoutMs, 60_000),
+  })
+  if (result.status !== 0) throw new Error(`service start failed: ${tail(result)}`)
+  return (result.stdout ?? '').trim().split('\n').slice(-1)[0] ?? 'started'
+}
+function doctorFix(dir) {
+  const script = join(dir, 'scripts', 'doctor.mjs')
+  if (!existsSync(script)) throw new Error(`${dir} 没有 scripts/doctor.mjs`)
+  const result = spawnSync(process.execPath, [
+    script, '--json', '--fix', ...(envFile === null ? [] : ['--env-file', envFile]),
+  ], {
+    cwd: dir,
+    env: { ...env, LD_LIBRARY_PATH: '', LD_PRELOAD: '' },
+    encoding: 'utf8',
+    timeout: 600_000,
+  })
+  let report = null
+  try {
+    report = JSON.parse(result.stdout)
+  } catch {
+    // Non-JSON output is a failure even when the exit code is 0.
+  }
+  if (result.status !== 0 || report?.ok === false) {
+    throw new Error(`doctor failed on the target directory: ${tail(result)}`)
+  }
+  const required = (report?.checks ?? []).filter((check) => check.status === 'FAIL')
+  if (required.length > 0) {
+    throw new Error(`doctor reported FAIL: ${required.map((check) => check.id).join(', ')}`)
+  }
+  return 'doctor ok'
+}
+function serviceRunning() {
+  const supervisor = readJson(supervisorPath)
+  if (supervisor !== null && processAlive(supervisor.pid)) return true
+  const lock = readJson(lockPath)
+  return lock !== null && processAlive(lock.pid)
+}
+function tailFile(path, bytes = 128 * 1024) {
+  try {
+    return readFileSync(path, 'utf8').slice(-bytes)
+  } catch {
+    return ''
+  }
+}
+async function waitForHealth(since) {
+  const deadline = Date.now() + timeoutMs
+  let reason = 'no readiness'
+  while (Date.now() < deadline) {
+    if (!serviceRunning()) {
+      reason = 'service is not running'
+    } else {
+      let fresh = false
+      try {
+        fresh = statSync(readinessPath).mtimeMs >= since
+      } catch {
+        reason = `no readiness file at ${readinessPath}`
+      }
+      if (fresh) {
+        if (channel !== 'loopback' && !tailFile(serviceLog).includes('long connection ready')) {
+          reason = 'waiting for "long connection ready" in the service log'
+        } else {
+          return `ready after ${Date.now() - since}ms`
+        }
+      } else if (reason === 'no readiness') {
+        reason = 'readiness not refreshed after start'
+      }
+    }
+    await sleep(500)
+  }
+  throw new Error(`health check timed out after ${timeoutMs}ms (${reason}); see ${serviceLog}`)
+}
 
 add('current-code', 'PASS', `${root} ${describeRelease(currentRelease)}`)
 add('data-dir', existsSync(dataDir) ? 'PASS' : 'WARN', dataDir,
@@ -214,10 +351,9 @@ const result = {
 if (!apply) {
   result.runbook = [
     '确认目标 Release 的 SHA256，或源码 checkout 干净且已构建',
-    '执行 upgrade --apply --yes --target-dir <new-dir> 停止服务并创建一致性备份',
-    '对备份执行 restore-drill',
-    '在服务停止状态，用新目录和同一 env-file 执行 doctor --fix 与 serve --check（可能迁移正式 DB）',
-    '从新目录启动 service，并验证 status/logs、真实收发与最小任务',
+    '执行 upgrade --apply --yes --target-dir <new-dir>：停服→一致性备份→restore-drill→目标目录 doctor --fix→启动→健康检查',
+    '失败会自动停新实例并重启旧目录；数据库不会自动回滚，目标已迁移 schema 时先恢复备份',
+    '只需旧行为（停服+备份后手工迁移）时加 --stop-after-backup',
     '如有 cron @reboot，同步修改其中的 cd/脚本路径',
   ]
   if (json) console.log(JSON.stringify(result, null, 2))
@@ -236,20 +372,30 @@ if (!apply) {
     console.error('upgrade: preflight blocked; fix FAIL items before --apply')
     process.exit(1)
   }
-  if (servicePid !== null) {
-    const stopArgs = [join(root, 'scripts', 'service.mjs'), 'stop']
-    if (envFile) stopArgs.push('--env-file', envFile)
-    const stopped = spawnSync(process.execPath, stopArgs, {
-      cwd: root, env: process.env, encoding: 'utf8', timeout: 180_000,
-    })
-    if (stopped.status !== 0) {
+
+  const steps = []
+  async function step(name, fn) {
+    try {
+      const detail = await fn()
+      steps.push({ name, status: 'PASS', detail: detail === undefined ? null : detail })
+      return detail
+    } catch (error) {
+      steps.push({ name, status: 'FAIL', detail: error instanceof Error ? error.message : String(error) })
+      throw error
+    }
+  }
+  result.steps = steps
+  const wasRunning = servicePid !== null || supervisedBefore
+
+  if (wasRunning) {
+    try {
+      await step('stop', () => stopService(root))
+    } catch (error) {
       result.stage = 'stop-failed'
-      console.error(stopped.stdout ?? '')
-      console.error(stopped.stderr ?? '')
-      console.error('upgrade: service stop failed; no backup/upgrade step started')
+      console.error(`upgrade: ${error instanceof Error ? error.message : String(error)}`)
+      console.error('upgrade: no backup/upgrade step started')
       process.exit(1)
     }
-    result.checks.push({ id: 'service-stop', status: 'PASS', detail: 'service stop returned 0' })
   }
 
   mkdirSync(backupDir, { recursive: true, mode: 0o700 })
@@ -257,6 +403,7 @@ if (!apply) {
     '--out', backupDir, '--config-dir', configDir, '--json', '--no-prune']
   const backup = runNode(backupArgs[0], backupArgs.slice(1), { timeout: 900_000 })
   if (backup.status !== 0) {
+    steps.push({ name: 'backup', status: 'FAIL', detail: tail(backup) })
     result.stage = 'backup-failed'
     console.error(backup.stdout)
     console.error(backup.stderr)
@@ -266,12 +413,14 @@ if (!apply) {
   let backupReport
   try { backupReport = JSON.parse(backup.stdout) } catch { backupReport = null }
   result.backup = backupReport
+  steps.push({ name: 'backup', status: 'PASS', detail: backupReport?.archive ?? null })
   result.stage = 'backed-up'
 
   if (!skipDrill && backupReport?.archive) {
     const drill = runNode(join(root, 'scripts', 'restore-drill.mjs'),
       ['--archive', backupReport.archive], { timeout: 900_000 })
     result.restoreDrill = { status: drill.status === 0 ? 'PASS' : 'FAIL', output: `${drill.stdout}\n${drill.stderr}`.slice(-8000) }
+    steps.push({ name: 'restore-drill', status: drill.status === 0 ? 'PASS' : 'FAIL', detail: null })
     if (drill.status !== 0) {
       result.stage = 'restore-drill-failed'
       console.error(drill.stdout)
@@ -284,26 +433,93 @@ if (!apply) {
   const stateDir = join(dataDir, 'upgrade-state')
   mkdirSync(stateDir, { recursive: true, mode: 0o700 })
   const statePath = join(stateDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-  result.runbook = [
-    `backup=${backupReport?.archive ?? 'unknown'}`,
-    `old code=${root}`,
-    `target code=${targetDir ?? '(not provided)'}`,
-    `next: cd ${targetDir ?? '<new-dir>'}`,
-    `next: node scripts/doctor.mjs --fix --env-file ${envFile ?? '<serve.env>'}`,
-    `next: node scripts/serve.mjs --check --env-file ${envFile ?? '<serve.env>'}`,
-    `next: node scripts/service.mjs start --supervise --env-file ${envFile ?? '<serve.env>'}`,
-    'rollback: stop the new service; old code alone is safe only if it accepts the current schema;',
-    '          otherwise restore the consistency backup before starting the old code.',
-  ]
   result.statePath = statePath
-  result.stage = 'ready-for-manual-migration-and-start'
-  writeFileSync(statePath, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 })
-  if (json) console.log(JSON.stringify(result, null, 2))
-  else {
-    console.log(`backup OK: ${backupReport?.archive ?? backupDir}`)
-    if (result.restoreDrill) console.log('restore drill: PASS')
-    console.log(`state: ${statePath}`)
-    console.log('next steps (not executed by this command):')
-    for (const step of result.runbook) console.log(`  ${step}`)
+  const writeState = () => writeFileSync(statePath, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 })
+
+  if (stopAfterBackup) {
+    result.runbook = [
+      `backup=${backupReport?.archive ?? 'unknown'}`,
+      `old code=${root}`,
+      `target code=${targetDir ?? '(not provided)'}`,
+      `next: cd ${targetDir ?? '<new-dir>'}`,
+      `next: node scripts/doctor.mjs --fix --env-file ${envFile ?? '<serve.env>'}`,
+      `next: node scripts/serve.mjs --check --env-file ${envFile ?? '<serve.env>'}`,
+      `next: node scripts/service.mjs start${supervisedBefore ? ' --supervise' : ''} --env-file ${envFile ?? '<serve.env>'}`,
+      'rollback: stop the new service; old code alone is safe only if it accepts the current schema;',
+      '          otherwise restore the consistency backup before starting the old code.',
+    ]
+    result.stage = 'ready-for-manual-migration-and-start'
+    writeState()
+    if (json) console.log(JSON.stringify(result, null, 2))
+    else {
+      console.log(`backup OK: ${backupReport?.archive ?? backupDir}`)
+      if (result.restoreDrill) console.log('restore drill: PASS')
+      console.log(`state: ${statePath}`)
+      console.log('next steps (not executed because of --stop-after-backup):')
+      for (const item of result.runbook) console.log(`  ${item}`)
+    }
+  } else {
+    const switchAt = Date.now()
+    try {
+      await step('doctor', () => doctorFix(targetDir))
+      await step('start', () => startService(targetDir, supervisedBefore))
+      await step('health', () => waitForHealth(switchAt))
+      result.stage = 'running'
+      result.runbook = [
+        `backup=${backupReport?.archive ?? 'unknown'}`,
+        `old code=${root}`,
+        `running code=${targetDir}`,
+        `verify: node ${join(targetDir, 'scripts', 'service.mjs')} status${envFile === null ? '' : ` --env-file ${envFile}`}`,
+        'rollback: stop the new service and start the old directory; if the target migrated the DB, restore the backup first',
+        'update cron/systemd paths that still point at the old directory',
+      ]
+      writeState()
+      if (json) console.log(JSON.stringify(result, null, 2))
+      else {
+        console.log(`backup OK: ${backupReport?.archive ?? backupDir}`)
+        if (result.restoreDrill) console.log('restore drill: PASS')
+        console.log(`service: ${steps.find((item) => item.name === 'health')?.detail ?? 'ready'}`)
+        console.log(`state: ${statePath}`)
+        console.log(`upgrade OK: running ${targetDir}`)
+        for (const item of result.runbook) console.log(`  ${item}`)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      try {
+        stopService(targetDir)
+      } catch {
+        // The target may never have started; stopping is best effort.
+      }
+      let rollbackOk = false
+      if (wasRunning) {
+        try {
+          await step('rollback-start', () => startService(root, supervisedBefore))
+          rollbackOk = true
+        } catch {
+          // Already recorded as a FAIL step.
+        }
+      }
+      result.error = message
+      result.rolledBack = rollbackOk
+      result.stage = wasRunning ? (rollbackOk ? 'rolled_back' : 'rollback_failed') : 'aborted'
+      result.runbook = [
+        `backup=${backupReport?.archive ?? 'unknown'}`,
+        `old code=${root}`,
+        wasRunning
+          ? (rollbackOk ? 'rollback: old code restarted' : 'rollback: old code did NOT start; check logs')
+          : 'service was not running before the upgrade; it stays stopped',
+        'database was not rolled back; if the target migrated the schema, restore the backup before starting the old code',
+      ]
+      writeState()
+      if (json) console.log(JSON.stringify(result, null, 2))
+      else {
+        console.error(`upgrade: ${message}`)
+        console.log(`backup: ${backupReport?.archive ?? 'unknown'}`)
+        console.log(`state: ${statePath}`)
+        for (const item of steps) console.log(`  [${item.status}] ${item.name}${item.detail ? `: ${item.detail}` : ''}`)
+        for (const item of result.runbook) console.log(`  ${item}`)
+      }
+      process.exitCode = 1
+    }
   }
 }
