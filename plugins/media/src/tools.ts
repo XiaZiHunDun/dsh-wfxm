@@ -202,7 +202,7 @@ export function registerMediaTools(ctx: ContextLike, deps: MediaToolsDeps): void
       n: { type: 'integer', description: 'How many images, 1-4. Defaults to 1.' },
       model: {
         type: 'string',
-        description: 'Provider model id; defaults to the configured image model (MiniMax image-01, OpenAI gpt-image-1, Gemini gemini-2.5-flash-image).',
+        description: 'Provider model id; defaults to the configured image model (MiniMax MiniMax-H3-Image, OpenAI gpt-image-1, Gemini gemini-2.5-flash-image).',
       },
       style: {
         type: 'string',

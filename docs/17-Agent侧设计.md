@@ -170,8 +170,8 @@
 | | `exec_start` / `exec_poll` / `exec_stop`（后台） | C3/C4 | Exec | 同上 | `chat` `task` `expert` |
 | **检索** | `web_search` / `web_fetch` | J6 | Search | R0 | `chat` `task` `subagent-ro` |
 | | `code_symbols`（定义/引用） | B3a | Exec（LSP） | R0 | `chat` `task` `expert` |
-| **媒体** | `image_understand` | H-5：看图**兜底**（默认 MiniMax-M3，provider 可选 minimax/openai/google；返回文本）；有 `read_image` 时优先原生多模态 | Media | R0 | `task` `orchestrator` |
-| | `image_generate` | H-6：文生图/单参考图（默认 MiniMax `image-01` / `image-01-live`；OpenAI 兼容与 Gemini 走各自端点） | Media | R1 | `task` `orchestrator` |
+| **媒体** | `image_understand` | H-5：看图**兜底**（默认 MiniMax-M4，provider 可选 minimax/openai/google；返回文本）；有 `read_image` 时优先原生多模态 | Media | R0 | `task` `orchestrator` |
+| | `image_generate` | H-6：文生图/单参考图（默认 MiniMax `MiniMax-H3-Image`，另支持 `image-01` / `image-01-live`；OpenAI 兼容与 Gemini 走各自端点） | Media | R1 | `task` `orchestrator` |
 
 > **看图优先级（2026-12-11）**：任务里入站图片由 `read_image` 直接以原图（原生多模态，DeepSeek 支持
 > `image_url`）交给模型，不经外部视觉模型；`image_understand` 只在 `read_image` 不可用或需要独立

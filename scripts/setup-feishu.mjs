@@ -111,7 +111,7 @@ async function readSecret() {
   // Raw mode is the only way to keep the secret off the screen. Do not create
   // a readline interface here: its own data listener echoes every keystroke,
   // which printed the App Secret even though the prompt said "hidden".
-  process.stdout.write('App Secret（不回显）: ')
+  process.stdout.write('App Secret: ')
   return await new Promise((resolveSecret, reject) => {
     let value = ''
     const finish = () => {
@@ -130,11 +130,22 @@ async function readSecret() {
         if (char === '\r' || char === '\n') {
           finish()
           process.stdout.write('\n')
+          if (value.trim() !== '') {
+            const tail = value.trim().slice(-4)
+            process.stdout.write(`  已接收 ${value.trim().length} 位，末 4 位 ****${tail}\n`)
+          }
           resolveSecret(value.trim())
           return
         }
-        if (char === '\u007f' || char === '\b') value = value.slice(0, -1)
-        else value += char
+        if (char === '\u007f' || char === '\b') {
+          if (value !== '') {
+            value = value.slice(0, -1)
+            process.stdout.write('\b \b')
+          }
+          continue
+        }
+        value += char
+        process.stdout.write('*')
       }
     }
     process.stdin.setRawMode?.(true)
@@ -169,14 +180,19 @@ const nextEnv = updateServeEnvValues(envText, {
   DSH_WFXM_FEISHU_APP_ID: appId,
 })
 
-console.log([
-  `config      ${configPath}`,
-  `credentials ${credentialsPath} (secretRef=${secretRef})`,
-  `env file    ${resolvedEnvPath}`,
-  `appId       ${appId}`,
-  `domain      ${domain}`,
-  dryRun ? 'mode        dry-run (no files written)' : 'mode        write',
-].join('\n'))
+// install.mjs drives this script inside the wizard and prints one summary line
+// itself, so the per-file detail here would be duplicate noise.
+const quiet = process.env.DSH_WFXM_EMBEDDED === '1'
+if (!quiet) {
+  console.log([
+    `config      ${configPath}`,
+    `credentials ${credentialsPath} (secretRef=${secretRef})`,
+    `env file    ${resolvedEnvPath}`,
+    `appId       ${appId}`,
+    `domain      ${domain}`,
+    dryRun ? 'mode        dry-run (no files written)' : 'mode        write',
+  ].join('\n'))
+}
 
 if (dryRun) process.exit(0)
 
@@ -189,15 +205,15 @@ for (const [path, content] of [
     const backup = `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
     copyFileSync(path, backup)
     chmodSync(backup, 0o600)
-    console.log(`backup      ${backup}`)
+    if (!quiet) console.log(`backup      ${backup}`)
   }
   writePrivateFile(path, content, { mode: 0o600 })
-  console.log(`ok          ${path}`)
+  if (!quiet) console.log(`ok          ${path}`)
 }
 
 try {
   const summary = inspectFeishuConfig({ configPath, credentialsPath, appId })
-  console.log(`validated   bot=${summary.appIdMasked} secretRef=${summary.secretRef}`)
+  if (!quiet) console.log(`validated   bot=${summary.appIdMasked} secretRef=${summary.secretRef}`)
 } catch (error) {
   if (error instanceof FeishuConfigError) {
     console.error(`setup-feishu: written but validation failed: ${error.message}`)
@@ -205,4 +221,6 @@ try {
   }
   throw error
 }
-console.log('next: node scripts/doctor.mjs --probe-feishu --env-file ' + resolvedEnvPath)
+if (!quiet) {
+  console.log('next: node scripts/doctor.mjs --probe-feishu --env-file ' + resolvedEnvPath)
+}

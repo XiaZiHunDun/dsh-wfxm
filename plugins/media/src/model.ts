@@ -20,7 +20,7 @@ export type MediaProvider = (typeof MEDIA_PROVIDERS)[number]
 
 /** Backwards-compatible single-value export (MiniMax was the first provider). */
 export const DEFAULT_BASE_URL = 'https://api.minimaxi.com'
-export const DEFAULT_IMAGE_MODEL = 'image-01'
+export const DEFAULT_IMAGE_MODEL = 'MiniMax-H3-Image'
 export const DEFAULT_UNDERSTAND_MODEL = 'MiniMax-M3'
 /** Providers cap local reference images; 10MB is the conservative common value. */
 export const MAX_INPUT_IMAGE_BYTES = 10 * 1024 * 1024
@@ -32,7 +32,7 @@ export const MAX_IMAGES_PER_CALL = 4
 export const ASPECT_RATIOS = ['1:1', '16:9', '4:3', '3:2', '2:3', '3:4', '9:16', '21:9'] as const
 export type AspectRatio = (typeof ASPECT_RATIOS)[number]
 
-export const IMAGE_MODELS = ['image-01', 'image-01-live'] as const
+export const IMAGE_MODELS = ['MiniMax-H3-Image', 'image-01', 'image-01-live'] as const
 export type ImageModel = (typeof IMAGE_MODELS)[number]
 
 export const IMAGE_STYLES = ['漫画', '元气', '中世纪', '水彩'] as const

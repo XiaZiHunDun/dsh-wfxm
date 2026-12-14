@@ -731,7 +731,7 @@ function main() {
       answers = buildAnswers(ctx)
     }
   } else if (interactive) {
-    record('config', 'interactive', '未找到配置文件：进入交互向导')
+    record('config', 'info', '未找到配置文件，进入交互向导')
   } else {
     const broken = steps.at(-1)?.status === 'fail'
     if (!broken) {

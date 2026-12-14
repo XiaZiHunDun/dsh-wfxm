@@ -373,37 +373,51 @@ async function ask(ctx, question, defaultValue = '') {
 
 async function askYesNo(ctx, question, defaultValue = true) {
   if (ctx.nonInteractive) return defaultValue
-  const answer = await ask(ctx, `${question} (${defaultValue ? 'Y/n' : 'y/N'})`, defaultValue ? 'y' : 'n')
+  const answer = await ask(ctx, `${question} (y/n)`, defaultValue ? 'y' : 'n')
   return /^y(es)?$/i.test(answer)
 }
 
 async function askSecret(ctx, label) {
   if (ctx.nonInteractive || !process.stdin.isTTY) return ''
   closeInputInterface()
-  process.stdout.write(`${label}（不回显）: `)
+  process.stdout.write(`${label}: `)
   return new Promise((resolveSecret) => {
     let value = ''
+    const finish = () => {
+      process.stdin.setRawMode?.(false)
+      process.stdin.pause()
+      process.stdin.removeListener('data', onData)
+    }
     const onData = (chunk) => {
       const text = chunk.toString('utf8')
       for (const char of text) {
         if (char === '\u0003') {
-          process.stdin.setRawMode?.(false)
-          process.stdin.pause()
-          process.stdin.removeListener('data', onData)
+          finish()
           process.stdout.write('\n')
           resolveSecret('')
           return
         }
         if (char === '\r' || char === '\n') {
-          process.stdin.setRawMode?.(false)
-          process.stdin.pause()
-          process.stdin.removeListener('data', onData)
+          finish()
           process.stdout.write('\n')
+          // Masked input still needs a receipt: users can confirm the length
+          // and the last four characters without exposing the whole secret.
+          if (value.trim() !== '') {
+            const tail = value.trim().slice(-4)
+            process.stdout.write(`  已接收 ${value.trim().length} 位，末 4 位 ****${tail}\n`)
+          }
           resolveSecret(value.trim())
           return
         }
-        if (char === '\u007f' || char === '\b') value = value.slice(0, -1)
-        else value += char
+        if (char === '\u007f' || char === '\b') {
+          if (value !== '') {
+            value = value.slice(0, -1)
+            process.stdout.write('\b \b')
+          }
+          continue
+        }
+        value += char
+        process.stdout.write('*')
       }
     }
     process.stdin.setRawMode?.(true)
@@ -1040,7 +1054,11 @@ function printStage(ctx, item) {
     console.log(`      FAIL ${check.id}: ${check.detail}`)
     if (check.remediation) console.log(`           → ${check.remediation}`)
   }
-  for (const step of toLines(item.next)) console.log(`      → ${step}`)
+  // install.mjs prints the next commands once; repeating them under the
+  // summary stage would show every command twice.
+  if (!(ctx.embedded === true && item.name === 'summary')) {
+    for (const step of toLines(item.next)) console.log(`      → ${step}`)
+  }
 }
 
 function emit(ctx, results, exitCode) {

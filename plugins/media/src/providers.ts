@@ -31,8 +31,8 @@ export interface ProviderDefaults {
 export const PROVIDER_DEFAULTS: Record<MediaProvider, ProviderDefaults> = {
   minimax: {
     baseUrl: 'https://api.minimaxi.com',
-    imageModel: 'image-01',
-    understandModel: 'MiniMax-M3',
+    imageModel: 'MiniMax-H3-Image',
+    understandModel: 'MiniMax-M4',
     apiKeyEnv: ['MINIMAX_API_KEY', 'DSH_WFXM_MINIMAX_API_KEY'],
     apiKeyRef: 'MINIMAX_API_KEY',
     chatPath: '/v1/chat/completions',

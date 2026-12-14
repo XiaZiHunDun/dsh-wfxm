@@ -210,7 +210,7 @@ node scripts/deploy-user.mjs
     "frontdesk": { "provider": "deepseek-official", "model": "deepseek-flash" },
     "task": { "provider": "deepseek-official", "model": "deepseek-v4-pro" }
   },
-  "media": { "provider": "minimax", "imageModel": "image-01" }
+  "media": { "provider": "minimax", "imageModel": "MiniMax-H3-Image" }
 }
 ```
 
