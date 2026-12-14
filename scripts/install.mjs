@@ -602,7 +602,15 @@ function startService(ctx) {
   return runScript(ctx, 'service.mjs', ['start', '--supervise', '--env-file', ctx.serveEnv], {
     timeout: 180_000,
   })
-}function pairCode(ctx) {
+}
+
+function stopService(ctx) {
+  return runScript(ctx, 'service.mjs', ['stop', '--env-file', ctx.serveEnv], {
+    timeout: 180_000,
+  })
+}
+
+function pairCode(ctx) {
   const result = runScript(ctx, 'pair.mjs', ['code', '--ttl', '3600000', '--env-file', ctx.serveEnv], {
     timeout: 120_000,
   })
@@ -823,16 +831,28 @@ function main() {
     return finish(ctx, 0)
   }
 
-  const started = startService(ctx)
+  let started = startService(ctx)
+  let replaced = false
   if (started.status === 3) {
-    record('service', 'ok', `已有实例在运行，未重复启动（${ctx.serveEnv}）`)
-  } else if (started.status !== 0) {
+    // An instance from the release we are replacing still serves this data dir.
+    // `current` already points here, so leaving it running would mean the
+    // installed version and the running code disagree.
+    const stopped = stopService(ctx)
+    if (stopped.status !== 0) {
+      record('service', 'fail', `停止旧实例失败：${tail(stopped)}`)
+      printSteps(ctx)
+      return finish(ctx, 1)
+    }
+    started = startService(ctx)
+    replaced = true
+  }
+  if (started.status !== 0) {
     record('service', 'fail', tail(started))
     printSteps(ctx)
     return finish(ctx, 1)
-  } else {
-    record('service', 'ok', `supervisor 已启动（${ctx.serveEnv}）`)
   }
+  record('service', 'ok',
+    replaced ? `已停旧实例并重启到本版本（${ctx.serveEnv}）` : `supervisor 已启动（${ctx.serveEnv}）`)
 
   if (ctx.noPair) {
     record('pair', 'skip', '--no-pair：未生成配对码')
