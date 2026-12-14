@@ -46,6 +46,19 @@ import {
 } from './lib/feishu-config.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { resolveExecutable as resolveCommand } from './lib/executable.mjs'
+import {
+  CUSTOM_CHOICE,
+  MEDIA_PROVIDERS,
+  defaultModelFor,
+  findMediaProvider,
+  findModelProvider,
+  keyRefFor,
+  mediaModelMenuOptions,
+  mediaNeedsBaseUrl,
+  mediaProviderMenuOptions,
+  modelMenuOptions,
+  providerMenuOptions,
+} from './lib/model-catalog.mjs'
 import { userConfigDir, userDataRoot } from './lib/paths.mjs'
 import { applyModelBlock } from './lib/profile-patch.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
@@ -62,33 +75,6 @@ import {
 
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STAGES = ['preflight', 'dirs', 'profiles', 'feishu', 'models', 'doctor', 'summary']
-/**
- * Image provider defaults. Kept as a plain table so the wizard works before
- * `plugins/media` is built; the plugin repeats the same values for runtime.
- */
-const MEDIA_DEFAULTS = {
-  minimax: {
-    baseUrl: 'https://api.minimaxi.com',
-    imageModel: 'image-01',
-    understandModel: 'MiniMax-M3',
-  },
-  openai: {
-    baseUrl: 'https://api.openai.com',
-    imageModel: 'gpt-image-1',
-    understandModel: 'gpt-4.1-mini',
-  },
-  google: {
-    baseUrl: 'https://generativelanguage.googleapis.com',
-    imageModel: 'gemini-2.5-flash-image',
-    understandModel: 'gemini-2.5-flash',
-  },
-  'openai-compatible': {
-    baseUrl: '',
-    imageModel: 'gpt-image-1',
-    understandModel: 'gpt-4.1-mini',
-  },
-}
-const MEDIA_PROVIDERS = Object.keys(MEDIA_DEFAULTS)
 
 const args = process.argv.slice(2)
 function option(name, fallback = null) {
@@ -419,18 +405,78 @@ async function askSecret(ctx, label) {
 }
 
 /**
- * Interactive image-provider answers. The key is collected separately (hidden)
- * after the config is assembled, so this only asks the non-secret shape.
+ * Numbered menu. An answer may be an index, a literal value (power users and
+ * scripted tests type provider ids / model names directly) or empty for the
+ * default; only `CUSTOM_CHOICE` switches to a free-text follow-up.
+ */
+async function askChoice(ctx, title, options, fallbackIndex = 0) {
+  if (ctx.nonInteractive) return options[fallbackIndex]?.value ?? ''
+  const lines = [title]
+  options.forEach((choice, index) => {
+    const hint = choice.hint ? `  — ${choice.hint}` : ''
+    lines.push(`  ${index + 1}) ${choice.label}${hint}`)
+  })
+  process.stdout.write(`${lines.join('\n')}\n`)
+  const answer = await ask(ctx, '选择编号，或直接输入', String(fallbackIndex + 1))
+  const index = Number.parseInt(answer, 10)
+  if (/^\d+$/.test(answer) && options[index - 1]) return options[index - 1].value
+  return answer
+}
+
+async function askModelChoice(ctx, title, options, fallback) {
+  const found = options.findIndex((option) => option.value === fallback)
+  const chosen = await askChoice(ctx, title, options, found >= 0 ? found : 0)
+  return chosen === CUSTOM_CHOICE ? ask(ctx, '模型名', fallback) : chosen
+}
+
+/**
+ * Provider + model for one role. Known providers keep their built-in endpoint
+ * and key ref; a custom provider is the only case that asks for a base URL and
+ * a credential ref name, so both roles behave the same way.
+ */
+async function askRole(ctx, label, current) {
+  const providers = providerMenuOptions(current.provider)
+  const index = Math.max(0, providers.findIndex((option) => option.value === current.provider))
+  let provider = String(await askChoice(ctx, `${label} provider`, providers, index))
+  if (provider === CUSTOM_CHOICE) provider = (await ask(ctx, 'provider id', current.provider)).trim()
+  const role = { provider }
+  if (!findModelProvider(provider)) {
+    const baseUrl = (await ask(ctx, `${label} baseUrl（留空用 provider 默认）`, '')).trim()
+    if (baseUrl !== '') role.baseUrl = baseUrl
+    role.apiKeyRef = (await ask(ctx, `${label} API key ref 名`, keyRefFor(provider))).trim() || keyRefFor(provider)
+  }
+  const fallbackModel = provider === current.provider ? current.model : ''
+  role.model = await askModelChoice(ctx, `${label} model`, modelMenuOptions(provider), fallbackModel)
+  return role
+}
+
+/**
+ * Interactive image-provider answers. Base URL is only a question for a
+ * gateway dsh does not know; known providers carry their endpoint already.
+ * The key is collected separately (hidden) after the config is assembled.
  */
 async function promptMedia(ctx) {
-  const provider = (await ask(ctx, `图片 provider (${MEDIA_PROVIDERS.join('/')})`, 'minimax')).toLowerCase()
-  const defaults = MEDIA_DEFAULTS[provider] ?? MEDIA_DEFAULTS.minimax
-  return {
-    provider,
-    baseUrl: await ask(ctx, '图片 API baseUrl', defaults.baseUrl),
-    imageModel: await ask(ctx, '图片生成模型', defaults.imageModel),
-    understandModel: await ask(ctx, '图片理解模型', defaults.understandModel),
-  }
+  const currentProvider = ctx.answers?.media?.provider ?? null
+  const providers = mediaProviderMenuOptions(currentProvider ?? '')
+  const providerIndex = Math.max(0, providers.findIndex((option) => option.value === (currentProvider ?? 'minimax')))
+  const provider = String(await askChoice(ctx, '图片 provider', providers, providerIndex)).toLowerCase()
+  const known = findMediaProvider(provider)
+  const baseUrl = !known || mediaNeedsBaseUrl(provider)
+    ? await ask(ctx, '图片 API baseUrl（自建网关必填）', known?.baseUrl ?? '')
+    : known.baseUrl
+  const imageModel = await askModelChoice(
+    ctx,
+    '图片生成模型',
+    mediaModelMenuOptions(provider, 'image'),
+    known?.imageModels?.[0] ?? 'gpt-image-1',
+  )
+  const understandModel = await askModelChoice(
+    ctx,
+    '图片理解模型',
+    mediaModelMenuOptions(provider, 'understand'),
+    known?.understandModels?.[0] ?? 'gpt-4.1-mini',
+  )
+  return { provider, ...(baseUrl === '' ? {} : { baseUrl }), imageModel, understandModel }
 }
 
 /** `next` is a command or a list of them; multi-line text is split for display. */
@@ -737,13 +783,15 @@ async function models(ctx) {
 
   let frontdesk = answers.frontdesk ?? config.models?.frontdesk ?? null
   if (!frontdesk) {
-    const detected = detectDshModel(ctx) ?? { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const detected = detectDshModel(ctx) ?? { provider: 'deepseek-official', model: defaultModelFor('deepseek-official') }
     if (ctx.nonInteractive) {
       frontdesk = detected
     } else {
-      frontdesk = {
-        provider: await ask(ctx, '前台/管家模型 provider', detected.provider),
-        model: await ask(ctx, '前台/管家模型 model', detected.model),
+      frontdesk = await askRole(ctx, '前台/管家模型', detected)
+      if (!findModelProvider(frontdesk.provider)) {
+        notes.push(`${frontdesk.provider} 为自定义 provider；模型名需与服务商文档一致`)
+      } else if (!findModelProvider(frontdesk.provider).models.some((item) => item.id === frontdesk.model)) {
+        notes.push(`${frontdesk.model} 不在 ${frontdesk.provider} 的推荐列表，按手填使用`)
       }
     }
   }
@@ -755,10 +803,7 @@ async function models(ctx) {
   if (!task) {
     const inherit = ctx.nonInteractive ? true : await askYesNo(ctx, '任务模型与前台相同？', true)
     if (!inherit) {
-      task = {
-        provider: await ask(ctx, '任务模型 provider', frontdesk.provider),
-        model: await ask(ctx, '任务模型 model', frontdesk.model),
-      }
+      task = await askRole(ctx, '任务模型', frontdesk)
       if (!task.provider || !task.model) return result('pending', '任务模型 provider/model 不完整')
     }
   }
@@ -780,6 +825,55 @@ async function models(ctx) {
     notes.push(`task → headless (${(task ?? frontdesk).provider}/${(task ?? frontdesk).model})`)
   }
 
+  // A role is unusable without its credential. Env mode writes the key in
+  // install.mjs; the wizard has to ask here, otherwise the first run stops at
+  // doctor with "missing credential".
+  // Model keys belong to dsh's own credentials store. The wfxm credentials
+  // file (`DSH_WFXM_CREDENTIALS`) is for the Feishu secret and the media key;
+  // dsh resolves role credentials from $DSH_HOME/.credentials.yaml.
+  const credentials = join(ctx.dshHome, '.credentials.yaml')
+  const existingRefs = existsSync(credentials) ? readRefsFile(credentials).refs : new Map()
+  const keyRoles = [
+    { name: '前台', role: frontdesk, answer: answers.frontdesk, envKey: ctx.env.DSH_WFXM_MODEL_API_KEY },
+    ...(task && task.provider !== frontdesk.provider
+      ? [{ name: '任务', role: task, answer: answers.task, envKey: '' }]
+      : []),
+  ]
+  const seenRefs = new Set()
+  for (const item of keyRoles) {
+    const ref = String(item.answer?.apiKeyRef ?? item.role.apiKeyRef ?? keyRefFor(item.role.provider))
+    if (seenRefs.has(ref)) continue
+    seenRefs.add(ref)
+    const supplied = String(item.answer?.apiKey ?? item.envKey ?? '').trim()
+    if (supplied !== '') {
+      const written = writeRef(ctx, credentials, ref, supplied)
+      notes.push(written.planned
+        ? `将写入 refs.${ref}`
+        : written.written ? `已写入 refs.${ref}` : `refs.${ref} 已存在`)
+      continue
+    }
+    if (existingRefs.get(ref)) {
+      notes.push(`refs.${ref} 已存在`)
+      continue
+    }
+    if (ctx.nonInteractive || ctx.dryRun) {
+      notes.push(`未提供 refs.${ref}；模型调用会失败`)
+      continue
+    }
+    const known = findModelProvider(item.role.provider)
+    const hint = known?.keyHint ? `，${known.keyHint}` : ''
+    const key = await askSecret(
+      ctx,
+      `${item.name}模型 ${known?.label ?? item.role.provider} API key${hint}（写入 refs.${ref}，不输出）`,
+    )
+    if (key !== '') {
+      writeRef(ctx, credentials, ref, key)
+      notes.push(`已写入 refs.${ref}`)
+    } else {
+      notes.push(`未提供 refs.${ref}；模型调用会失败，补 key 后重跑 setup --stage models`)
+    }
+  }
+
   let mediaAnswer = ctx.answers.media ?? null
   if (mediaAnswer === null && !config.media && !ctx.nonInteractive && !ctx.dryRun) {
     if (await askYesNo(ctx, '启用图片生成/理解？', false)) {
@@ -788,21 +882,22 @@ async function models(ctx) {
   }
   if (mediaAnswer) {
     const provider = String(mediaAnswer.provider ?? config.media?.provider ?? 'minimax').trim()
-    if (!MEDIA_PROVIDERS.includes(provider)) {
-      return result('failed', `media.provider 只能是 ${MEDIA_PROVIDERS.join(' / ')}`)
+    const providerIds = MEDIA_PROVIDERS.map((item) => item.id)
+    if (!providerIds.includes(provider)) {
+      return result('failed', `media.provider 只能是 ${providerIds.join(' / ')}`)
     }
-    const defaults = MEDIA_DEFAULTS[provider]
-    const baseUrl = String(mediaAnswer.baseUrl ?? config.media?.baseUrl ?? defaults.baseUrl).trim()
+    const defaults = findMediaProvider(provider)
+    const baseUrl = String(mediaAnswer.baseUrl ?? config.media?.baseUrl ?? defaults?.baseUrl ?? '').trim()
     const media = {
       provider,
       ...(baseUrl === '' ? {} : { baseUrl }),
-      imageModel: mediaAnswer.imageModel ?? config.media?.imageModel ?? defaults.imageModel,
+      imageModel: mediaAnswer.imageModel ?? config.media?.imageModel ?? defaults?.imageModels?.[0],
       understandModel: mediaAnswer.understandModel
         ?? config.media?.understandModel
-        ?? defaults.understandModel,
+        ?? defaults?.understandModels?.[0],
       apiKeyRef: mediaAnswer.apiKeyRef ?? config.media?.apiKeyRef ?? MEDIA_API_KEY_REF,
     }
-    if (provider === 'openai-compatible' && baseUrl === '') {
+    if (mediaNeedsBaseUrl(provider) && baseUrl === '') {
       return result('failed', 'openai-compatible 需要 media.baseUrl（自建网关地址）')
     }
     config.media = media
@@ -815,7 +910,11 @@ async function models(ctx) {
       key = ctx.env.DSH_WFXM_IMAGE_API_KEY?.trim() || ctx.env.MINIMAX_API_KEY?.trim() || null
     }
     if (!key && !ctx.nonInteractive && !ctx.dryRun) {
-      key = await askSecret(ctx, `${provider} 图片 API key（写入 credentials refs，不输出）`)
+      const hint = defaults?.keyHint ? `，${defaults.keyHint}` : ''
+      key = await askSecret(
+        ctx,
+        `${defaults?.label ?? provider} 图片 API key${hint}（写入 refs.${media.apiKeyRef}，不输出）`,
+      )
     }
     if (key) {
       const ref = writeRef(ctx, credentialPath(ctx, config), media.apiKeyRef, key)

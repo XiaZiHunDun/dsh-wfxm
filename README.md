@@ -45,6 +45,11 @@ curl -fsSL https://raw.githubusercontent.com/XiaZiHunDun/dsh-wfxm/main/install.s
   前台模型、工具/任务模型、要不要图片能力）。密钥输入不回显；答案写进
   `~/.config/dsh-wfxm/wfxm.yaml` 与 `~/.config/dsh-wfxm/credentials/`（0600），
   **不需要**先准备任何 env 文件。
+  向导不要求你背 provider id：模型服务商是编号菜单（DeepSeek 官方 `deepseek-official`、
+  OpenAI、Anthropic Claude、其他自定义），选中后列出该家的推荐模型，最后一项可手填；
+  已知服务商不问 baseUrl，只有「其他 / 自定义」才问 provider id、baseUrl 和模型名。
+  图片 provider 同理，端点内置，只有自建网关才问 baseUrl。API key 在选完模型后隐藏输入，
+  并提示到哪个控制台申请。
 - **无 TTY（CI / 容器 / 批量部署）**：生成 `~/.config/dsh-wfxm/deploy.env` 模板并退出 2，
   填好后再跑同一条命令。也可以主动用 `--env-file <path>` 指定自己的配置文件。
 

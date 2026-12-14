@@ -392,7 +392,10 @@ try {
     const fixture = makeFixture('eof')
     const prompts = [
       '前台/管家模型 provider',
+      'DeepSeek 官方（deepseek-official）',
+      '其他 / 自定义 provider',
       '前台/管家模型 model',
+      '手动输入模型名',
       '任务模型与前台相同？',
       '任务模型 provider',
       '任务模型 model',
@@ -432,7 +435,7 @@ try {
     ].join('\n'), 'pasted', prompts)
     // A closed pipe / Ctrl-D must fall back to the defaults, not hang. The
     // default answer inherits the task model, so its two prompts are skipped.
-    invoke('cli_abcdefg\n', 'early-eof', prompts.slice(0, 3))
+    invoke('cli_abcdefg\n', 'early-eof', ['前台/管家模型 provider', '前台/管家模型 model'])
   })
 } finally {
   for (const dir of temps) {
