@@ -5,7 +5,15 @@
 #   ./dsh-wfxm stop
 #   ./dsh-wfxm doctor --env-file ~/.config/dsh-wfxm/serve.env
 # `dsh-wfxm install-cli` may symlink this file into ~/.local/bin.
+#
+# The launcher owns the same two environment chores as `install.sh`, so the user
+# never has to `export PATH` / `unset LD_LIBRARY_PATH` by hand: pick a Node
+# >= 24.9 from PATH or the common version managers, and drop LD_LIBRARY_PATH
+# before Node starts (some hosts otherwise load the wrong libstdc++).
 set -eu
+
+unset LD_LIBRARY_PATH
+
 self=$0
 # Follow the symlink so an installed ~/.local/bin/dsh-wfxm still finds the tree.
 if command -v readlink >/dev/null 2>&1; then
@@ -13,4 +21,39 @@ if command -v readlink >/dev/null 2>&1; then
   if [ -n "$resolved" ]; then self=$resolved; fi
 fi
 root=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
-exec "${DSH_WFXM_NODE_BIN:-node}" "$root/scripts/wfxm.mjs" "$@"
+
+node_ok() {
+  [ -n "${1:-}" ] || return 1
+  [ -x "$1" ] || return 1
+  "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>24||(a===24&&b>=9)?0:1)' \
+    >/dev/null 2>&1
+}
+
+NODE=""
+for candidate in \
+  "${DSH_WFXM_NODE_BIN:-}" \
+  "$(command -v node 2>/dev/null || true)" \
+  /usr/local/bin/node \
+  /usr/bin/node
+do
+  if node_ok "$candidate"; then NODE=$candidate; break; fi
+done
+
+if [ -z "$NODE" ]; then
+  # nvm / fnm / volta common locations; the glob sorts by version, so the last
+  # match is the newest.
+  for candidate in \
+    "$HOME"/.nvm/versions/node/*/bin/node \
+    "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \
+    "$HOME"/.volta/bin/node \
+    /opt/nodejs/*/bin/node
+  do
+    if node_ok "$candidate"; then NODE=$candidate; fi
+  done
+fi
+
+# No >= 24.9 found: fall back to the user's node so the CLI can still print a
+# clear version/error instead of dying here.
+[ -n "$NODE" ] || NODE="${DSH_WFXM_NODE_BIN:-node}"
+
+exec "$NODE" "$root/scripts/wfxm.mjs" "$@"

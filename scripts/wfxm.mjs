@@ -63,7 +63,7 @@ commands:
 
 Examples:
   dsh-wfxm version --json
-  dsh-wfxm install           # 首次运行生成 deploy.env；填好后重跑即完成安装
+  dsh-wfxm install           # TTY 交互向导；无 TTY 时生成 deploy.env 后重跑
   dsh-wfxm status
   dsh-wfxm stop
   dsh-wfxm logs --lines 100
