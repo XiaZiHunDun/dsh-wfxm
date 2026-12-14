@@ -10,7 +10,6 @@
  * touching model-provider keys. No network connection or service restart.
  */
 import { chmodSync, existsSync, readFileSync, copyFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
@@ -109,37 +108,39 @@ async function readSecret() {
     for await (const chunk of process.stdin) chunks.push(chunk)
     return Buffer.concat(chunks).toString('utf8').trim()
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    // readline does not expose hidden input; raw mode avoids echoing the secret.
-    process.stdout.write('App Secret (input hidden): ')
-    const secret = await new Promise((resolveSecret, reject) => {
-      let value = ''
-      const onData = (chunk) => {
-        const text = chunk.toString('utf8')
-        for (const char of text) {
-          if (char === '\u0003') { reject(new Error('cancelled')); return }
-          if (char === '\r' || char === '\n') {
-            process.stdin.setRawMode?.(false)
-            process.stdin.pause()
-            process.stdin.removeListener('data', onData)
-            process.stdout.write('\n')
-            resolveSecret(value)
-            return
-          }
-          if (char === '\u007f' || char === '\b') value = value.slice(0, -1)
-          else value += char
+  // Raw mode is the only way to keep the secret off the screen. Do not create
+  // a readline interface here: its own data listener echoes every keystroke,
+  // which printed the App Secret even though the prompt said "hidden".
+  process.stdout.write('App Secret（不回显）: ')
+  return await new Promise((resolveSecret, reject) => {
+    let value = ''
+    const finish = () => {
+      process.stdin.setRawMode?.(false)
+      process.stdin.pause()
+      process.stdin.removeListener('data', onData)
+    }
+    const onData = (chunk) => {
+      for (const char of chunk.toString('utf8')) {
+        if (char === '\u0003') {
+          finish()
+          process.stdout.write('\n')
+          reject(new Error('cancelled'))
+          return
         }
+        if (char === '\r' || char === '\n') {
+          finish()
+          process.stdout.write('\n')
+          resolveSecret(value.trim())
+          return
+        }
+        if (char === '\u007f' || char === '\b') value = value.slice(0, -1)
+        else value += char
       }
-      process.stdin.setRawMode?.(true)
-      process.stdin.resume()
-      process.stdin.on('data', onData)
-    })
-    return secret.trim()
-  } finally {
-    rl.close()
-    if (process.stdin.isTTY) process.stdin.setRawMode?.(false)
-  }
+    }
+    process.stdin.setRawMode?.(true)
+    process.stdin.resume()
+    process.stdin.on('data', onData)
+  })
 }
 
 const secret = dryRun ? '' : await readSecret()

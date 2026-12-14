@@ -61,6 +61,7 @@ export class WfxmConfigError extends Error {
 /** Env → config precedence map. Model roles have no env; S3 writes a dsh patch. */
 const ENV_MAP = [
   ['runtime.dataDir', 'DSH_WFXM_DATA_DIR'],
+  ['runtime.dshHome', 'DSH_HOME'],
   ['runtime.nodeBin', 'DSH_WFXM_NODE_BIN'],
   ['runtime.dshBin', 'DSH_WFXM_DSH_BIN'],
   ['runtime.channel', 'DSH_WFXM_CHANNEL'],
@@ -471,8 +472,9 @@ export function validateWfxmConfig(config, { env = process.env, credentialsPath 
   if (config.runtime !== undefined) {
     if (!isPlainObject(config.runtime)) err('runtime', 'runtime 必须是映射')
     else {
-      checkKeys(config.runtime, ['dataDir', 'nodeBin', 'dshBin', 'channel', 'foreground'], 'runtime', err)
+      checkKeys(config.runtime, ['dataDir', 'dshHome', 'nodeBin', 'dshBin', 'channel', 'foreground'], 'runtime', err)
       checkPath(config.runtime, 'dataDir', 'runtime', err, { env })
+      checkPath(config.runtime, 'dshHome', 'runtime', err, { env })
       checkPath(config.runtime, 'nodeBin', 'runtime', err, { env })
       checkPath(config.runtime, 'dshBin', 'runtime', err, { env, allowCommand: true })
       checkEnum(config.runtime, 'channel', 'runtime', CHANNELS, err)
@@ -670,7 +672,7 @@ export function resolveWfxmConfig(fileConfig = {}, { env = process.env, repoRoot
     sources[field] = 'env-legacy'
   }
 
-  for (const field of ['runtime.dataDir', 'runtime.nodeBin', 'feishu.configPath', 'feishu.credentialsPath']) {
+  for (const field of ['runtime.dataDir', 'runtime.dshHome', 'runtime.nodeBin', 'feishu.configPath', 'feishu.credentialsPath']) {
     const value = getPath(config, field)
     if (typeof value === 'string' && value !== '') setPath(config, field, expandHome(value, env))
   }
@@ -724,7 +726,7 @@ export function renderWfxmEnv(config, { sources = {} } = {}) {
 /* -------------------------------------------------------------- serialize */
 
 const YAML_SHAPE = {
-  runtime: ['dataDir', 'nodeBin', 'dshBin', 'channel', 'foreground'],
+  runtime: ['dataDir', 'dshHome', 'nodeBin', 'dshBin', 'channel', 'foreground'],
   feishu: ['appId', 'secretRef', 'domain', 'configPath', 'credentialsPath'],
   models: {
     frontdesk: ROLE_KEYS,
@@ -809,6 +811,7 @@ export function configFromEnv(env, { fileConfig = {} } = {}) {
     setPath(config, path, value)
   }
   assign('runtime.dataDir', pickEnv(env, 'DSH_WFXM_DATA_DIR'))
+  assign('runtime.dshHome', pickEnv(env, 'DSH_HOME'))
   assign('runtime.nodeBin', pickEnv(env, 'DSH_WFXM_NODE_BIN'))
   assign('runtime.dshBin', pickEnv(env, 'DSH_WFXM_DSH_BIN'))
   assign('runtime.channel', pickEnv(env, 'DSH_WFXM_CHANNEL'))

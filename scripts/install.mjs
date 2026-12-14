@@ -97,6 +97,9 @@ function homePath(env) {
 function buildContext() {
   const env = { ...process.env }
   delete env.LD_LIBRARY_PATH
+  // setup.mjs prints its own config/env/next summary otherwise; install.mjs
+  // prints one consolidated result instead.
+  env.DSH_WFXM_EMBEDDED = '1'
   const homeOption = option('home')
   const configOption = option('config')
   const dataOption = option('data')
@@ -429,7 +432,13 @@ function writeModelKey(ctx) {
   const values = ctx.values
   const key = String(values.DSH_WFXM_MODEL_API_KEY ?? '').trim()
   if (key === '') {
-    record('model-key', 'skip', '未填模型 key；沿用 dsh 已有凭据')
+    record(
+      'model-key',
+      'ok',
+      ctx.interactive === true
+        ? '由交互向导写入（见上方 setup 输出）'
+        : '未填模型 key；沿用 dsh 已有凭据',
+    )
     return true
   }
   const provider = String(values.DSH_WFXM_MODEL_PROVIDER).trim()
@@ -620,11 +629,11 @@ function nextCommands(ctx) {
     return commands
   }
   if (ctx.noStart) {
-    commands.push(`./dsh-wfxm start --supervise --env-file ${ctx.serveEnv}`)
-    commands.push(`./dsh-wfxm pair code --env-file ${ctx.serveEnv}`)
+    commands.push(`${join(ctx.root, 'dsh-wfxm')} start --supervise --env-file ${ctx.serveEnv}`)
+    commands.push(`${join(ctx.root, 'dsh-wfxm')} pair code --env-file ${ctx.serveEnv}`)
   } else {
-    commands.push(`把安装末尾打印的 /bind <code> 发到机器人私聊，完成首次绑定`)
-    commands.push(`./dsh-wfxm status --env-file ${ctx.serveEnv}`)
+    commands.push('把安装末尾打印的 /bind <code> 发到机器人私聊，完成首次绑定')
+    commands.push(`${join(ctx.root, 'dsh-wfxm')} status --env-file ${ctx.serveEnv}`)
   }
   commands.push(ctx.interactive === true
     ? `之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后重跑 ./install.sh`
@@ -665,7 +674,7 @@ function finish(ctx, exitCode, extra = {}) {
     return exitCode
   }
   console.log('')
-  if (exitCode === 0) console.log(ctx.dryRun ? 'install dry-run complete (no file written)' : 'install complete')
+  if (exitCode === 0) console.log(ctx.dryRun ? 'install dry-run complete (no file written)' : 'install complete   部署成功')
   else if (exitCode === 2) console.log('install paused: 还差配置')
   else console.log('install stopped: 需要先修复上面的 FAIL')
   console.log(`config    ${ctx.interactive === true ? join(ctx.configDir, 'wfxm.yaml') : ctx.deployEnv}`)

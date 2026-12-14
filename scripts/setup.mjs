@@ -177,6 +177,7 @@ function buildContext() {
     nonInteractive: has('non-interactive') || has('json') || !process.stdin.isTTY,
     answers: parseAnswers(option('answers')),
     command: process.argv.slice(0, 2).join(' '),
+    embedded: process.env.DSH_WFXM_EMBEDDED === '1',
   }
 }
 
@@ -229,6 +230,10 @@ function baseFileConfig(ctx) {
 
 function saveYaml(ctx, config) {
   config.schemaVersion = 1
+  // Pin DSH_HOME so the commands printed after install (doctor/status/pair)
+  // resolve the same credentials store as the running service, even when the
+  // install used a non-default --dsh-home.
+  config.runtime = { ...(config.runtime ?? {}), dshHome: ctx.dshHome }
   const text = stringifyWfxmConfig(config)
   if (existsSync(ctx.yamlFile) && readFileSync(ctx.yamlFile, 'utf8') === text) return { written: false, unchanged: true }
   if (ctx.dryRun) return { written: false }
@@ -992,19 +997,20 @@ function doctor(ctx) {
 function summary(ctx, results) {
   const config = baseFileConfig(ctx)
   const state = feishuReady(ctx, config)
+  const cli = join(ctx.root, 'dsh-wfxm')
   const next = []
   if (!state.ready) {
-    next.push(`./dsh-wfxm setup-feishu --app-id cli_... --env-file ${ctx.envFile}`)
+    next.push(`${cli} setup-feishu --app-id cli_... --env-file ${ctx.envFile}`)
   }
   if (!config.models?.frontdesk) {
-    next.push(`./dsh-wfxm setup --stage models --env-file ${ctx.envFile}`)
+    next.push(`${cli} setup --stage models --env-file ${ctx.envFile}`)
   }
   if (state.ready && config.models?.frontdesk) {
-    next.push(`./dsh-wfxm doctor --probe-feishu --env-file ${ctx.envFile}`)
-    next.push(`./dsh-wfxm pair code --env-file ${ctx.envFile}`)
-    next.push(`./dsh-wfxm start --supervise --env-file ${ctx.envFile}`)
+    next.push(`${cli} doctor --probe-feishu --env-file ${ctx.envFile}`)
+    next.push(`${cli} pair code --env-file ${ctx.envFile}`)
+    next.push(`${cli} start --supervise --env-file ${ctx.envFile}`)
   }
-  if (next.length === 0) next.push(`./dsh-wfxm doctor --env-file ${ctx.envFile}`)
+  if (next.length === 0) next.push(`${cli} doctor --env-file ${ctx.envFile}`)
   const pending = results.some((item) => item.status === 'pending')
   const failed = results.some((item) => item.status === 'failed')
   return result(failed ? 'failed' : pending ? 'pending' : 'ok',
@@ -1066,6 +1072,9 @@ function emit(ctx, results, exitCode) {
   } else {
     console.log('setup complete')
   }
+  // When install.mjs drives setup, it prints one consolidated summary and the
+  // next steps, so repeating paths/commands here only adds noise.
+  if (ctx.embedded === true) return
   console.log(`config ${ctx.yamlFile}`)
   console.log(`env    ${ctx.envFile}`)
   if (nextCommands.length > 0) {
