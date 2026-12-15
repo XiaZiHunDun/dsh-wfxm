@@ -279,6 +279,45 @@ await check('serve.env discovery: DSH_WFXM_ENV_FILE then DSH_WFXM_CONFIG_DIR', a
   assert(stopped2.status === 0, `stop via discovery: ${stopped2.stderr}`)
 })
 
+await check('restart applies wfxm.yaml first and refuses invalid yaml without stopping', async () => {
+  const { dataDir, envFile, env } = fixture('restart-config')
+  const configDir = join(dataDir, 'config')
+  mkdirSync(configDir, { recursive: true })
+  const yamlFile = join(configDir, 'wfxm.yaml')
+  const dshHome = join(env.HOME, '.dsh')
+  for (const profile of ['sdk', 'headless']) {
+    const profileDir = join(dshHome, 'profiles', profile)
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), '{}\n')
+  }
+  writeFileSync(yamlFile, [
+    'schemaVersion: 1',
+    'runtime:',
+    '  channel: loopback',
+    '  foreground: rule',
+    `  dataDir: ${dataDir}`,
+    `  dshHome: ${dshHome}`,
+    'models: { frontdesk: { provider: p, model: m } }',
+    '',
+  ].join('\n'))
+  const cfgEnv = { ...env, DSH_WFXM_CONFIG_DIR: configDir }
+  const started = run(['start', '--env-file', envFile, '--timeout', '15000'], cfgEnv)
+  assert(started.status === 0, `start: ${started.stdout}${started.stderr}`)
+  const restarted = run(['restart', '--env-file', envFile], cfgEnv)
+  assert(restarted.status === 0, `restart: ${restarted.stdout}${restarted.stderr}`)
+  assert(readFileSync(envFile, 'utf8').includes('DSH_WFXM_CHANNEL=loopback'),
+    'restart must render wfxm.yaml into serve.env')
+  const sdkPatch = readFileSync(join(dshHome, 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
+  assert(/model: m/.test(sdkPatch), `restart must apply models.*: ${sdkPatch}`)
+
+  writeFileSync(yamlFile, 'schemaVersion: 1\nmodels: { frontdesk: { provider: p } }\n')
+  const refused = run(['restart', '--env-file', envFile], cfgEnv)
+  assert(refused.status === 2, `invalid yaml must refuse: ${refused.stdout}${refused.stderr}`)
+  const status = run(['status', '--env-file', envFile], cfgEnv)
+  assert(status.status === 0, 'refused restart must leave the service running')
+  run(['stop', '--env-file', envFile], cfgEnv)
+})
+
 await check('stop without a running instance is a no-op', async () => {
   const { envFile, env } = fixture('noop')
   const stopped = run(['stop', '--env-file', envFile], env)

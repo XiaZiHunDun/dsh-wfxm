@@ -18,8 +18,8 @@ const commands = {
   install: ['install.mjs'],
   deploy: ['install.mjs'],
   config: ['config.mjs'],
+  apply: ['config.mjs', 'apply'],
   setup: ['setup.mjs'],
-  model: ['model.mjs'],
   'setup-feishu': ['setup-feishu.mjs'],
   'install-cli': ['install-cli.mjs'],
   doctor: ['doctor.mjs'],
@@ -46,13 +46,13 @@ commands:
   install        one command: read deploy.env, wire profiles, start, print /bind
   config         show|validate|render|migrate the wfxm.yaml config
   setup          staged first install: preflight|dirs|profiles|feishu|models|doctor
-  model          status|use: switch a model role and restart/verify the service
   setup-feishu   write/merge Feishu app config and secretRef (no network)
   install-cli    symlink this launcher into ~/.local/bin (optional)
   doctor         local checks; --probe-feishu performs read-only bot validation
   start          start the user-level background service (add --supervise)
   stop           graceful stop
-  restart        restart using the previous supervisor mode
+  restart        restart; validates/renders wfxm.yaml first and waits for readiness
+  apply          alias: config apply (validate → render → restart → doctor)
   status         process/readiness and first-pairing next step
   logs           show recent service logs
   pair status    list actors and masked bindings
@@ -75,8 +75,6 @@ Examples:
   dsh-wfxm config apply --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm setup --non-interactive --answers setup.json
   dsh-wfxm setup --manifest --json
-  dsh-wfxm model status --env-file ~/.config/dsh-wfxm/serve.env
-  dsh-wfxm model use --model deepseek-v4-pro --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm install-cli  # optional: use dsh-wfxm from any directory
   dsh-wfxm setup-feishu --app-id cli_xxx  # hidden prompt; --app-secret-stdin for pipes
   dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env

@@ -19,11 +19,13 @@
  */
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, chmodSync, existsSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
 import { updateServeEnvValues, writePrivateFile } from './lib/feishu-config.mjs'
+import { applyModelRoles, modelRoleWarnings } from './lib/model-roles.mjs'
 import { defaultEnvFile, userConfigDir } from './lib/paths.mjs'
 import {
   WfxmConfigError,
@@ -73,6 +75,7 @@ function usage() {
     '  --dry-run           migrate/apply: print the plan without writing',
     '  --no-restart        apply: write serve.env only; the service keeps old values',
     '  --skip-doctor       apply: do not run doctor after the health check',
+    '  --doctor-strict     apply: roll back when doctor reports failures (default: warn)',
     '  --timeout <ms>      apply: readiness/health timeout (default 90000)',
   ].join('\n')
 }
@@ -319,7 +322,7 @@ async function waitForReady(env, resolved, paths, since, timeoutMs) {
 
 function restartService(env, envFile, timeoutMs) {
   const result = spawnSync(process.execPath, [
-    join(moduleRoot, 'scripts', 'service.mjs'), 'restart', '--env-file', envFile,
+    join(moduleRoot, 'scripts', 'service.mjs'), 'restart', '--no-config', '--env-file', envFile,
   ], { cwd: moduleRoot, env, encoding: 'utf8', timeout: timeoutMs + 90_000 })
   if (result.status !== 0) throw new Error(`service restart 失败：${tail(result)}`)
 }
@@ -332,6 +335,10 @@ function emitApply(summary) {
   console.log(`config ok  ${summary.file}`)
   console.log(`wrote      ${summary.envFile} (0600)`)
   console.log(`keys       ${summary.keys.join(', ')}`)
+  if (summary.models?.applied?.length > 0) {
+    console.log(`models     ${summary.models.applied.join(', ')} 已应用`)
+  }
+  for (const warning of summary.warnings ?? []) console.log(`warn       ${warning}`)
   if (summary.service.restart) {
     if (summary.service.ready) console.log(`service    已重启，${summary.service.ms}ms 内就绪`)
     else console.log(`service    ${summary.error ?? '重启失败'}`)
@@ -391,6 +398,19 @@ async function apply() {
 
   const previous = existsSync(envFile) ? readFileSync(envFile, 'utf8') : null
   const written = writeServeEnv(option('file'), env, envFile)
+  // Models are part of wfxm.yaml; applying them here keeps "edit config +
+  // restart" as the only supported change path.
+  const dshHome = resolve(env.DSH_HOME?.trim()
+    || written.resolved.config.runtime?.dshHome
+    || join(env.HOME?.trim() || homedir(), '.dsh'))
+  let models
+  try {
+    models = applyModelRoles(written.resolved.config, { dshHome })
+  } catch (error) {
+    if (previous !== null) writePrivateFile(envFile, previous, { mode: 0o600 })
+    fail(`应用模型配置失败：${error instanceof Error ? error.message : String(error)}`, 1)
+  }
+  const warnings = modelRoleWarnings(models)
   const summary = {
     ok: true,
     command: 'apply',
@@ -398,6 +418,14 @@ async function apply() {
     envFile,
     keys: written.keys,
     dryRun: false,
+    models: models.configured
+      ? {
+          applied: models.applied,
+          unchanged: models.unchanged,
+          missingProfiles: models.missingProfiles,
+        }
+      : null,
+    warnings,
     service: { ...plan.service, ready: false, ms: null },
     doctor: null,
     rolledBack: false,
@@ -423,10 +451,14 @@ async function apply() {
       } catch {
         // reported as a failure below
       }
-      if (doctor.status !== 0 || doctorReport?.ok === false) {
+      const failed = doctor.status !== 0 || doctorReport?.ok === false
+      if (failed && has('doctor-strict')) {
+        // Opt-in: treat unrelated environment failures as a reason to go back.
         throw new Error(`doctor 失败：${tail(doctor)}`)
       }
-      summary.doctor = 'ok'
+      summary.doctor = failed
+        ? `warn: ${tail(doctor, 300).replace(/\s+/g, ' ')}`
+        : 'ok'
     }
     emitApply(summary)
   } catch (error) {

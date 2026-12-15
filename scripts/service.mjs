@@ -32,9 +32,12 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
+import { applyModelRoles, modelRoleWarnings } from './lib/model-roles.mjs'
+import { configFilePath, readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 // Match the legacy unit's UMask=0077: lock/readiness/db files stay owner-only.
@@ -47,7 +50,10 @@ const option = (name, fallback) => {
 }
 
 function defaultEnvFileForService() {
-  return defaultEnvFile({ env: process.env, repoRoot })
+  return defaultEnvFile({
+    env: process.env,
+    roots: [repoRoot, dirname(repoRoot), dirname(dirname(repoRoot))],
+  })
 }
 const envFile = option('env-file', defaultEnvFileForService())
 const env = { ...loadEnvFile(envFile), ...process.env }
@@ -553,9 +559,10 @@ function usage() {
       'usage: node scripts/service.mjs <start|stop|restart|status|logs|run> [options]',
       '',
       '  --supervise        start a supervisor that restarts serve.mjs on exit',
-      '  --env-file <path>  KEY=VALUE file (default: .wfxm/serve.env if present)',
+      '  --env-file <path>  KEY=VALUE file (default: <config>/serve.env or the install layout)',
       '  --timeout <ms>     start readiness timeout (default 60000)',
       '  --lines <n>        logs tail lines (default 100)',
+      '  --no-config        restart without validating/rendering wfxm.yaml first',
       '',
       `  data dir   ${dataDir}`,
       `  log file   ${logPath}`,
@@ -566,11 +573,69 @@ function usage() {
   return 0
 }
 
+/**
+ * `service restart` picks up `wfxm.yaml` changes before touching the process.
+ * Validation runs first so a typo cannot stop a healthy service; the restart is
+ * then re-executed so rendered path changes (data dir, credentials) take effect.
+ */
+function applyConfigBeforeRestart() {
+  if (args.includes('--no-config')) return false
+  const yamlFile = configFilePath(env)
+  if (!existsSync(yamlFile)) return false
+  const configScript = join(repoRoot, 'scripts', 'config.mjs')
+  const spawnOptions = { cwd: repoRoot, env, encoding: 'utf8', timeout: 120_000 }
+  const valid = spawnSync(process.execPath,
+    [configScript, 'validate', '--json', '--file', yamlFile], spawnOptions)
+  if (valid.status !== 0) {
+    process.stderr.write(valid.stderr || valid.stdout || '')
+    console.error(`service: 配置校验失败，未重启（${yamlFile}）`)
+    process.exit(2)
+  }
+  const rendered = spawnSync(process.execPath,
+    [configScript, 'render', '--file', yamlFile,
+      ...(envFile === null ? [] : ['--env-file', envFile])], spawnOptions)
+  if (rendered.status !== 0) {
+    process.stderr.write(rendered.stderr || rendered.stdout || '')
+    console.error('service: 配置渲染失败，未重启')
+    process.exit(1)
+  }
+  process.stdout.write(`config ${yamlFile} → ${envFile ?? '(default serve.env)'}\n`)
+  // Models live in wfxm.yaml and take effect through the dsh profile patches.
+  // Applying them here keeps "edit config + restart" as the only path.
+  try {
+    const read = readWfxmConfig({ file: yamlFile, env })
+    const resolved = resolveWfxmConfig(read.fileConfig, { env, repoRoot })
+    const dshHome = resolve(env.DSH_HOME?.trim()
+      || resolved.config.runtime?.dshHome
+      || join(env.HOME?.trim() || homedir(), '.dsh'))
+    const models = applyModelRoles(resolved.config, { dshHome })
+    if (models.applied.length > 0) {
+      process.stdout.write(`models ${models.applied.join(',')} 已应用（${dshHome}）\n`)
+    }
+    for (const warning of modelRoleWarnings(models)) {
+      process.stderr.write(`[WARN] ${warning}\n`)
+    }
+  } catch (error) {
+    console.error(`service: 应用模型配置失败，未重启：${error instanceof Error ? error.message : String(error)}`)
+    process.exit(1)
+  }
+  return true
+}
+
 const handlers = {
   start,
   stop,
   supervise,
   restart: async () => {
+    // `restart` is the human "I edited wfxm.yaml" path: validate + render
+    // first, then re-exec so the new data/channel/credential paths apply.
+    if (applyConfigBeforeRestart()) {
+      const result = spawnSync(process.execPath, [
+        fileURLToPath(import.meta.url), 'restart', '--no-config',
+        ...(envFile === null ? [] : ['--env-file', envFile]),
+      ], { stdio: 'inherit', env: process.env })
+      return result.status ?? 1
+    }
     const useSupervisor = args.includes('--supervise') || aliveSupervisor() !== null
     const code = await stop()
     if (code !== 0) return code

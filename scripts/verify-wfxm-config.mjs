@@ -112,6 +112,12 @@ function runService(args, env) {
 function applyEnv(dir, home, sequence = null) {
   const dataDir = join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
+  // Model roles are applied to these two profile patches on `config apply`.
+  for (const profile of ['sdk', 'headless']) {
+    const profileDir = join(home, '.dsh', 'profiles', profile)
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), '{}\n')
+  }
   const envPath = join(dir, 'serve.env')
   writeFileSync(envPath, [
     'CUSTOM_KEY=keep-me',
@@ -375,6 +381,9 @@ try {
     const text = readFileSync(envPath, 'utf8')
     assert(text.includes('CUSTOM_KEY=keep-me'), 'unrelated key preserved')
     assert(text.includes('DSH_WFXM_CHANNEL=loopback'), 'managed key rendered')
+    equal(report.models.applied.sort().join(','), 'headless,sdk', 'model roles applied')
+    const sdkPatch = readFileSync(join(home, '.dsh', 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
+    assert(/model: m/.test(sdkPatch), `sdk patch model: ${sdkPatch}`)
   })
 
   check('apply refuses an invalid yaml before writing serve.env', () => {

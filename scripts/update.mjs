@@ -35,6 +35,7 @@ import { closeSync, cpSync,
   writeSync,
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
@@ -79,6 +80,8 @@ function usage() {
     '  --no-restart                  switch and stop there, for manual verification',
     '  --restore-backup <tar.gz>     explicit database restore (stops the service)',
     '  --timeout <ms>                readiness/health timeout (default 90000)',
+    '  --offline                     use the cached check instead of the network',
+    '  --no-confirm                  do not ask before stopping/switching (TTY only)',
     '  --repo <owner/name>           GitHub repository for online checks',
     '  --json                        machine-readable result',
     '',
@@ -95,6 +98,8 @@ if (has('help') || has('h')) {
 const json = has('json')
 const yes = has('yes')
 const noRestart = has('no-restart')
+const offline = has('offline')
+const noConfirm = has('no-confirm')
 const keepRaw = option('keep', '2')
 if (!/^\d+$/.test(keepRaw)) throw new Error(`--keep must be an integer >= 0 (got ${keepRaw})`)
 const keep = Number(keepRaw)
@@ -184,7 +189,7 @@ const currentRelease = readReleaseInfo(currentRoot)
 
 const envFile = option('env-file', null) !== null
   ? resolve(option('env-file'))
-  : defaultEnvFile({ env: process.env, repoRoot: currentRoot })
+  : defaultEnvFile({ env: process.env, roots: [prefix, dirname(prefix), currentRoot] })
 const env = { ...loadEnvFile(envFile), ...process.env }
 delete env.LD_LIBRARY_PATH
 delete env.LD_PRELOAD
@@ -387,7 +392,19 @@ async function fetchRelease(repo, to) {
   const checksum = (release.assets ?? []).find((item) => item.name === 'SHA256SUMS')
     ?? (release.assets ?? []).find((item) => item.name === `${asset.name}.sha256`)
     ?? null
-  return { version, asset, checksum, notes: release.body ?? null }
+  // The manifest is a few KB next to the archive; it lets `--check` report
+  // whether the target changes artifactSchema without downloading 130 MB.
+  const manifestAsset = (release.assets ?? []).find((item) =>
+    item.name === `${asset.name.replace(/\.tar\.gz$/, '')}.manifest.json`)
+  let manifest = null
+  if (manifestAsset?.browser_download_url) {
+    try {
+      manifest = await getReleaseJson(manifestAsset.browser_download_url)
+    } catch {
+      manifest = null
+    }
+  }
+  return { version, asset, checksum, manifest, notes: release.body ?? null }
 }
 
 async function download(url, dest, { label, size = null } = {}) {
@@ -665,24 +682,69 @@ function finish(fields, code) {
   return code
 }
 
+/** Read `runtime-manifest.json` from an offline archive without extracting it. */
+function manifestFromArchive(archive) {
+  const base = basename(archive).replace(/-runtime\.tar\.gz$/, '').replace(/\.tar\.gz$/, '')
+  const result = spawnSync('tar', ['-xOf', archive, `${base}/runtime-manifest.json`], {
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  })
+  if (result.status !== 0) return null
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    return null
+  }
+}
+
 async function checkOnly() {
+  const cache = readJson(checkPath)
   const archiveOption = option('archive', null)
   let latest
   let detail
-  if (archiveOption !== null) {
+  let manifest = null
+  if (offline) {
+    if (cache === null || !VERSION_RE.test(String(cache.latest ?? ''))) {
+      throw new Error('--offline 没有可用的检查缓存；先联网运行一次 `dsh-wfxm update --check`')
+    }
+    latest = cache.latest
+    detail = { source: 'cache', checkedAt: cache.checkedAt ?? null, stale: true }
+    manifest = { artifactSchema: cache.plan?.target?.artifactSchema ?? null }
+  } else if (archiveOption !== null) {
     const archive = resolve(archiveOption)
     if (!existsSync(archive)) throw new Error(`archive not found: ${archive}`)
     latest = versionFromArchiveName(archive)
     if (latest === null) throw new Error('--archive must be named dsh-wfxm-<version>-runtime.tar.gz')
     detail = { source: 'archive', archive }
+    manifest = manifestFromArchive(archive)
   } else {
     const repo = option('repo', process.env.DSH_WFXM_UPDATE_REPO ?? DEFAULT_REPO)
-    const release = await fetchRelease(repo, option('to', 'latest'))
-    latest = release.version
-    detail = { source: 'github', repo, asset: release.asset.name }
+    try {
+      const release = await fetchRelease(repo, option('to', 'latest'))
+      latest = release.version
+      manifest = release.manifest
+      detail = { source: 'github', repo, asset: release.asset.name }
+    } catch (error) {
+      if (cache === null || !VERSION_RE.test(String(cache.latest ?? ''))) throw error
+      // A transient network failure must not turn a routine check into a
+      // failure on an offline host: fall back to the last cached answer.
+      latest = cache.latest
+      manifest = { artifactSchema: cache.plan?.target?.artifactSchema ?? null }
+      detail = {
+        source: 'cache',
+        checkedAt: cache.checkedAt ?? null,
+        stale: true,
+        warning: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
   const current = currentRelease.version
+  const currentSchema = currentRelease.artifactSchema ?? null
+  const targetSchema = typeof manifest?.artifactSchema === 'number' ? manifest.artifactSchema : null
+  const schemaChanged = targetSchema !== null && currentSchema !== null && targetSchema !== currentSchema
   const available = current === null || compareReleaseVersions(latest, current) > 0
+  const state = serviceState()
   const payload = {
     schema: 1,
     checkedAt: new Date().toISOString(),
@@ -691,22 +753,29 @@ async function checkOnly() {
     latest,
     updateAvailable: available,
     ...detail,
+    plan: {
+      prefix,
+      layout,
+      envFile,
+      dataDir,
+      backupDir,
+      keep,
+      service: { running: state.running, supervised: state.supervised },
+      steps: ['resolve', 'verify', 'preflight', 'backup', 'stop', 'switch', 'doctor', 'start', 'health', 'prune', 'cleanup'],
+      target: { version: latest, artifactSchema: targetSchema },
+      schema: { current: currentSchema, target: targetSchema, changed: schemaChanged },
+    },
   }
-  const state = serviceState()
-  payload.plan = {
-    prefix,
-    layout,
-    envFile,
-    dataDir,
-    backupDir,
-    keep,
-    service: { running: state.running, supervised: state.supervised },
-    steps: ['resolve', 'verify', 'preflight', 'backup', 'stop', 'switch', 'doctor', 'start', 'health', 'prune', 'cleanup'],
-  }
-  writeJson(checkPath, payload)
+  // Offline/stale answers keep the original checkedAt, so a later online check
+  // still refreshes the cache.
+  if (detail.stale !== true) writeJson(checkPath, payload)
   if (json) {
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
   } else {
+    if (detail.source === 'cache') {
+      logLine(`offline: cached check from ${detail.checkedAt ?? 'unknown'}`)
+      if (detail.warning) logLine(`[WARN] network check failed: ${detail.warning}`)
+    }
     logLine(`current ${current ?? 'unknown'} (${currentRoot})`)
     logLine(`target  ${latest} (${detail.source}${detail.repo ? ` ${detail.repo}` : ''})`)
     logLine(`plan    ${prefix} (${layout}); keep ${keep}`)
@@ -715,6 +784,8 @@ async function checkOnly() {
     logLine(`plan    service ${state.running
       ? `running${state.supervised ? ' (supervisor)' : ''}`
       : 'stopped'}; steps ${payload.plan.steps.join(' → ')}`)
+    logLine(`plan    schema ${currentSchema ?? '?'} → ${targetSchema ?? 'unknown'}`
+      + `${schemaChanged ? '（目标可能包含数据库迁移；失败不自动回滚）' : ''}`)
     logLine(available
       ? `update available: run \`dsh-wfxm update --yes\`${detail.source === 'archive' ? ` (or add --archive ${detail.archive})` : ''}`
       : `already up to date (${current})`)
@@ -722,10 +793,28 @@ async function checkOnly() {
   return available ? EXIT_UPDATE_AVAILABLE : 0
 }
 
+async function confirm(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  const answer = await new Promise((done) => rl.question(question, done))
+  rl.close()
+  return /^y(es)?$/i.test(answer.trim())
+}
+
 async function execute() {
   if (!yes) {
     console.error('update: --yes is required to download, stop, switch and start')
     return 2
+  }
+  // A human at a TTY gets one last confirmation; scripts (`--yes` in CI or
+  // `--no-confirm`) stay non-interactive.
+  if (process.stdin.isTTY && !noConfirm) {
+    const ok = await confirm(
+      `update: stop the service, back up the data and switch to ${option('to', 'latest')}? [y/N] `,
+    )
+    if (!ok) {
+      logLine('aborted')
+      return 0
+    }
   }
   const lock = acquireUpdateLock()
   logFile = join(updateDir, `update-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, 'Z')}.log`)

@@ -59,7 +59,6 @@ const SCRIPT_ENTRIES = [
   'install-cli.mjs',
   'pair.mjs',
   'upgrade.mjs',
-  'model.mjs',
   // `update` needs its own verifier inside the installed tree: it runs from the
   // current release and must verify the next archive before switching.
   'update.mjs',
@@ -174,7 +173,6 @@ export function assembleRuntimeTree(sourceRoot, targetRoot, { version, commit } 
     'setup:feishu': 'node scripts/setup-feishu.mjs',
     pair: 'node scripts/pair.mjs',
     upgrade: 'node scripts/upgrade.mjs',
-    model: 'node scripts/model.mjs',
     'profiles:install': 'node scripts/install-profiles.mjs --fix',
     service: 'node scripts/service.mjs',
     backup: 'node scripts/backup.mjs',

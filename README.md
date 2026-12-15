@@ -109,6 +109,20 @@ provider（MiniMax、OpenAI 兼容网关或 Gemini）；每组可以填不同的
 `serve.env` 由 `wfxm config render` 生成，不要手工维护；`deploy.env` 只是非交互安装的
 批量覆盖入口。优先级固定为 `env > wfxm.yaml > 默认值`。
 
+改完配置一键生效（校验 → 渲染 → 重启 → 就绪 → doctor；`restart` 也会先做同样的事）：
+
+```bash
+./dsh-wfxm apply
+./dsh-wfxm restart          # 等价的“我改了 wfxm.yaml”入口（含 models.*）
+```
+
+换模型或服务商同样只是配置变更：改 `wfxm.yaml` 的 `models.frontdesk/task`（key 放
+`$DSH_HOME/.credentials.yaml`），然后 `./dsh-wfxm restart`。升级命令只切换 dsh-wfxm 版本，
+不读取也不修改模型配置。
+
+`update`/`service`/`config`/`model` 会自动按安装布局找 `serve.env`（含
+`<app>/../config/serve.env`），非默认安装也不需要 `export` 或每次手写 `--env-file`。
+
 ### 安装后自检（可选，不调用模型）
 
 ```bash
@@ -315,8 +329,10 @@ node scripts/restore-drill.mjs --archive <backup.tar.gz>
 - 升级前必须停服并备份；Release 部署先解压到新的版本目录，再对新目录执行 doctor 和八步检查。
 - 含迁移的版本**不能只靠切回旧代码回滚**；旧版本无法接受新 schema 时，需要恢复匹配的升级前备份。
 - 已安装 Release 用 `update` 一条命令升级：`dsh-wfxm update`（只读检查并打印计划，退出码 10
-  表示有新版）、`dsh-wfxm update --yes`（校验→备份→停服→切换→自检→启动）；失败会自动切回
-  旧代码，数据库只做升级前备份，不自动降级。完整说明见 [部署手册 §6.2](docs/16-部署与运行.md)。
+  表示有新版；断网时自动回退到上次检查缓存，也可加 `--offline`）、`dsh-wfxm update --yes`
+  （TTY 下会再确认一次，`--no-confirm` 跳过；校验→备份→停服→切换→自检→启动）；失败会自动
+  切回旧代码，数据库只做升级前备份，不自动降级。完整说明见
+  [部署手册 §6.2](docs/16-部署与运行.md)。
 - `upgrade` 用于源码 checkout 或离线目录替换：默认只读预检，`--apply --yes` 会跑
   停服→备份→restore-drill→目标目录 doctor→启动→健康，失败回滚旧目录；`--stop-after-backup`
   停在“备份 + 清单”，迁移和启动手工做。

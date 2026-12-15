@@ -33,11 +33,16 @@ export function userDataRoot(env = process.env) {
 /**
  * serve.env used by service/update/config/model. One discovery order for every
  * command avoids "model finds it but service does not" surprises:
- * `DSH_WFXM_ENV_FILE` → `DSH_WFXM_CONFIG_DIR/serve.env` → a checkout-local
- * `.wfxm/serve.env` → `~/.config/dsh-wfxm/serve.env`. Returns null when no
- * candidate exists, so callers can either fail or fall back to a write target.
+ * `DSH_WFXM_ENV_FILE` → `DSH_WFXM_CONFIG_DIR/serve.env` → for each root,
+ * `<root>/config/serve.env`, `<root>/serve.env`, `<root>/.wfxm/serve.env` →
+ * `~/.config/dsh-wfxm/serve.env`. Returns null when no candidate exists.
+ *
+ * Callers pass `roots` from most specific to broadest. An installed release at
+ * `<app>/dsh-wfxm-<version>` finds the `install.sh` layout by passing
+ * `[root, dirname(root), dirname(dirname(root))]` (→ `<app>/config/serve.env`
+ * or `<app>/../config/serve.env`), so a non-default install needs no `export`.
  */
-export function defaultEnvFile({ env = process.env, repoRoot = null } = {}) {
+export function defaultEnvFile({ env = process.env, roots = [] } = {}) {
   const explicit = env.DSH_WFXM_ENV_FILE?.trim()
   if (explicit) return resolve(explicit)
   const configDir = env.DSH_WFXM_CONFIG_DIR?.trim()
@@ -45,9 +50,15 @@ export function defaultEnvFile({ env = process.env, repoRoot = null } = {}) {
     const candidate = join(resolve(configDir), 'serve.env')
     if (existsSync(candidate)) return candidate
   }
-  if (repoRoot !== null) {
-    const local = join(repoRoot, '.wfxm', 'serve.env')
-    if (existsSync(local)) return local
+  for (const root of roots) {
+    if (!root) continue
+    for (const candidate of [
+      join(root, 'config', 'serve.env'),
+      join(root, 'serve.env'),
+      join(root, '.wfxm', 'serve.env'),
+    ]) {
+      if (existsSync(candidate)) return candidate
+    }
   }
   const user = join(userConfigDir(env), 'serve.env')
   return existsSync(user) ? user : null

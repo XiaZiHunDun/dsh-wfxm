@@ -301,6 +301,7 @@ try {
     equal(report.plan.prefix, f.prefix, 'plan prefix')
     equal(report.plan.layout, f.layout, 'plan layout')
     equal(report.plan.service.running, true, 'plan sees the running service')
+    equal(report.plan.schema.target, 1, 'plan reads artifactSchema from the archive manifest')
     assert(report.plan.steps.includes('backup') && report.plan.steps.includes('health'), 'plan lists steps')
     equal(realpathSync(join(f.prefix, 'current')), realpathSync(f.releaseDir), 'current untouched')
     const cache = JSON.parse(readFileSync(join(f.stateDir, 'update', 'check.json'), 'utf8'))
@@ -364,6 +365,37 @@ try {
     })
     equal(fromEnv.status, 10, fromEnv.stderr)
     equal(JSON.parse(fromEnv.stdout).plan.envFile, explicit, 'DSH_WFXM_ENV_FILE wins')
+  })
+
+  check('offline check uses the cache and fails cleanly without one', () => {
+    const f = fixture('offline')
+    const empty = runUpdate(f, ['--offline', '--json'])
+    equal(empty.status, 1, `empty cache: ${empty.stdout}${empty.stderr}`)
+    assert(/缓存/.test(empty.stderr), 'hint names the cache')
+
+    const updateDir = join(f.stateDir, 'update')
+    mkdirSync(updateDir, { recursive: true })
+    const checkedAt = '2026-12-14T00:00:00.000Z'
+    writeFileSync(join(updateDir, 'check.json'), `${JSON.stringify({
+      schema: 1,
+      checkedAt,
+      current: f.version,
+      currentRoot: realpathSync(f.releaseDir),
+      latest: '2026.12.11-1',
+      updateAvailable: true,
+      source: 'archive',
+      plan: { target: { version: '2026.12.11-1', artifactSchema: 1 } },
+    })}\n`)
+    const cached = runUpdate(f, ['--offline', '--json'])
+    equal(cached.status, 10, `cached check: ${cached.stdout}${cached.stderr}`)
+    const report = JSON.parse(cached.stdout)
+    equal(report.source, 'cache', 'source')
+    equal(report.stale, true, 'stale flag')
+    equal(report.plan.target.artifactSchema, 1, 'schema reused from cache')
+    equal(report.plan.schema.changed, false, 'same schema')
+    equal(report.checkedAt, checkedAt, 'cache timestamp preserved')
+    const cache = JSON.parse(readFileSync(join(updateDir, 'check.json'), 'utf8'))
+    equal(cache.checkedAt, checkedAt, 'offline must not rewrite the cache')
   })
 
   check('happy path switches current, keeps data and backup, prunes with --keep', () => {
