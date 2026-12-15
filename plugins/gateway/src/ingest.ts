@@ -53,8 +53,15 @@ import {
   type ProjectResolution,
 } from './project-resolver.js'
 import { inboundText } from './text.js'
+import { classifyInbound, isConversationalInbound, type InboundClass } from './protocol.js'
 
-export type TriageIntent = 'approval_answer' | 'control' | 'event' | 'chat' | 'command'
+export type TriageIntent =
+  | 'approval_answer'
+  | 'control'
+  | 'event'
+  | 'chat'
+  | 'command'
+  | 'unsupported'
 
 export const TRIAGE_INTENTS: readonly TriageIntent[] = [
   'approval_answer',
@@ -62,6 +69,7 @@ export const TRIAGE_INTENTS: readonly TriageIntent[] = [
   'event',
   'chat',
   'command',
+  'unsupported',
 ]
 
 /** Structured control commands that bypass the model (11 §5.3). */
@@ -146,6 +154,8 @@ export type BypassReason =
   | 'eval'
   | 'diag'
   | 'system-message'
+  | 'system-event'
+  | 'unsupported-type'
   | 'task-anchor'
   | 'ambiguous-task'
   | 'ambiguous-project'
@@ -170,6 +180,7 @@ export type RouteTarget =
   | { kind: 'eval'; command: EvalCommand }
   | { kind: 'diag'; command: DiagCommand }
   | { kind: 'hint' }
+  | { kind: 'unsupported'; messageType: string | null }
   | { kind: 'ask'; candidates: string[] }
   | { kind: 'incident'; ref: string; taskId?: string }
   | { kind: 'none' }
@@ -362,6 +373,13 @@ function textOf(content: Json): string | null {
   return typeof text === 'string' ? text : null
 }
 
+/** Wire type declared by the channel (`content.messageType`), for audit copy. */
+function messageTypeOf(content: Json): string | null {
+  if (!isJsonObject(content)) return null
+  const messageType = content.messageType
+  return typeof messageType === 'string' && messageType !== '' ? messageType : null
+}
+
 /**
  * docs/29 D3: quoting a failed outbox message and saying it broke is a report,
  * not a new task. It must run before triage so the model never sees it.
@@ -448,6 +466,9 @@ function admissionRejection(
 export function defaultTriage(input: IngestInboundInput): TriageIntent {
   if (input.kind === 'card_action') return 'approval_answer'
   if (input.kind === 'control') return 'control'
+  const inboundClass = classifyInbound(input)
+  if (inboundClass === 'system') return 'event'
+  if (inboundClass === 'unmapped') return 'unsupported'
   if (isJsonObject(input.content)) {
     if (typeof input.content.event === 'string' || input.content.type === 'event') return 'event'
     if (controlCommand(input.content) !== null) return 'control'
@@ -791,12 +812,15 @@ export async function ingestInbound(
   if (stored.duplicate) return duplicateResult(store, stored.inbox)
   const inbox = stored.inbox
   const threadId = thread?.id ?? null
+  const inboundClass: InboundClass = classifyInbound(input)
 
   // Slice AO.1: a client retry (new msg id, same text) must not be mistaken for
   // a supplement — that would abort a healthy running attempt. Only plain
   // messages can be duplicates; controls and card actions are always handled.
   const duplicateWindowMs = deps.duplicateWindowMs ?? DEFAULT_DUPLICATE_WINDOW_MS
-  const messageText = (input.kind ?? 'message') === 'message' ? inboundText(input.content) : null
+  const messageText = (input.kind ?? 'message') === 'message' && isConversationalInbound(inboundClass)
+    ? inboundText(input.content)
+    : null
   if (repeatsPrevious(store, threadId, messageText, now, duplicateWindowMs)) {
     const disposition = store.appendRouteDecision({
       triggerId: inbox.id,
@@ -863,6 +887,54 @@ export async function ingestInbound(
       resolved.actor,
       thread,
     )
+  }
+
+  // Protocol classes that must never reach the model (docs/14 §三 · protocol.ts):
+  // - `system`: recall / reaction / membership changes update context only; they
+  //   are never answered (a reply to a recall is noise).
+  // - `unmapped`: an unregistered wire type is audited and answered exactly once;
+  //   turning it into a task or a supplement would act on content we cannot read.
+  if (inboundClass === 'system') {
+    const disposition = store.appendRouteDecision({
+      triggerId: inbox.id,
+      action: 'ignore',
+      reason: `system event ${messageTypeOf(input.content) ?? 'unknown'}: context only, never replies`,
+      threadId,
+    })
+    return {
+      inbox: store.updateInboxStatus(inbox.id, 'done'),
+      duplicate: false,
+      actor: resolved.actor,
+      thread,
+      intent: 'event',
+      target: { kind: 'none' },
+      bypassReason: 'system-event',
+      disposition,
+      followUp: null,
+      error: null,
+    }
+  }
+
+  if (inboundClass === 'unmapped') {
+    const messageType = messageTypeOf(input.content)
+    const disposition = store.appendRouteDecision({
+      triggerId: inbox.id,
+      action: 'ask',
+      reason: `unsupported inbound type ${messageType ?? 'unknown'}: audited, receipt sent, never reaches the model`,
+      threadId,
+    })
+    return {
+      inbox: store.updateInboxStatus(inbox.id, 'done'),
+      duplicate: false,
+      actor: resolved.actor,
+      thread,
+      intent: 'unsupported',
+      target: { kind: 'unsupported', messageType },
+      bypassReason: 'unsupported-type',
+      disposition,
+      followUp: null,
+      error: null,
+    }
   }
 
   let intent: TriageIntent

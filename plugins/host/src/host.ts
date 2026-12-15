@@ -198,6 +198,15 @@ const CONTROL_COMMAND_TEXT: Record<string, string> = {
 /** docs/28 S1: fixed reply for a slash command we do not implement. */
 const UNKNOWN_COMMAND_HINT = '这条看起来是斜杠命令，但我没有这个命令。直接说需求就行：换项目说「在 X 项目里」，停止说「停一下」，看状态说「现在什么情况」。'
 
+/**
+ * docs/14 §三: an inbound wire type the channel has no class for. We answer
+ * once instead of dropping it (a silent drop reads as "the bot is broken").
+ */
+function unsupportedTypeText(messageType: string | null): string {
+  const label = messageType === null ? '这类消息' : `「${messageType}」类型的消息`
+  return `暂不支持${label}。可以改用文字、图片、文件或语音发给我。`
+}
+
 /** docs/28 S2: `/use` and `/projects` must never switch/answer silently. */
 function projectCommandText(target: {
   command: 'use' | 'list'
@@ -2283,6 +2292,18 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       })
     }
 
+    // docs/14 §三: an unregistered inbound type gets one explicit receipt; the
+    // inbox row stays `done` with an `unsupported-type` disposition (audit).
+    if (!result.duplicate && result.target.kind === 'unsupported') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: unsupportedTypeText(result.target.messageType) },
+        threadId: result.thread?.id ?? null,
+        replyToMsgId,
+        dedupeKey: `unsupported-ack:${result.inbox.id}`,
+      })
+    }
+
     // docs/29 D4: quoting a failed message with "有问题" is an incident report;
     // acknowledge it and stop here rather than starting a new task.
     if (!result.duplicate && result.target.kind === 'incident') {
@@ -2407,6 +2428,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
           case 'hint':
             dispositionAction = 'ask'
             dispositionReason = 'ask:unknown-command'
+            break
+          case 'unsupported':
+            dispositionAction = 'ask'
+            dispositionReason = 'ask:unsupported-type'
             break
           case 'incident':
             dispositionAction = 'ask'

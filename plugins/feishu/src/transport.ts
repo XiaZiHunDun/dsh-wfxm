@@ -30,6 +30,14 @@ import {
   isPresentationCardPayload,
 } from './card.js'
 import { FEISHU_TEXT_SEGMENT_LIMIT, segmentText } from './segment.js'
+import {
+  isMention,
+  isReactionPayload,
+  isRichPayload,
+  renderMention,
+  type ReactionPayload,
+  type RichPayload,
+} from './protocol.js'
 
 // -- structural mirror of ① port.ts (keep in sync manually; AR32 forbids the import) ---
 
@@ -116,6 +124,14 @@ export interface FeishuMessageResourceApi {
   }): Promise<{ writeFile(path: string): Promise<void> }>
 }
 
+/** `im.v1.messageReaction.create` — a light ack that adds no chat bubble. */
+export interface FeishuReactionApi {
+  create(input: {
+    path: { message_id: string }
+    data: { reaction_type: { emoji_type: string } }
+  }): Promise<unknown>
+}
+
 export interface FeishuClientLike {
   readonly im: {
     readonly v1: {
@@ -124,6 +140,8 @@ export interface FeishuClientLike {
       readonly image?: FeishuImageApi
       readonly file?: FeishuFileApi
       readonly messageResource?: FeishuMessageResourceApi
+      /** Outbound `reaction` class; absent → the text fallback is used. */
+      readonly messageReaction?: FeishuReactionApi
     }
   }
 }
@@ -254,9 +272,13 @@ export function outboundText(payload: Json): string | null {
 /**
  * Slice AS (A4): a protocol-neutral attachment payload. `text` is the caption
  * sent first (and the fallback when the upload fails permanently).
+ *
+ * `audio` / `video` are uploaded as files: Feishu's native voice/video messages
+ * need a cover asset (and a trusted duration), so the channel class stays
+ * `attachment` and the wire degrades inside the class instead of guessing.
  */
 export interface MediaPayload {
-  readonly kind: 'file' | 'image'
+  readonly kind: 'file' | 'image' | 'audio' | 'video'
   /** Local path on the host; never rendered into chat. */
   readonly filePath: string
   readonly fileName?: string
@@ -267,7 +289,12 @@ export interface MediaPayload {
 export function isMediaPayload(payload: Json): payload is Json & MediaPayload {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return false
   const record = payload as Record<string, Json>
-  return (record.kind === 'file' || record.kind === 'image')
+  return (
+    record.kind === 'file'
+    || record.kind === 'image'
+    || record.kind === 'audio'
+    || record.kind === 'video'
+  )
     && typeof record.filePath === 'string'
     && record.filePath !== ''
 }
@@ -352,6 +379,44 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
     text: string,
     uuid: string,
   ): Promise<string> => sendMessage(address, 'text', JSON.stringify({ text }), uuid)
+
+  /** Prefix `@` mentions; the at-tags must stay inside the first segment. */
+  const textWithMentions = (text: string, payload: Json): string => {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return text
+    const mentions = (payload as Record<string, Json>).mentions
+    if (!Array.isArray(mentions)) return text
+    const rendered: string[] = []
+    for (const item of mentions) {
+      if (!isMention(item)) continue
+      rendered.push(renderMention(item))
+    }
+    return rendered.length === 0 ? text : `${rendered.join(' ')} ${text}`
+  }
+
+  /** Feishu `post` body: one row per line, mentions and a space on row one. */
+  const buildPostContent = (payload: RichPayload): string => {
+    const rows: Json[] = []
+    const lines = payload.text.split('\n')
+    lines.forEach((line, index) => {
+      const parts: Json[] = []
+      if (index === 0) {
+        for (const mention of payload.mentions ?? []) {
+          if (!isMention(mention)) continue
+          parts.push({ tag: 'at', user_id: mention.openId, user_name: mention.name ?? '' })
+        }
+        if (parts.length > 0 && line !== '') parts.push({ tag: 'text', text: ' ' })
+      }
+      if (line !== '') parts.push({ tag: 'text', text: line })
+      rows.push(parts)
+    })
+    return JSON.stringify({ zh_cn: { title: payload.title ?? '', content: rows } })
+  }
+
+  /** Markdown as a card (`lark_md`), the only Feishu surface that parses it. */
+  const buildMarkdownCard = (markdown: string): Json => ({
+    config: { wide_screen_mode: true },
+    elements: [{ tag: 'div', text: { tag: 'lark_md', content: markdown } }],
+  })
 
   /**
    * Patch a card we rendered (docs/14 §六/§七). Returns the card id on success,
@@ -483,6 +548,59 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
         return { externalMsgId: messageId }
       }
 
+      // Protocol class `rich` (docs/14 §五): post for line-oriented text, a
+      // lark_md card for markdown. `payload.text` is mandatory, so a permanent
+      // render failure falls through to the text branch instead of losing it.
+      if (isRichPayload(payload)) {
+        const address = await addressOf(delivery)
+        try {
+          const wire = payload.format === 'post'
+            ? { msgType: 'post', content: buildPostContent(payload) }
+            : {
+              msgType: 'interactive',
+              content: JSON.stringify(buildMarkdownCard(payload.markdown ?? payload.text)),
+            }
+          const messageId = await sendMessage(address, wire.msgType, wire.content, delivery.id)
+          return { externalMsgId: messageId }
+        } catch (error) {
+          const permanent = error instanceof FeishuTransportError
+            && (error.code === 'too-large' || error.code === 'rejected')
+          if (!permanent) throw error
+          options.logger?.warn('feishu rich message failed; falling back to text', {
+            delivery: delivery.id,
+            format: payload.format,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+
+      // Protocol class `reaction`: a light ack without a chat bubble. No target,
+      // no API, or a permanent failure degrades to the text fallback below.
+      if (isReactionPayload(payload)) {
+        const target = payload.targetMsgId ?? delivery.replyToMsgId ?? ''
+        const api = client.im.v1.messageReaction
+        if (target !== '' && api !== undefined) {
+          try {
+            const response = await api.create({
+              path: { message_id: target },
+              data: { reaction_type: { emoji_type: payload.emojiType } },
+            })
+            assertApiOk(response)
+            return { externalMsgId: null }
+          } catch (error) {
+            if (error instanceof FeishuTransportError) throw error
+            const classified = classifyFeishuError(error)
+            if (classified.code !== 'rejected' && classified.code !== 'too-large') {
+              throw new FeishuTransportError(classified.code, classified.detail)
+            }
+            options.logger?.warn('feishu reaction failed; falling back to text', {
+              delivery: delivery.id,
+              error: classified.detail,
+            })
+          }
+        }
+      }
+
       // Approval card: the adapter renders the channel-native card; ① only
       // supplied the neutral payload (docs/14 §五).
       if (isApprovalCardPayload(payload)) {
@@ -585,8 +703,11 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
           `delivery ${delivery.id} (topic ${delivery.topic}) has no text payload`,
         )
       }
+      // `@` mentions live in the text payload (`mentions: [{openId, name}]`),
+      // so a rich/card reply still degrades to something addressable.
+      const rendered = textWithMentions(text, payload)
       const address = await addressOf(delivery)
-      const segments = segmentText(text, maxSegmentChars)
+      const segments = segmentText(rendered, maxSegmentChars)
       let firstMessageId: string | null = null
       for (let index = 0; index < segments.length; index += 1) {
         // ① hands us `outbox.id` as the idempotency key (13 §3.2); segment

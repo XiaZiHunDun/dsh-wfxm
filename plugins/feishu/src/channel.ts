@@ -13,9 +13,11 @@ import { stageAttachments, type AttachmentStagingOptions } from './attachment.js
 import {
   normalizeFeishuCardActionEvent,
   normalizeFeishuMessageEvent,
+  normalizeFeishuSystemEvent,
   type NormalizedCardAction,
   type NormalizedInbound,
 } from './normalize.js'
+import { SYSTEM_EVENT_TYPES } from './protocol.js'
 
 // -- narrow SDK seam (satisfied by @larksuiteoapi/node-sdk; injected in tests) ------------
 
@@ -155,7 +157,7 @@ export function createFeishuChannel(options: FeishuChannelOptions): FeishuChanne
       try {
         const content = await stageAttachments({
           content: normalized.content,
-          externalMsgId: normalized.externalMsgId,
+          externalMsgId: normalized.externalMsgId ?? normalized.msgId,
           options: options.attachments,
           logger,
         })
@@ -180,8 +182,32 @@ export function createFeishuChannel(options: FeishuChannelOptions): FeishuChanne
     }
   }
 
-  const handleCardAction = async (event: unknown): Promise<CardActionResponse> => {
-    const normalized = normalizeFeishuCardActionEvent(event, {
+  /**
+   * System events (docs/14 §三): recall / reaction / bot membership. They share
+   * the inbound sink and the `NormalizedInbound` shape; the class `system` tells
+   * ① to record context without replying.
+   */
+  const handleSystemEvent = async (eventType: string, event: unknown): Promise<void> => {
+    const normalized = normalizeFeishuSystemEvent(event, eventType, {
+      defaultChannelId: options.appId,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+    if (normalized === null) {
+      logger?.warn('feishu system event dropped (malformed)', { eventType })
+      return
+    }
+    try {
+      await options.onMessage(normalized)
+    } catch (error) {
+      logger?.error('feishu onMessage sink failed (system event)', {
+        eventType,
+        msgId: normalized.msgId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  const handleCardAction = async (event: unknown): Promise<CardActionResponse> => {    const normalized = normalizeFeishuCardActionEvent(event, {
       defaultChannelId: options.appId,
       ...(options.now === undefined ? {} : { now: options.now }),
     })
@@ -216,6 +242,12 @@ export function createFeishuChannel(options: FeishuChannelOptions): FeishuChanne
       const dispatcher = new lark.EventDispatcher({ loggerLevel: lark.LoggerLevel.info })
       const handles: Record<string, (event: unknown) => Promise<unknown>> = {
         'im.message.receive_v1': handleEvent,
+      }
+      // System events are always subscribed (no extra sink): a recall that never
+      // arrives leaves stale context behind, and "never replies" is enforced by
+      // the `system` class in ①, not by the subscription.
+      for (const eventType of SYSTEM_EVENT_TYPES) {
+        handles[eventType] = (event: unknown) => handleSystemEvent(eventType, event)
       }
       if (options.onCardAction !== undefined) {
         handles['card.action.trigger'] = handleCardAction

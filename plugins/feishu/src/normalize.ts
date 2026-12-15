@@ -9,6 +9,8 @@
  * malformed events and bot-authored messages (loop prevention).
  */
 
+import { classifyInboundMessage, isSystemEventType, type InboundClass } from './protocol.js'
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 /**
@@ -34,16 +36,21 @@ export interface NormalizedInbound {
   readonly msgId: string
   /** Sender `open_id`; identity pairing is ①'s job. */
   readonly externalUserId: string
-  readonly chatId: string
+  readonly chatId: string | null
   /** Feishu `thread_id` (topic group); maps to ① `topicId`. */
   readonly topicId: string | null
   readonly rootMsgId: string | null
   /** `parent_id` — the message this one replies to, if any. */
   readonly replyToMsgId: string | null
-  /** Feishu `message_id` of this inbound message. */
-  readonly externalMsgId: string
+  /** Feishu `message_id` of this inbound message (`null` for some system events). */
+  readonly externalMsgId: string | null
   /** Feishu `message_type` (`text`, `image`, ...). */
   readonly messageType: string
+  /**
+   * Protocol class of this event (docs/14 §三). The same value is persisted in
+   * `content.protocol.class` so ① can audit it without re-parsing the wire.
+   */
+  readonly messageClass: InboundClass
   /**
    * `{ text, ... }` for text messages (① commands read `content.text`);
    * `{ raw, ... }` otherwise. Slice AS adds `attachments` for image/file/
@@ -157,13 +164,13 @@ function extractAttachments(messageType: string, record: LooseRecord | null): In
   }
 }
 
-/** Rich post: title + lines of text, inline images collected in order. */
-function extractPost(parsed: Json): { text: string; images: InboundAttachment[] } | null {
+/** Rich post: title + lines of text, inline images/videos collected in order. */
+function extractPost(parsed: Json): { text: string; attachments: InboundAttachment[] } | null {
   const record = asRecord(parsed)
   if (record === null) return null
   const lines: string[] = []
-  const images: InboundAttachment[] = []
-  // Feishu: `{ title, content: [[{tag:'text'|'img'|'a'|'at'|'emotion'}]] }`
+  const attachments: InboundAttachment[] = []
+  // Feishu: `{ title, content: [[{tag:'text'|'img'|'a'|'at'|'emotion'|'media'}]] }`
   const rows = Array.isArray(record.content) ? record.content : []
   for (const row of rows) {
     if (!Array.isArray(row)) continue
@@ -173,17 +180,97 @@ function extractPost(parsed: Json): { text: string; images: InboundAttachment[] 
       if (part === null) continue
       if (part.tag === 'img') {
         const image = attachment('image', part.image_key)
-        if (image !== null) images.push(image)
+        if (image !== null) attachments.push(image)
         continue
       }
-      if (typeof part.text === 'string') parts.push(part.text)
+      if (part.tag === 'media') {
+        const video = attachment('video', part.file_key)
+        if (video !== null) attachments.push(video)
+        continue
+      }
+      const text = postPartText(part)
+      if (text !== null) parts.push(text)
     }
     if (parts.length > 0) lines.push(parts.join(''))
   }
   const title = asText(record.title)
   const body = [title, ...lines].filter((line): line is string => line !== null && line.trim() !== '').join('\n')
-  if (body === '' && images.length === 0) return null
-  return { text: body, images }
+  if (body === '' && attachments.length === 0) return null
+  return { text: body, attachments }
+}
+
+/**
+ * One post inline element as text. `at` / `emotion` / `a` used to be dropped,
+ * which silently changed the meaning of a sentence (`@张三 看一下` → ` 看一下`).
+ */
+function postPartText(part: LooseRecord): string | null {
+  switch (part.tag) {
+    case 'a': {
+      const label = asText(part.text)
+      const href = asText(part.href)
+      if (label === null) return href
+      return href !== null && href !== label ? `${label} (${href})` : label
+    }
+    case 'at': {
+      const name = asText(part.user_name) ?? asText(part.user_id)
+      return name === null ? '@某人' : `@${name}`
+    }
+    case 'emotion': {
+      const emoji = asText(part.emoji_type)
+      return emoji === null ? '[表情]' : `[${emoji}]`
+    }
+    default:
+      return typeof part.text === 'string' ? part.text : null
+  }
+}
+
+/**
+ * Structured messages become one human summary line (docs/14 §三). The raw JSON
+ * stays in `content.raw`, so nothing is lost when the summary is incomplete.
+ */
+function describeStructured(messageType: string, record: LooseRecord | null): string | null {
+  if (record === null) return null
+  const label = (value: unknown, fallback: string): string =>
+    typeof value === 'string' && value.trim() !== '' ? value.trim() : fallback
+  switch (messageType) {
+    case 'sticker':
+      return '[表情]'
+    case 'location': {
+      const name = typeof record.name === 'string' ? record.name.trim() : ''
+      const address = typeof record.address === 'string' ? record.address.trim() : ''
+      const latitude = numberish(record.latitude)
+      const longitude = numberish(record.longitude)
+      const coordinates = latitude !== null && longitude !== null ? `${latitude}, ${longitude}` : ''
+      const parts = [name === '' ? '[位置]' : name, address, coordinates].filter((item) => item !== '')
+      return parts.join(' · ')
+    }
+    case 'share_chat':
+      return `[群名片] ${label(record.chat_id, '未知群')}`
+    case 'share_user':
+      return `[个人名片] ${label(record.user_id, '未知用户')}`
+    case 'merge_forward': {
+      const messages = Array.isArray(record.message_list) ? record.message_list : []
+      return `[合并转发的聊天记录] 共 ${messages.length} 条`
+    }
+    case 'calendar': {
+      const summary = label(record.summary, '日程')
+      const start = label(record.start_time, '')
+      const end = label(record.end_time, '')
+      const window = start === '' ? '' : end === '' ? start : `${start} ~ ${end}`
+      return window === '' ? `[日程] ${summary}` : `[日程] ${summary}（${window}）`
+    }
+    case 'vote': {
+      const topic = label(record.topic, '投票')
+      const options = Array.isArray(record.options)
+        ? record.options.filter((item): item is string => typeof item === 'string').slice(0, 8)
+        : []
+      return options.length === 0 ? `[投票] ${topic}` : `[投票] ${topic}：${options.join(' / ')}`
+    }
+    case 'todo':
+      return `[待办] ${label(record.summary, label(record.task_id, '未命名待办'))}`
+    default:
+      return null
+  }
 }
 
 /**
@@ -220,6 +307,7 @@ export function normalizeFeishuMessageEvent(
 
   const parsed = parseFeishuContent(message.content)
   const parsedRecord = asRecord(parsed)
+  const messageClass = classifyInboundMessage(messageType)
   const text = messageType === 'text' && typeof parsedRecord?.text === 'string'
     ? parsedRecord.text
     : null
@@ -227,9 +315,14 @@ export function normalizeFeishuMessageEvent(
   // messages carry a key we hand to the channel for download.
   const post = messageType === 'post' ? extractPost(parsed) : null
   const attachments = messageType === 'post'
-    ? post?.images ?? []
+    ? post?.attachments ?? []
     : extractAttachments(messageType, parsedRecord)
-  const bodyText = text ?? post?.text ?? null
+  // Structured messages (location / share_chat / ...) carry no `text`; the
+  // summary is what makes them readable without losing `raw`.
+  const structuredText = messageClass === 'structured'
+    ? describeStructured(messageType, parsedRecord)
+    : null
+  const bodyText = text ?? post?.text ?? structuredText ?? null
   // Plain JSON: `InboundAttachment` is an interface, and `Json` requires an
   // implicit index signature, so map field by field.
   const attachmentJson: Json = attachments.map((item) => ({
@@ -239,16 +332,23 @@ export function normalizeFeishuMessageEvent(
     sizeBytes: item.sizeBytes,
     durationMs: item.durationMs,
   }))
+  // The class is declared by the channel and persisted with the row, so ① never
+  // has to guess from the wire name (and an unknown type is auditable).
+  const protocol: Json = { class: messageClass, wire: messageType }
   const content: Json = bodyText !== null
     ? {
       text: bodyText,
       messageType,
       externalMsgId,
+      protocol,
+      // Structured summaries are lossy by nature; keep the wire JSON alongside.
+      ...structuredText === null ? {} : { raw: parsed },
       ...attachments.length === 0 ? {} : { attachments: attachmentJson },
     }
     : {
       messageType,
       externalMsgId,
+      protocol,
       raw: parsed,
       ...attachments.length === 0 ? {} : { attachments: attachmentJson },
     }
@@ -264,6 +364,7 @@ export function normalizeFeishuMessageEvent(
     replyToMsgId: asText(message.parent_id),
     externalMsgId,
     messageType,
+    messageClass,
     content,
     receivedAt: (options?.now ?? (() => new Date()))().toISOString(),
   }
@@ -315,6 +416,96 @@ export function normalizeFeishuCardActionEvent(
     externalMsgId: cardMessageId,
     replyToMsgId: cardMessageId,
     action: toJson(action.value),
+    receivedAt: (options?.now ?? (() => new Date()))().toISOString(),
+  }
+}
+
+/** Human summary for a system event; context only, never a user request. */
+function systemEventText(
+  eventType: string,
+  detail: { chatId: string | null; externalMsgId: string | null; emoji: string | null },
+): string {
+  const ref = detail.externalMsgId ?? detail.chatId ?? '未知对象'
+  const emoji = detail.emoji === null ? '' : ` ${detail.emoji}`
+  switch (eventType) {
+    case 'im.message.recalled_v1':
+      return `[撤回] 消息 ${ref} 已撤回`
+    case 'im.message.reaction.created_v1':
+      return `[表情] 消息 ${ref} 收到表情${emoji}`
+    case 'im.message.reaction.deleted_v1':
+      return `[表情] 消息 ${ref} 的表情${emoji} 已撤销`
+    case 'im.chat.member.bot.added_v1':
+      return `[群变更] 机器人加入群 ${ref}`
+    case 'im.chat.member.bot.deleted_v1':
+      return `[群变更] 机器人离开群 ${ref}`
+    default:
+      return `[系统事件] ${eventType}`
+  }
+}
+
+/**
+ * Normalize one subscribed system event (docs/14 §三): recall, reaction
+ * created/deleted, bot added/removed. The result uses the same `NormalizedInbound`
+ * shape with `messageClass: 'system'`, so it lands in ① `inbox` (audit + thread
+ * context) and is never answered — `ingestInbound` short-circuits that class.
+ *
+ * Feishu has no official "message edited" event; an edit arrives as a new
+ * `im.message.receive_v1` with a new `message_id`, which is already a normal
+ * inbound message. `normalizeFeishuMessageEvent` stays the only path for it.
+ */
+export function normalizeFeishuSystemEvent(
+  event: unknown,
+  eventType?: string,
+  options?: NormalizeOptions,
+): NormalizedInbound | null {
+  const root = asRecord(event)
+  if (root === null) return null
+  // The SDK flattens schema 2.0 (`{...header, ...event}`); accept both shapes.
+  const header = asRecord(root.header) ?? root
+  const body = asRecord(root.event) ?? root
+
+  const msgId = asText(header.event_id)
+  const channelId = asText(header.app_id) ?? options?.defaultChannelId ?? null
+  const type = asText(header.event_type) ?? eventType ?? null
+  if (msgId === null || channelId === null || type === null || !isSystemEventType(type)) return null
+
+  const message = asRecord(body.message) ?? {}
+  const ids = asRecord(body.operator_id)
+    ?? asRecord(body.user_id)
+    ?? asRecord(asRecord(body.operator)?.operator_id)
+  const externalUserId = asText(ids?.open_id) ?? asText(asRecord(body.operator)?.open_id)
+  // No operator → we cannot pair the event to an actor; dropping it is safer
+  // than attributing a recall to the owner.
+  if (externalUserId === null) return null
+
+  const chatId = asText(body.chat_id) ?? asText(message.chat_id)
+  const externalMsgId = asText(body.message_id) ?? asText(message.message_id)
+  const emoji = asText(asRecord(body.reaction_type)?.emoji_type)
+  // `summary`, never `text`: ①' `threadHistory`/digest treat any `text` as a
+  // user turn, and a recall notice must not become model input
+  // (`inboundText` only reads `text`).
+  const content: Json = {
+    event: type,
+    messageType: type,
+    summary: systemEventText(type, { chatId, externalMsgId, emoji }),
+    externalMsgId,
+    protocol: { class: 'system', wire: type },
+    raw: toJson(body),
+  }
+
+  return {
+    kind: 'message',
+    channelId,
+    msgId,
+    externalUserId,
+    chatId,
+    topicId: null,
+    rootMsgId: null,
+    replyToMsgId: null,
+    externalMsgId,
+    messageType: type,
+    messageClass: 'system',
+    content,
     receivedAt: (options?.now ?? (() => new Date()))().toISOString(),
   }
 }

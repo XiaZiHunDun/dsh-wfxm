@@ -250,6 +250,23 @@ export {
   TASK_PROGRESS_TOPIC,
   createTaskProgressRelay,
 } from './task-progress.js'
+export type { InboundClass, OutboundClass } from './protocol.js'
+export {
+  CONVERSATIONAL_INBOUND_CLASSES,
+  INBOUND_CLASSES,
+  OUTBOUND_CLASSES,
+  OUTBOUND_DEGRADES_TO,
+  STRUCTURED_MESSAGE_TYPES,
+  SYSTEM_EVENT_TYPES,
+  classifyInbound,
+  classifyMessageType,
+  classifyOutboundPayload,
+  declaredInboundClass,
+  degradeOutboundPayload,
+  isConversationalInbound,
+  isSystemEventType,
+  outboundText,
+} from './protocol.js'
 export type { GatewayToolsDeps } from './tools.js'
 export {
   GATEWAY_TOOL_PORT,

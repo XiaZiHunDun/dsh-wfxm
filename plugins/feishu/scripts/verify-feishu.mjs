@@ -33,6 +33,7 @@ import {
   resolveSecretRef,
   segmentText,
   toCardActionResponse,
+  SYSTEM_EVENT_TYPES,
 } from '../lib/index.js'
 
 let pass = 0
@@ -426,9 +427,12 @@ await check('card 2: the channel subscribes card.action.trigger and hands clicks
   const registered = Object.keys(lark.state.handlers).sort()
   await lark.state.handlers['card.action.trigger'](makeCardEvent())
   await channel.stop()
-  return registered.length === 2
-    && registered.includes('im.message.receive_v1')
-    && registered.includes('card.action.trigger')
+  // System events are always subscribed; the card sink is the only extra.
+  const extras = registered.filter(
+    (key) => key !== 'im.message.receive_v1' && !SYSTEM_EVENT_TYPES.includes(key),
+  )
+  return extras.length === 1
+    && extras[0] === 'card.action.trigger'
     && clicks.length === 1
     && clicks[0].action.approval_id === 'ap_1'
 })
@@ -446,8 +450,9 @@ await check('card 2b: without a sink the click event is not subscribed and a war
   await channel.start()
   const registered = Object.keys(lark.state.handlers)
   await channel.stop()
-  return registered.length === 1
-    && registered[0] === 'im.message.receive_v1'
+  return registered.length === SYSTEM_EVENT_TYPES.length + 1
+    && registered.includes('im.message.receive_v1')
+    && !registered.includes('card.action.trigger')
     && warns.length === 1
     && warns[0].msg.includes('card.action.trigger')
 })

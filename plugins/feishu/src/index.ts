@@ -9,8 +9,22 @@ export type {
 export {
   normalizeFeishuCardActionEvent,
   normalizeFeishuMessageEvent,
+  normalizeFeishuSystemEvent,
   parseFeishuContent,
 } from './normalize.js'
+export type { InboundClass, Mention, OutboundClass, ReactionPayload, RichPayload } from './protocol.js'
+export {
+  INBOUND_MESSAGE_CLASSES,
+  OUTBOUND_WIRE,
+  STRUCTURED_MESSAGE_TYPES,
+  SYSTEM_EVENT_TYPES,
+  classifyInboundMessage,
+  isMention,
+  isReactionPayload,
+  isRichPayload,
+  isSystemEventType,
+  renderMention,
+} from './protocol.js'
 export type {
   AttachmentLogger,
   AttachmentStagingOptions,
@@ -58,6 +72,7 @@ export type {
   FeishuImageApi,
   FeishuMessageApi,
   FeishuMessageResourceApi,
+  FeishuReactionApi,
   FeishuTransportLogger,
   FeishuTransportOptions,
   MediaPayload,

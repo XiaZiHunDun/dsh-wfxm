@@ -46,6 +46,7 @@ const SUITES = [
   { name: 'executor', file: 'plugins/executor/scripts/verify-executor.mjs', ci: true },
   { name: 'expert', file: 'plugins/executor/scripts/verify-expert.mjs', ci: true },
   { name: 'feishu', file: 'plugins/feishu/scripts/verify-feishu.mjs', ci: true },
+  { name: 'channel-protocol', file: 'scripts/verify-channel-protocol.mjs', ci: true },
   { name: 'gateway', file: 'plugins/gateway/scripts/verify-gateway.mjs', ci: true },
   { name: 'incidents', file: 'plugins/gateway/scripts/verify-incidents.mjs', ci: true },
   { name: 'conversation-digest', file: 'plugins/gateway/scripts/verify-conversation-digest.mjs', ci: true },
