@@ -347,11 +347,30 @@ async function waitForReady(env, resolved, paths, since, timeoutMs) {
   throw new Error(`健康检查超时（${timeoutMs}ms）：${reason}；日志 ${paths.log}`)
 }
 
-function restartService(env, envFile, timeoutMs) {
+function restartService(env, envFile, timeoutMs, { supervise = false } = {}) {
   const result = spawnSync(process.execPath, [
-    join(moduleRoot, 'scripts', 'service.mjs'), 'restart', '--no-config', '--env-file', envFile,
+    join(moduleRoot, 'scripts', 'service.mjs'), 'restart', '--no-config',
+    ...(supervise ? ['--supervise'] : []),
+    '--env-file', envFile,
   ], { cwd: moduleRoot, env, encoding: 'utf8', timeout: timeoutMs + 90_000 })
   if (result.status !== 0) throw new Error(`service restart 失败：${tail(result)}`)
+}
+
+/**
+ * Stop the instance still bound to the pre-render data dir. `service restart`
+ * resolves locks from the freshly rendered serve.env, so after a dataDir change
+ * it would start a second instance and leave the old one running.
+ */
+function stopPreviousInstance(env, envFile, dataDir, timeoutMs) {
+  const result = spawnSync(process.execPath, [
+    join(moduleRoot, 'scripts', 'service.mjs'), 'stop', '--env-file', envFile,
+  ], {
+    cwd: moduleRoot,
+    env: { ...env, DSH_WFXM_DATA_DIR: dataDir },
+    encoding: 'utf8',
+    timeout: timeoutMs + 60_000,
+  })
+  if (result.status !== 0) throw new Error(`旧配置实例停止失败：${tail(result)}`)
 }
 
 function emitApply(summary) {
@@ -403,7 +422,12 @@ async function apply() {
     fail(`配置校验失败（${report.errors.length} 项），未写入 serve.env`, 2)
   }
   const { resolved } = loadConfig(option('file'), renderEnv, envFile)
-  const state = serviceState(renderEnv, resolved)
+  // Running instance and its paths come from the pre-render env; the new
+  // resolved config only describes what the service will look like.
+  const previousResolved = loadConfig(option('file'), env, envFile).resolved
+  const state = serviceState(env, previousResolved)
+  const newPaths = runtimePaths(renderEnv, resolved)
+  const movesData = resolve(state.paths.dataDir) !== resolve(newPaths.dataDir)
   const noRestart = has('no-restart')
   const keys = Object.keys(renderWfxmEnv(resolved.config, { sources: resolved.sources }))
   const plan = {
@@ -467,9 +491,11 @@ async function apply() {
   }
 
   const since = Date.now()
+  const supervise = movesData && state.supervised
   try {
-    restartService(renderEnv, envFile, timeoutMs)
-    summary.service.ms = await waitForReady(renderEnv, resolved, state.paths, since, timeoutMs)
+    if (movesData) stopPreviousInstance(env, envFile, state.paths.dataDir, timeoutMs)
+    restartService(renderEnv, envFile, timeoutMs, { supervise })
+    summary.service.ms = await waitForReady(renderEnv, resolved, newPaths, since, timeoutMs)
     summary.service.ready = true
     if (!has('skip-doctor')) {
       const doctor = spawnSync(process.execPath, [
@@ -498,7 +524,7 @@ async function apply() {
     summary.service.ready = false
     if (previous !== null) writePrivateFile(envFile, previous, { mode: 0o600 })
     try {
-      restartService(renderEnv, envFile, timeoutMs)
+      restartService(renderEnv, envFile, timeoutMs, { supervise })
       summary.rolledBack = true
     } catch (restartError) {
       summary.error += `；旧配置重启失败：${restartError instanceof Error ? restartError.message : String(restartError)}`

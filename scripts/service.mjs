@@ -580,10 +580,13 @@ function usage() {
  * Validation runs first so a typo cannot stop a healthy service; the restart is
  * then re-executed so rendered path changes (data dir, credentials) take effect.
  */
-function applyConfigBeforeRestart() {
+async function applyConfigBeforeRestart() {
   if (args.includes('--no-config')) return false
   const yamlFile = defaultConfigFile({ env, envFile })
   if (!existsSync(yamlFile)) return false
+  // The pre-render supervisor tells the re-exec how to start the new instance;
+  // after a dataDir change its state file lives under another directory.
+  const supervised = aliveSupervisor() !== null
   const configScript = join(repoRoot, 'scripts', 'config.mjs')
   // Hand the child the same merged env the service sees, so fields the yaml
   // leaves out (dataDir, credentials) keep their current serve.env value while
@@ -624,7 +627,17 @@ function applyConfigBeforeRestart() {
     console.error(`service: 应用模型配置失败，未重启：${error instanceof Error ? error.message : String(error)}`)
     process.exit(1)
   }
-  return true
+  // Paths in this process still come from the previous serve.env. Stop that
+  // instance now: the re-exec resolves data/lock paths from the freshly
+  // rendered file and would otherwise start a second instance next to it.
+  if (liveInstance() !== null) {
+    const code = await stop()
+    if (code !== 0) {
+      console.error('service: 旧配置的实例未能停止，未重启')
+      process.exit(code)
+    }
+  }
+  return { supervised }
 }
 
 const handlers = {
@@ -634,9 +647,11 @@ const handlers = {
   restart: async () => {
     // `restart` is the human "I edited wfxm.yaml" path: validate + render
     // first, then re-exec so the new data/channel/credential paths apply.
-    if (applyConfigBeforeRestart()) {
+    const applied = await applyConfigBeforeRestart()
+    if (applied !== false) {
       const result = spawnSync(process.execPath, [
         fileURLToPath(import.meta.url), 'restart', '--no-config',
+        ...(applied.supervised ? ['--supervise'] : []),
         ...(envFile === null ? [] : ['--env-file', envFile]),
       ], { stdio: 'inherit', env: process.env })
       return result.status ?? 1

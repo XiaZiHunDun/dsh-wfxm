@@ -100,10 +100,10 @@ function errorFields(result) {
   return result.errors.map((error) => error.field)
 }
 
-function runService(args, env) {
+function runService(args, env, extra = {}) {
   return spawnSync(process.execPath, [serviceScript, ...args], {
     cwd: root,
-    env,
+    env: { ...env, ...extra },
     encoding: 'utf8',
     timeout: 120_000,
   })
@@ -476,6 +476,51 @@ try {
     equal(readFileSync(envPath, 'utf8'), before, 'serve.env restored exactly')
     const stopped = runService(['stop', '--env-file', envPath], env)
     equal(stopped.status, 0, stopped.stderr)
+  })
+
+  check('apply stops the instance bound to the old dataDir before moving', () => {
+    const dir = temp('apply-move')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const newDataDir = join(dir, 'data2')
+    const yamlPath = writeYaml(dir, [
+      'schemaVersion: 1',
+      `runtime: { channel: loopback, foreground: rule, dataDir: ${newDataDir} }`,
+      'models: { frontdesk: { provider: p, model: m } }',
+    ].join('\n'))
+    const { dataDir, envPath, env } = applyEnv(dir, home)
+    const started = runService(['start', '--supervise', '--env-file', envPath], env)
+    equal(started.status, 0, `fixture start: ${started.stdout}${started.stderr}`)
+    const oldLock = JSON.parse(readFileSync(join(dataDir, 'serve.lock'), 'utf8'))
+    const oldSupervisor = JSON.parse(readFileSync(join(dataDir, 'supervisor.json'), 'utf8'))
+
+    const result = run(['apply', '--file', yamlPath, '--env-file', envPath, '--skip-doctor', '--json'], env)
+    equal(result.status, 0, `apply: ${result.stdout}${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.service.ready, true, 'ready in the new data dir')
+    let alive = false
+    try {
+      process.kill(oldLock.pid, 0)
+      alive = true
+    } catch (error) {
+      alive = error?.code === 'EPERM'
+    }
+    equal(alive, false, 'old instance stopped instead of duplicated')
+    let supervisorAlive = false
+    try {
+      process.kill(oldSupervisor.pid, 0)
+      supervisorAlive = true
+    } catch (error) {
+      supervisorAlive = error?.code === 'EPERM'
+    }
+    equal(supervisorAlive, false, 'old supervisor stopped')
+    const newLock = JSON.parse(readFileSync(join(newDataDir, 'serve.lock'), 'utf8'))
+    assert(newLock.pid !== oldLock.pid, 'new instance owns the new data dir lock')
+    const status = runService(['status', '--env-file', envPath], env)
+    assert(status.stdout.includes('supervisor'), `supervision kept: ${status.stdout}`)
+    const oldStop = runService(['stop', '--env-file', envPath], env, { DSH_WFXM_DATA_DIR: dataDir })
+    assert(oldStop.stdout.includes('not running'), `old data dir has no instance: ${oldStop.stdout}`)
+    runService(['stop', '--env-file', envPath], env)
   })
 
   check('migrate builds yaml from serve.env, refuses overwrite, supports --force', () => {

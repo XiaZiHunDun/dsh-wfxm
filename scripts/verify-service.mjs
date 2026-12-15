@@ -320,6 +320,37 @@ await check('restart applies wfxm.yaml first and refuses invalid yaml without st
   run(['stop', '--env-file', envFile], cfgEnv)
 })
 
+await check('changing dataDir stops the old supervised instance, not just starts a second', async () => {
+  const { dataDir, envFile, env } = fixture('data-move')
+  const yamlFile = join(dirname(envFile), 'wfxm.yaml')
+  const dshHome = join(env.HOME, '.dsh')
+  const yamlFor = (dir) => [
+    'schemaVersion: 1',
+    'runtime:',
+    '  channel: loopback',
+    '  foreground: rule',
+    `  dataDir: ${dir}`,
+    `  dshHome: ${dshHome}`,
+    'models: { frontdesk: { provider: p, model: m } }',
+    '',
+  ].join('\n')
+  writeFileSync(yamlFile, yamlFor(dataDir))
+  const started = run(['start', '--supervise', '--env-file', envFile, '--timeout', '15000'], env)
+  assert(started.status === 0, `start: ${started.stdout}${started.stderr}`)
+  const old = readJson(join(dataDir, 'supervisor.json'))
+  assert(old?.pid !== undefined, 'supervisor state written')
+
+  const newDataDir = tempDir('data-move-target')
+  writeFileSync(yamlFile, yamlFor(newDataDir))
+  const restarted = run(['restart', '--env-file', envFile], env)
+  assert(restarted.status === 0, `restart: ${restarted.stdout}${restarted.stderr}`)
+  assert(!isAlive(old.pid), `old supervisor ${old.pid} must be stopped`)
+  const status = run(['status', '--env-file', envFile], env)
+  assert(status.stdout.includes(newDataDir), `status names the new data dir: ${status.stdout}`)
+  assert(status.stdout.includes('supervisor'), `supervision is preserved: ${status.stdout}`)
+  run(['stop', '--env-file', envFile], env)
+})
+
 await check('stop without a running instance is a no-op', async () => {
   const { envFile, env } = fixture('noop')
   const stopped = run(['stop', '--env-file', envFile], env)
