@@ -58,8 +58,8 @@ commands:
   pair status    list actors and masked bindings
   pair code      mint a one-time /bind code
   backup         create an online consistent backup
-  upgrade        preflight, then stop/backup on --apply (manual migration/start)
-  update         installed Release: check (exit 2 = available), --yes to switch versions
+  upgrade        preflight; --apply runs stop/backup/doctor/start/health (rollback on failure)
+  update         installed Release: check (exit 10 = available), --yes to switch versions
   restore-drill  restore a backup into an isolated directory and validate
   verify-live    explicit live verification; see --help before sending messages
 
@@ -72,6 +72,7 @@ Examples:
   dsh-wfxm config show --json
   dsh-wfxm config validate
   dsh-wfxm config render --env-file ~/.config/dsh-wfxm/serve.env
+  dsh-wfxm config apply --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm setup --non-interactive --answers setup.json
   dsh-wfxm setup --manifest --json
   dsh-wfxm model status --env-file ~/.config/dsh-wfxm/serve.env
@@ -81,7 +82,7 @@ Examples:
   dsh-wfxm doctor --probe-feishu --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm start --supervise --env-file ~/.config/dsh-wfxm/serve.env
   dsh-wfxm pair code --env-file ~/.config/dsh-wfxm/serve.env
-  dsh-wfxm update            # read-only: exit 2 means a new Release is available
+  dsh-wfxm update            # read-only: exit 10 means a new Release is available
   dsh-wfxm update --yes      # verify → backup → stop → switch current → start
 
 All commands accept their underlying script options. Use '<command> --help'.

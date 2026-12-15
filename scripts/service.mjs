@@ -31,10 +31,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultDataDir, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
+import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -47,14 +46,10 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : args[index + 1]
 }
 
-function defaultEnvFile() {
-  const local = join(repoRoot, '.wfxm', 'serve.env')
-  if (existsSync(local)) return local
-  const user = join(homedir(), '.config', 'dsh-wfxm', 'serve.env')
-  return existsSync(user) ? user : null
+function defaultEnvFileForService() {
+  return defaultEnvFile({ env: process.env, repoRoot })
 }
-
-const envFile = option('env-file', defaultEnvFile())
+const envFile = option('env-file', defaultEnvFileForService())
 const env = { ...loadEnvFile(envFile), ...process.env }
 // dsh refuses a SOCKS `all_proxy`; drop it when an interactive shell leaks it
 // into the daemon. HTTP(S)_PROXY remain untouched.

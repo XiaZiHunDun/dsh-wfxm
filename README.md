@@ -314,11 +314,12 @@ node scripts/restore-drill.mjs --archive <backup.tar.gz>
 
 - 升级前必须停服并备份；Release 部署先解压到新的版本目录，再对新目录执行 doctor 和八步检查。
 - 含迁移的版本**不能只靠切回旧代码回滚**；旧版本无法接受新 schema 时，需要恢复匹配的升级前备份。
-- 已安装 Release（`<prefix>/releases/<version>` + `current` 软链）用一条命令升级：
-  `dsh-wfxm update`（只读检查，退出码 2 表示有新版）、`dsh-wfxm update --yes`（校验→备份→停服→
-  切换→自检→启动）；失败会自动切回旧代码，数据库只做升级前备份，不自动降级。完整说明见
-  [部署手册 §6.2](docs/16-部署与运行.md)。
-- 源码 checkout 与需要人工控制的场景仍按 §六手工升级；`upgrade.mjs` 只做预检、停服、备份和恢复演练。
+- 已安装 Release 用 `update` 一条命令升级：`dsh-wfxm update`（只读检查并打印计划，退出码 10
+  表示有新版）、`dsh-wfxm update --yes`（校验→备份→停服→切换→自检→启动）；失败会自动切回
+  旧代码，数据库只做升级前备份，不自动降级。完整说明见 [部署手册 §6.2](docs/16-部署与运行.md)。
+- `upgrade` 用于源码 checkout 或离线目录替换：默认只读预检，`--apply --yes` 会跑
+  停服→备份→restore-drill→目标目录 doctor→启动→健康，失败回滚旧目录；`--stop-after-backup`
+  停在“备份 + 清单”，迁移和启动手工做。
 - 维护者可用 `release-artifact.mjs` 生成源码包、含生产依赖的 runtime 包、SHA256 和 manifest；
   推送 `vYYYY.MM.DD-N` tag 后由 GitHub Actions 构建并上传 Release 资产。详见
   [部署手册 §6.1](docs/16-部署与运行.md)。

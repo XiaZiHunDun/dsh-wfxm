@@ -135,10 +135,9 @@ function buildContext() {
   delete baseEnv.LD_LIBRARY_PATH
   delete baseEnv.LD_PRELOAD
   const envFileOption = option('env-file', null)
-  const envFile = resolve(envFileOption ?? join(
-    baseEnv.DSH_WFXM_CONFIG_DIR?.trim() || userConfigDir(baseEnv),
-    'serve.env',
-  ))
+  const envFile = resolve(envFileOption
+    ?? baseEnv.DSH_WFXM_ENV_FILE?.trim()
+    ?? join(baseEnv.DSH_WFXM_CONFIG_DIR?.trim() || userConfigDir(baseEnv), 'serve.env'))
   // The env file carries the runtime paths; process env still wins, matching
   // service.mjs, so an operator can override one value for a single run.
   const env = { ...loadEnvFile(envFile), ...baseEnv }

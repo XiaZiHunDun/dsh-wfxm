@@ -30,6 +30,8 @@ import {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const configScript = join(root, 'scripts', 'config.mjs')
+const serviceScript = join(root, 'scripts', 'service.mjs')
+const serveStub = join(root, 'scripts', 'lib', 'serve-stub.mjs')
 const temps = []
 let passed = 0
 let failed = 0
@@ -96,6 +98,40 @@ function writeYaml(dir, text) {
 function errorFields(result) {
   return result.errors.map((error) => error.field)
 }
+
+function runService(args, env) {
+  return spawnSync(process.execPath, [serviceScript, ...args], {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+}
+
+/** Runtime env file for `config apply`: loopback service against the stub. */
+function applyEnv(dir, home, sequence = null) {
+  const dataDir = join(dir, 'data')
+  mkdirSync(dataDir, { recursive: true })
+  const envPath = join(dir, 'serve.env')
+  writeFileSync(envPath, [
+    'CUSTOM_KEY=keep-me',
+    `DSH_WFXM_DATA_DIR=${dataDir}`,
+    'DSH_WFXM_CHANNEL=loopback',
+    'DSH_WFXM_FOREGROUND=rule',
+    `DSH_WFXM_NODE_BIN=${process.execPath}`,
+    `DSH_WFXM_DSH_BIN=${process.execPath}`,
+    `DSH_WFXM_SERVE_ENTRY=${serveStub}`,
+    ...(sequence === null ? [] : [`STUB_EXIT_SEQUENCE=${sequence}`]),
+    '',
+  ].join('\n'), { mode: 0o600 })
+  return { dataDir, envPath, env: cleanEnv(home) }
+}
+
+const APPLY_YAML = [
+  'schemaVersion: 1',
+  'runtime: { channel: loopback, foreground: rule }',
+  'models: { frontdesk: { provider: p, model: m } }',
+].join('\n')
 
 try {
   check('parser keeps nested maps, comments, inline maps and quoted scalars', () => {
@@ -316,6 +352,83 @@ try {
     assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=') === false, 'no legacy media key')
     assert(result.stdout.includes('MINIMAX_API_KEY=') === false, 'no secret value')
     assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')
+  })
+
+  check('apply validates, renders and stops there when the service is not running', () => {
+    const dir = temp('apply-static')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, APPLY_YAML)
+    const { envPath, env } = applyEnv(dir, home)
+    const before = readFileSync(envPath, 'utf8')
+
+    const dry = run(['apply', '--file', yamlPath, '--env-file', envPath, '--dry-run', '--json'], env)
+    equal(dry.status, 0, `dry-run: ${dry.stderr}`)
+    equal(JSON.parse(dry.stdout).dryRun, true, 'dry-run flag')
+    equal(readFileSync(envPath, 'utf8'), before, 'dry-run writes nothing')
+
+    const result = run(['apply', '--file', yamlPath, '--env-file', envPath, '--json'], env)
+    equal(result.status, 0, `apply: ${result.stdout}${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.service.restart, false, 'no restart without a service')
+    assert(report.service.note.includes('未运行'), `note: ${report.service.note}`)
+    const text = readFileSync(envPath, 'utf8')
+    assert(text.includes('CUSTOM_KEY=keep-me'), 'unrelated key preserved')
+    assert(text.includes('DSH_WFXM_CHANNEL=loopback'), 'managed key rendered')
+  })
+
+  check('apply refuses an invalid yaml before writing serve.env', () => {
+    const dir = temp('apply-invalid')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, [
+      'schemaVersion: 1',
+      'models: { frontdesk: { provider: p } }',
+    ].join('\n'))
+    const { envPath, env } = applyEnv(dir, home)
+    const before = readFileSync(envPath, 'utf8')
+    const result = run(['apply', '--file', yamlPath, '--env-file', envPath], env)
+    equal(result.status, 2, `invalid config exit: ${result.stdout}${result.stderr}`)
+    assert(/配置校验失败/.test(result.stderr), result.stderr)
+    equal(readFileSync(envPath, 'utf8'), before, 'serve.env untouched')
+  })
+
+  check('apply restarts a running service and waits for readiness', () => {
+    const dir = temp('apply-restart')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, APPLY_YAML)
+    const { envPath, env } = applyEnv(dir, home)
+    const started = runService(['start', '--env-file', envPath], env)
+    equal(started.status, 0, `fixture start: ${started.stdout}${started.stderr}`)
+    const result = run(['apply', '--file', yamlPath, '--env-file', envPath, '--skip-doctor', '--json'], env)
+    equal(result.status, 0, `apply: ${result.stdout}${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.service.restart, true, 'restarted')
+    equal(report.service.ready, true, 'ready')
+    equal(report.rolledBack, false, 'no rollback')
+    assert(typeof report.service.ms === 'number', 'reports readiness latency')
+    const stopped = runService(['stop', '--env-file', envPath], env)
+    equal(stopped.status, 0, stopped.stderr)
+  })
+
+  check('apply rolls serve.env back when the restart fails', () => {
+    const dir = temp('apply-rollback')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, APPLY_YAML)
+    const { envPath, env } = applyEnv(dir, home, '0,1,0')
+    const before = readFileSync(envPath, 'utf8')
+    const started = runService(['start', '--env-file', envPath], env)
+    equal(started.status, 0, `fixture start: ${started.stdout}${started.stderr}`)
+    const result = run(['apply', '--file', yamlPath, '--env-file', envPath, '--skip-doctor', '--json'], env)
+    equal(result.status, 1, `expected failure: ${result.stdout}${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.ok, false, 'not ok')
+    equal(report.rolledBack, true, 'rolled back')
+    equal(readFileSync(envPath, 'utf8'), before, 'serve.env restored exactly')
+    const stopped = runService(['stop', '--env-file', envPath], env)
+    equal(stopped.status, 0, stopped.stderr)
   })
 
   check('migrate builds yaml from serve.env, refuses overwrite, supports --force', () => {

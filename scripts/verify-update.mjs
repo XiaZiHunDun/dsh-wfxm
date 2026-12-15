@@ -289,19 +289,28 @@ try {
     assert(/not an installed release prefix/.test(result.stderr), 'clear refusal message')
   })
 
-  check('check is read-only, exit 2 when a newer release exists', () => {
+  check('check is read-only, exit 10 when a newer release exists, and prints the plan', () => {
     const f = fixture('check')
     const next = makeArchive(f, '2026.12.11-1')
     const result = runUpdate(f, ['--archive', next.archive, '--sha256', next.checksum, '--json'])
-    equal(result.status, 2, `check exit: ${result.stdout}${result.stderr}`)
+    equal(result.status, 10, `check exit: ${result.stdout}${result.stderr}`)
     const report = JSON.parse(result.stdout)
     equal(report.updateAvailable, true, 'update available')
     equal(report.current, f.version, 'current version')
     equal(report.latest, '2026.12.11-1', 'target version')
+    equal(report.plan.prefix, f.prefix, 'plan prefix')
+    equal(report.plan.layout, f.layout, 'plan layout')
+    equal(report.plan.service.running, true, 'plan sees the running service')
+    assert(report.plan.steps.includes('backup') && report.plan.steps.includes('health'), 'plan lists steps')
     equal(realpathSync(join(f.prefix, 'current')), realpathSync(f.releaseDir), 'current untouched')
     const cache = JSON.parse(readFileSync(join(f.stateDir, 'update', 'check.json'), 'utf8'))
     equal(cache.updateAvailable, true, 'check cache written')
     assert(!existsSync(join(f.prefix, 'releases', '2026.12.11-1')), 'check does not extract')
+
+    const text = runUpdate(f, ['--archive', next.archive, '--sha256', next.checksum])
+    equal(text.status, 10, 'text check exit')
+    assert(/steps resolve/.test(text.stdout), `plan printed: ${text.stdout}`)
+    assert(/update available/.test(text.stdout), 'next command printed')
 
     const hint = spawnSync(process.execPath, [serviceScript, 'status'], {
       env: prefixEnv(f),
@@ -332,6 +341,29 @@ try {
     const noop = runUpdate(f, ['--archive', same.archive, '--sha256', same.checksum, '--json'])
     equal(noop.status, 0, `up-to-date exit: ${noop.stdout}${noop.stderr}`)
     equal(JSON.parse(noop.stdout).updateAvailable, false, 'no update')
+  })
+
+  check('env-file discovery follows DSH_WFXM_ENV_FILE then DSH_WFXM_CONFIG_DIR', () => {
+    const f = fixture('env-discovery')
+    const next = makeArchive(f, '2026.12.11-1')
+    const configDir = join(f.dir, 'cfg')
+    mkdirSync(configDir, { recursive: true })
+    writeFileSync(join(configDir, 'serve.env'), 'DSH_WFXM_CHANNEL=loopback\n', { mode: 0o600 })
+    const fromConfig = runUpdate(f, ['--archive', next.archive, '--sha256', next.checksum, '--json'], {
+      DSH_WFXM_CONFIG_DIR: configDir,
+      DSH_WFXM_ENV_FILE: '',
+    })
+    equal(fromConfig.status, 10, fromConfig.stderr)
+    equal(JSON.parse(fromConfig.stdout).plan.envFile, join(configDir, 'serve.env'), 'config dir wins')
+
+    const explicit = join(f.dir, 'explicit.env')
+    writeFileSync(explicit, 'DSH_WFXM_CHANNEL=loopback\n', { mode: 0o600 })
+    const fromEnv = runUpdate(f, ['--archive', next.archive, '--sha256', next.checksum, '--json'], {
+      DSH_WFXM_CONFIG_DIR: configDir,
+      DSH_WFXM_ENV_FILE: explicit,
+    })
+    equal(fromEnv.status, 10, fromEnv.stderr)
+    equal(JSON.parse(fromEnv.stdout).plan.envFile, explicit, 'DSH_WFXM_ENV_FILE wins')
   })
 
   check('happy path switches current, keeps data and backup, prunes with --keep', () => {

@@ -30,6 +30,29 @@ export function userDataRoot(env = process.env) {
   return xdg ? resolve(xdg, 'dsh-wfxm') : join(homeDir(env), '.local', 'share', 'dsh-wfxm')
 }
 
+/**
+ * serve.env used by service/update/config/model. One discovery order for every
+ * command avoids "model finds it but service does not" surprises:
+ * `DSH_WFXM_ENV_FILE` → `DSH_WFXM_CONFIG_DIR/serve.env` → a checkout-local
+ * `.wfxm/serve.env` → `~/.config/dsh-wfxm/serve.env`. Returns null when no
+ * candidate exists, so callers can either fail or fall back to a write target.
+ */
+export function defaultEnvFile({ env = process.env, repoRoot = null } = {}) {
+  const explicit = env.DSH_WFXM_ENV_FILE?.trim()
+  if (explicit) return resolve(explicit)
+  const configDir = env.DSH_WFXM_CONFIG_DIR?.trim()
+  if (configDir) {
+    const candidate = join(resolve(configDir), 'serve.env')
+    if (existsSync(candidate)) return candidate
+  }
+  if (repoRoot !== null) {
+    const local = join(repoRoot, '.wfxm', 'serve.env')
+    if (existsSync(local)) return local
+  }
+  const user = join(userConfigDir(env), 'serve.env')
+  return existsSync(user) ? user : null
+}
+
 /** Update receipts/logs and the cached `update --check` result (docs/32 §4.2). */
 export function userStateRoot(env = process.env) {
   const explicit = env.DSH_WFXM_STATE_DIR?.trim()

@@ -13,6 +13,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -256,6 +257,26 @@ await check('daemon env drops LD_LIBRARY_PATH and SOCKS all_proxy', async () => 
   assert(seen.all_proxy === undefined, 'SOCKS all_proxy leaked')
   assert(seen.https_proxy === 'http://127.0.0.1:8080', 'https_proxy was not preserved')
   return 'scrubbed'
+})
+
+await check('serve.env discovery: DSH_WFXM_ENV_FILE then DSH_WFXM_CONFIG_DIR', async () => {
+  const { dataDir, envFile, env } = fixture('env-discovery')
+  const viaFile = { ...env, DSH_WFXM_ENV_FILE: envFile }
+  const started = run(['start', '--timeout', '15000'], viaFile)
+  assert(started.status === 0, `start via DSH_WFXM_ENV_FILE: ${started.stdout}${started.stderr}`)
+  const status = run(['status'], viaFile)
+  assert(status.status === 0 && existsSync(join(dataDir, 'serve.lock')),
+    `DSH_WFXM_ENV_FILE not picked up: ${status.stdout}${status.stderr}`)
+  run(['stop'], viaFile)
+
+  const configDir = join(dataDir, 'config')
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(join(configDir, 'serve.env'), readFileSync(envFile, 'utf8'))
+  const viaConfig = { ...env, DSH_WFXM_CONFIG_DIR: configDir, DSH_WFXM_ENV_FILE: '' }
+  const started2 = run(['start', '--timeout', '15000'], viaConfig)
+  assert(started2.status === 0, `start via DSH_WFXM_CONFIG_DIR: ${started2.stdout}${started2.stderr}`)
+  const stopped2 = run(['stop'], viaConfig)
+  assert(stopped2.status === 0, `stop via discovery: ${stopped2.stderr}`)
 })
 
 await check('stop without a running instance is a no-op', async () => {

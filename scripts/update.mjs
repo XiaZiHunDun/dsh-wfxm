@@ -2,7 +2,7 @@
 /**
  * Installed-release updater (docs/32 §4.2, slice S1).
  *
- *   dsh-wfxm update                     # read-only check; exit 2 = update available
+ *   dsh-wfxm update                     # read-only check; exit 10 = update available
  *   dsh-wfxm update --yes               # verify → backup → stop → switch → start
  *   dsh-wfxm update --archive <tar.gz> [--sha256 <file>] --yes
  *   dsh-wfxm update --restore-backup <tar.gz> --yes
@@ -14,14 +14,12 @@
  * back automatically — `--restore-backup` is an explicit operator command
  * (docs/32 §4.6).
  *
- * Exit codes: 0 no-op/success, 1 failure, 2 update available or missing --yes,
- * 3 another update holds the lock.
+ * Exit codes: 0 no-op/up to date, 1 failure, 2 usage/missing --yes,
+ * 3 another update holds the lock, 10 update available.
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  closeSync,
-  cpSync,
+import { closeSync, cpSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -36,18 +34,17 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
-import { defaultBackupDir, defaultDataDir, userStateRoot } from './lib/paths.mjs'
+import { defaultBackupDir, defaultDataDir, defaultEnvFile, userStateRoot } from './lib/paths.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
 
 const DEFAULT_REPO = 'XiaZiHunDun/dsh-wfxm'
 const VERSION_RE = /^\d{4}\.\d{2}\.\d{2}-\d+$/
-const EXIT_UPDATE_AVAILABLE = 2
+const EXIT_UPDATE_AVAILABLE = 10
 const EXIT_LOCKED = 3
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -68,7 +65,7 @@ function usage() {
   return [
     'usage: node scripts/update.mjs [options]',
     '',
-    '  (no flags)                    read-only check; exit 2 means an update is available',
+    '  (no flags)                    read-only check; exit 10 means an update is available',
     '  --yes                         execute the update (required for any change)',
     '  --check                       force read-only even when --yes is present',
     '  --to <version|latest>         target version (default latest)',
@@ -187,10 +184,7 @@ const currentRelease = readReleaseInfo(currentRoot)
 
 const envFile = option('env-file', null) !== null
   ? resolve(option('env-file'))
-  : (() => {
-      const user = join(homedir(), '.config', 'dsh-wfxm', 'serve.env')
-      return existsSync(user) ? user : null
-    })()
+  : defaultEnvFile({ env: process.env, repoRoot: currentRoot })
 const env = { ...loadEnvFile(envFile), ...process.env }
 delete env.LD_LIBRARY_PATH
 delete env.LD_PRELOAD
@@ -698,12 +692,29 @@ async function checkOnly() {
     updateAvailable: available,
     ...detail,
   }
+  const state = serviceState()
+  payload.plan = {
+    prefix,
+    layout,
+    envFile,
+    dataDir,
+    backupDir,
+    keep,
+    service: { running: state.running, supervised: state.supervised },
+    steps: ['resolve', 'verify', 'preflight', 'backup', 'stop', 'switch', 'doctor', 'start', 'health', 'prune', 'cleanup'],
+  }
   writeJson(checkPath, payload)
   if (json) {
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
   } else {
     logLine(`current ${current ?? 'unknown'} (${currentRoot})`)
     logLine(`target  ${latest} (${detail.source}${detail.repo ? ` ${detail.repo}` : ''})`)
+    logLine(`plan    ${prefix} (${layout}); keep ${keep}`)
+    logLine(`plan    env ${envFile ?? '(none; pass --env-file)'}`)
+    logLine(`plan    backup ${backupDir}`)
+    logLine(`plan    service ${state.running
+      ? `running${state.supervised ? ' (supervisor)' : ''}`
+      : 'stopped'}; steps ${payload.plan.steps.join(' → ')}`)
     logLine(available
       ? `update available: run \`dsh-wfxm update --yes\`${detail.source === 'archive' ? ` (or add --archive ${detail.archive})` : ''}`
       : `already up to date (${current})`)
