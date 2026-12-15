@@ -42,7 +42,7 @@ export function userDataRoot(env = process.env) {
  * `[root, dirname(root), dirname(dirname(root))]` (→ `<app>/config/serve.env`
  * or `<app>/../config/serve.env`), so a non-default install needs no `export`.
  */
-export function defaultEnvFile({ env = process.env, roots = [] } = {}) {
+export function defaultEnvFile({ env = process.env, roots = [], repoRoot = null } = {}) {
   const explicit = env.DSH_WFXM_ENV_FILE?.trim()
   if (explicit) return resolve(explicit)
   const configDir = env.DSH_WFXM_CONFIG_DIR?.trim()
@@ -50,7 +50,12 @@ export function defaultEnvFile({ env = process.env, roots = [] } = {}) {
     const candidate = join(resolve(configDir), 'serve.env')
     if (existsSync(candidate)) return candidate
   }
-  for (const root of roots) {
+  // `repoRoot` is the older single-root form; expand it so callers that still
+  // pass it also see the install.sh layout one and two levels up.
+  const searchRoots = repoRoot === null
+    ? roots
+    : [repoRoot, dirname(repoRoot), dirname(dirname(repoRoot)), ...roots]
+  for (const root of searchRoots) {
     if (!root) continue
     for (const candidate of [
       join(root, 'config', 'serve.env'),

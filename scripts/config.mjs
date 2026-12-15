@@ -370,8 +370,7 @@ async function apply() {
   const timeoutMs = Number(timeoutRaw)
   if (!Number.isFinite(timeoutMs) || timeoutMs < 5_000) throw new Error('--timeout must be >= 5000ms')
   const envFile = resolve(option('env-file',
-    defaultEnvFile({ env: process.env, repoRoot: moduleRoot })
-      ?? join(userConfigDir(process.env), 'serve.env')))
+    discoveredEnvFile() ?? join(userConfigDir(process.env), 'serve.env')))
   const env = { ...loadEnvFile(envFile), ...process.env }
   const read = readWfxmConfig({ file: resolveYaml(option('file'), env, envFile), env })
   if (!read.exists) {

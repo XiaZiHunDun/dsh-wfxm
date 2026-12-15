@@ -27,6 +27,7 @@ import {
   resolveWfxmConfig,
   validateWfxmConfig,
 } from './lib/wfxm-config.mjs'
+import { defaultConfigFile, defaultEnvFile } from './lib/paths.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const configScript = join(root, 'scripts', 'config.mjs')
@@ -358,6 +359,28 @@ try {
     assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=') === false, 'no legacy media key')
     assert(result.stdout.includes('MINIMAX_API_KEY=') === false, 'no secret value')
     assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')
+  })
+
+  check('install layout discovery: env then sibling yaml, root forms agree', () => {
+    const layout = temp('layout')
+    const app = join(layout, 'app')
+    const release = join(app, 'dsh-wfxm-1.0.0')
+    const configDir = join(layout, 'config')
+    mkdirSync(release, { recursive: true })
+    mkdirSync(configDir, { recursive: true })
+    const envFile = join(configDir, 'serve.env')
+    const yamlFile = join(configDir, 'wfxm.yaml')
+    writeFileSync(envFile, 'DSH_WFXM_CHANNEL=loopback\n')
+    writeFileSync(yamlFile, 'schemaVersion: 1\n')
+    const env = { HOME: join(layout, 'home'), DSH_WFXM_ENV_FILE: '', DSH_WFXM_CONFIG_DIR: '' }
+    const roots = [release, app, layout]
+    equal(defaultEnvFile({ env, roots }), envFile, 'roots find ../config/serve.env')
+    equal(defaultEnvFile({ env, repoRoot: release }), envFile, 'legacy repoRoot form')
+    equal(defaultConfigFile({ env, envFile }), yamlFile, 'yaml sits next to serve.env')
+    const local = join(app, 'config', 'serve.env')
+    mkdirSync(dirname(local), { recursive: true })
+    writeFileSync(local, 'DSH_WFXM_CHANNEL=loopback\n')
+    equal(defaultEnvFile({ env, roots }), local, 'app/config wins before ../config')
   })
 
   check('show discovers wfxm.yaml next to serve.env without --file', () => {
