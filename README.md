@@ -97,8 +97,8 @@ provider（MiniMax、OpenAI 兼容网关或 Gemini）；每组可以填不同的
 `agent-default-model` → 渲染 `serve.env` → 启动 supervisor → 打印一次性 `/bind <码>`。
 
 把 `/bind <码>` 发到机器人私聊即完成首次绑定（60 分钟有效，只保存哈希）。之后改配置：
-交互安装改 `~/.config/dsh-wfxm/wfxm.yaml`，env 安装改 `deploy.env`，改完都只需重跑一次
-`./install.sh`。
+编辑 `~/.config/dsh-wfxm/wfxm.yaml`（非交互安装也可改 `deploy.env` 后重跑一次 `./install.sh`），
+然后运行 `./dsh-wfxm restart` 即可生效。
 
 常用参数：`--no-start`（只装配置）、`--no-pair`（不生成配对码）、`--dry-run`（只校验并打印
 计划，不写文件）、`--json`（机器可读）、`--non-interactive`（CI / 容器，缺配置退出 2）、
@@ -120,7 +120,7 @@ provider（MiniMax、OpenAI 兼容网关或 Gemini）；每组可以填不同的
 `$DSH_HOME/.credentials.yaml`），然后 `./dsh-wfxm restart`。升级命令只切换 dsh-wfxm 版本，
 不读取也不修改模型配置。
 
-`update`/`service`/`config`/`model` 会自动按安装布局找 `serve.env`（含
+`update`/`service`/`config` 会自动按安装布局找 `serve.env`（含
 `<app>/../config/serve.env`），非默认安装也不需要 `export` 或每次手写 `--env-file`。
 
 ### 安装后自检（可选，不调用模型）

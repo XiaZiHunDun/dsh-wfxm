@@ -124,7 +124,7 @@ function applyEnv(dir, home, sequence = null) {
     'CUSTOM_KEY=keep-me',
     `DSH_WFXM_DATA_DIR=${dataDir}`,
     'DSH_WFXM_CHANNEL=loopback',
-    'DSH_WFXM_FOREGROUND=rule',
+    'DSH_WFXM_FOREGROUND=orchestrator',
     `DSH_WFXM_NODE_BIN=${process.execPath}`,
     `DSH_WFXM_DSH_BIN=${process.execPath}`,
     `DSH_WFXM_SERVE_ENTRY=${serveStub}`,
@@ -417,6 +417,8 @@ try {
     const text = readFileSync(envPath, 'utf8')
     assert(text.includes('CUSTOM_KEY=keep-me'), 'unrelated key preserved')
     assert(text.includes('DSH_WFXM_CHANNEL=loopback'), 'managed key rendered')
+    assert(text.includes('DSH_WFXM_FOREGROUND=rule'),
+      'yaml wins over the stale serve.env value')
     equal(report.models.applied.sort().join(','), 'headless,sdk', 'model roles applied')
     const sdkPatch = readFileSync(join(home, '.dsh', 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
     assert(/model: m/.test(sdkPatch), `sdk patch model: ${sdkPatch}`)

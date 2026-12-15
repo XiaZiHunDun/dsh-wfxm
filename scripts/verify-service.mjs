@@ -301,10 +301,14 @@ await check('restart applies wfxm.yaml first and refuses invalid yaml without st
   const cfgEnv = { ...env }
   const started = run(['start', '--env-file', envFile, '--timeout', '15000'], cfgEnv)
   assert(started.status === 0, `start: ${started.stdout}${started.stderr}`)
+  // A stale rendered value must not win over the edited yaml.
+  writeFileSync(envFile, `${readFileSync(envFile, 'utf8')}DSH_WFXM_FOREGROUND=orchestrator\n`)
   const restarted = run(['restart', '--env-file', envFile], cfgEnv)
   assert(restarted.status === 0, `restart: ${restarted.stdout}${restarted.stderr}`)
   assert(readFileSync(envFile, 'utf8').includes('DSH_WFXM_CHANNEL=loopback'),
     'restart must render wfxm.yaml into serve.env')
+  assert(readFileSync(envFile, 'utf8').includes('DSH_WFXM_FOREGROUND=rule'),
+    'restart must let yaml override the stale serve.env foreground')
   const sdkPatch = readFileSync(join(dshHome, 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
   assert(/model: m/.test(sdkPatch), `restart must apply models.*: ${sdkPatch}`)
 

@@ -91,6 +91,19 @@ const LEGACY_ENV_MAP = [
   ['media.understandModel', 'MINIMAX_UNDERSTAND_MODEL', 'DSH_WFXM_IMAGE_UNDERSTAND_MODEL'],
 ]
 
+/**
+ * Env for rendering: keep values for fields the yaml leaves out, but let every
+ * field written in the yaml win. Without this, re-rendering `serve.env` feeds
+ * its own old values back in and silently ignores yaml edits.
+ */
+export function envForRender(fileConfig, env = process.env) {
+  const out = { ...env }
+  for (const [field, key] of [...ENV_MAP, ...LEGACY_ENV_MAP]) {
+    if (getPath(fileConfig ?? {}, field) !== undefined) delete out[key]
+  }
+  return out
+}
+
 /** Deprecated keys present in `env`, with the generic replacement. */
 export function deprecatedEnvKeys(env = process.env) {
   const found = []

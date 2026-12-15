@@ -38,6 +38,7 @@ import {
   resolveWfxmConfig,
   stringifyWfxmConfig,
   validateWfxmConfig,
+  envForRender,
 } from './lib/wfxm-config.mjs'
 
 const args = process.argv.slice(2)
@@ -117,6 +118,13 @@ function resolveYaml(file, env, envFile) {
 function loadConfig(file, env, envFile = null) {
   const read = readWfxmConfig({ file: resolveYaml(file, env, envFile), env })
   const resolved = resolveWfxmConfig(read.fileConfig, { env })
+  return { ...read, resolved }
+}
+
+/** Same, but fields written in the yaml win over the matching env keys. */
+function loadConfigForRender(file, env, envFile = null) {
+  const read = readWfxmConfig({ file: resolveYaml(file, env, envFile), env })
+  const resolved = resolveWfxmConfig(read.fileConfig, { env: envForRender(read.fileConfig, env) })
   return { ...read, resolved }
 }
 
@@ -212,7 +220,10 @@ function render() {
   const envFileOption = option('env-file', null)
   const envFile = envFileOption !== null ? resolve(envFileOption) : discoveredEnvFile()
   const out = option('out', envFile ?? join(userConfigDir(process.env), 'serve.env'))
-  const { path, resolved } = loadConfig(option('file'), process.env, envFile)
+  // Fields the yaml sets win; the rest keep what serve.env already holds, so a
+  // partial yaml does not reset dataDir/channel to their defaults.
+  const env = { ...(envFile ? loadEnvFile(envFile) : {}), ...process.env }
+  const { resolved } = loadConfigForRender(option('file'), env, envFile)
   const values = renderWfxmEnv(resolved.config, { sources: resolved.sources })
   const keys = Object.keys(values)
 
@@ -222,7 +233,7 @@ function render() {
     return
   }
 
-  const written = writeServeEnv(option('file'), process.env, resolve(out), envFile)
+  const written = writeServeEnv(option('file'), env, resolve(out), envFile)
   if (written.backup !== null) console.log(`backup ${written.backup}`)
   console.log(`wrote  ${written.target} (0600)`)
   console.log(`keys   ${written.keys.join(', ')}`)
@@ -236,7 +247,7 @@ const SERVE_ENV_HEADER = [
 
 /** Render managed keys into `target`, keeping unrelated keys and a backup. */
 function writeServeEnv(file, env, target, envFileForYaml = target) {
-  const { path, resolved } = loadConfig(file, env, envFileForYaml)
+  const { path, resolved } = loadConfigForRender(file, env, envFileForYaml)
   if (!existsSync(path)) {
     fail(`未找到配置文件 ${path}；先运行 wfxm setup 或按 docs/31 手写 wfxm.yaml`, 2)
   }
@@ -376,6 +387,10 @@ async function apply() {
   if (!read.exists) {
     fail(`未找到配置文件 ${read.path}；先运行 wfxm setup 或按 docs/31 手写 wfxm.yaml`, 2)
   }
+  // `serve.env` is the output, not an input: a managed key it still holds must
+  // not pin the field the yaml now sets. Untouched fields keep their env value
+  // so things like dataDir still resolve for the running instance.
+  const renderEnv = envForRender(read.fileConfig, env)
   let report
   try {
     report = validateWfxmConfig(read.fileConfig, { env })
@@ -387,8 +402,8 @@ async function apply() {
     for (const error of report.errors) console.error(`  ${error.field}: ${error.message}`)
     fail(`配置校验失败（${report.errors.length} 项），未写入 serve.env`, 2)
   }
-  const { resolved } = loadConfig(option('file'), env, envFile)
-  const state = serviceState(env, resolved)
+  const { resolved } = loadConfig(option('file'), renderEnv, envFile)
+  const state = serviceState(renderEnv, resolved)
   const noRestart = has('no-restart')
   const keys = Object.keys(renderWfxmEnv(resolved.config, { sources: resolved.sources }))
   const plan = {
@@ -412,12 +427,12 @@ async function apply() {
   }
 
   const previous = existsSync(envFile) ? readFileSync(envFile, 'utf8') : null
-  const written = writeServeEnv(option('file'), env, envFile)
+  const written = writeServeEnv(option('file'), renderEnv, envFile)
   // Models are part of wfxm.yaml; applying them here keeps "edit config +
   // restart" as the only supported change path.
-  const dshHome = resolve(env.DSH_HOME?.trim()
+  const dshHome = resolve(renderEnv.DSH_HOME?.trim()
     || written.resolved.config.runtime?.dshHome
-    || join(env.HOME?.trim() || homedir(), '.dsh'))
+    || join(renderEnv.HOME?.trim() || homedir(), '.dsh'))
   let models
   try {
     models = applyModelRoles(written.resolved.config, { dshHome })
@@ -453,13 +468,13 @@ async function apply() {
 
   const since = Date.now()
   try {
-    restartService(env, envFile, timeoutMs)
-    summary.service.ms = await waitForReady(env, resolved, state.paths, since, timeoutMs)
+    restartService(renderEnv, envFile, timeoutMs)
+    summary.service.ms = await waitForReady(renderEnv, resolved, state.paths, since, timeoutMs)
     summary.service.ready = true
     if (!has('skip-doctor')) {
       const doctor = spawnSync(process.execPath, [
         join(moduleRoot, 'scripts', 'doctor.mjs'), '--json', '--env-file', envFile,
-      ], { cwd: moduleRoot, env, encoding: 'utf8', timeout: 600_000 })
+      ], { cwd: moduleRoot, env: renderEnv, encoding: 'utf8', timeout: 600_000 })
       let doctorReport = null
       try {
         doctorReport = JSON.parse(doctor.stdout)
@@ -483,7 +498,7 @@ async function apply() {
     summary.service.ready = false
     if (previous !== null) writePrivateFile(envFile, previous, { mode: 0o600 })
     try {
-      restartService(env, envFile, timeoutMs)
+      restartService(renderEnv, envFile, timeoutMs)
       summary.rolledBack = true
     } catch (restartError) {
       summary.error += `；旧配置重启失败：${restartError instanceof Error ? restartError.message : String(restartError)}`

@@ -671,9 +671,7 @@ function nextCommands(ctx) {
     commands.push('把安装末尾打印的 /bind <code> 发到机器人私聊，完成首次绑定')
     commands.push(`${join(ctx.root, 'dsh-wfxm')} status --env-file ${ctx.serveEnv}`)
   }
-  commands.push(ctx.interactive === true
-    ? `之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后重跑 ${rerunCommand(ctx)}`
-    : `之后改配置只需编辑 ${ctx.deployEnv} 并重跑 ${rerunCommand(ctx)}`)
+  commands.push(`之后改配置：编辑 ${join(ctx.configDir, 'wfxm.yaml')} 后运行 ${join(ctx.root, 'dsh-wfxm')} restart`)
   return commands
 }
 

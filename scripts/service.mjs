@@ -38,7 +38,7 @@ import { defaultConfigFile, defaultDataDir, defaultEnvFile, isReleaseCheckout, u
 import { loadEnvFile } from './lib/env-file.mjs'
 import { applyModelRoles, modelRoleWarnings } from './lib/model-roles.mjs'
 import { guardEpipe } from './lib/stdio.mjs'
-import { readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
+import { envForRender, readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 guardEpipe()
@@ -585,6 +585,9 @@ function applyConfigBeforeRestart() {
   const yamlFile = defaultConfigFile({ env, envFile })
   if (!existsSync(yamlFile)) return false
   const configScript = join(repoRoot, 'scripts', 'config.mjs')
+  // Hand the child the same merged env the service sees, so fields the yaml
+  // leaves out (dataDir, credentials) keep their current serve.env value while
+  // fields it does set win over a stale serve.env copy.
   const spawnOptions = { cwd: repoRoot, env, encoding: 'utf8', timeout: 120_000 }
   const valid = spawnSync(process.execPath,
     [configScript, 'validate', '--json', '--file', yamlFile], spawnOptions)
@@ -606,7 +609,7 @@ function applyConfigBeforeRestart() {
   // Applying them here keeps "edit config + restart" as the only path.
   try {
     const read = readWfxmConfig({ file: yamlFile, env })
-    const resolved = resolveWfxmConfig(read.fileConfig, { env, repoRoot })
+    const resolved = resolveWfxmConfig(read.fileConfig, { env: envForRender(read.fileConfig, env), repoRoot })
     const dshHome = resolve(env.DSH_HOME?.trim()
       || resolved.config.runtime?.dshHome
       || join(env.HOME?.trim() || homedir(), '.dsh'))
