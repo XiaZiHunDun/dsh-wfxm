@@ -9,7 +9,7 @@
  *
  *   node scripts/verify-update.mjs
  */
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   appendFileSync,
@@ -26,6 +26,8 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { download } from './lib/download.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const updateScript = join(root, 'scripts', 'update.mjs')
@@ -50,6 +52,17 @@ function equal(actual, expected, message) {
 function check(name, fn) {
   try {
     fn()
+    passed += 1
+    console.log(`PASS  ${name}`)
+  } catch (error) {
+    failed += 1
+    console.error(`FAIL  ${name}\n${error?.stack ?? error}`)
+  }
+}
+
+async function checkAsync(name, fn) {
+  try {
+    await fn()
     passed += 1
     console.log(`PASS  ${name}`)
   } catch (error) {
@@ -514,6 +527,57 @@ try {
     equal(releaseNames(f).join(','), '2026.12.03-1,2026.12.10-7,2026.12.11-1', 'current + 2 kept')
     assert(existsSync(join(f.dataDir, 'workspace', 'sentinel.txt')), 'data kept')
     return 'flat layout'
+  })
+
+  await checkAsync('download resumes a kept .part file and reports progress', async () => {
+    const dir = temp('download')
+    const size = 180 * 1024
+    const half = Math.floor(size / 2)
+    // The server runs in its own process: download() blocks on `spawnSync`,
+    // so an in-process server could never answer.
+    const serverScript = join(dir, 'server.mjs')
+    writeFileSync(serverScript, `
+import { createServer } from 'node:http'
+const payload = Buffer.alloc(${size})
+for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251
+createServer((request, response) => {
+  const match = /^bytes=(\\d+)-/.exec(request.headers.range ?? '')
+  const start = match === null ? 0 : Number(match[1])
+  response.writeHead(match === null ? 200 : 206, {
+    'content-length': payload.length - start,
+    connection: 'close',
+    ...(match === null ? {} : { 'content-range': \`bytes \${start}-\${payload.length - 1}/\${payload.length}\` }),
+  })
+  response.end(payload.subarray(start))
+}).listen(0, '127.0.0.1', function () { console.log(this.address().port) })
+`)
+    const child = spawn(process.execPath, [serverScript], { stdio: ['ignore', 'pipe', 'inherit'] })
+    try {
+      const port = await new Promise((done, reject) => {
+        const timer = setTimeout(() => reject(new Error('server did not start')), 15_000)
+        child.stdout.once('data', (chunk) => {
+          clearTimeout(timer)
+          done(String(chunk).trim())
+        })
+      })
+      const dest = join(dir, 'asset.bin')
+      const partFile = `${dest}.part`
+      const expected = Buffer.alloc(size)
+      for (let index = 0; index < expected.length; index += 1) expected[index] = index % 251
+      writeFileSync(partFile, expected.subarray(0, half), { mode: 0o600 })
+      const lines = []
+      await download(`http://127.0.0.1:${port}/asset.bin`, dest, {
+        label: 'asset.bin',
+        size,
+        log: (line) => lines.push(line),
+      })
+      assert(readFileSync(dest).equals(expected), 'resumed file matches the source bytes')
+      assert(!existsSync(partFile), 'partial file renamed away after success')
+      assert(lines[0].startsWith('downloading asset.bin'), `progress start: ${lines[0]}`)
+      assert(lines.at(-1).startsWith('downloaded asset.bin'), `progress end: ${lines.at(-1)}`)
+    } finally {
+      child.kill('SIGKILL')
+    }
   })
 } finally {
   for (const f of fixtures) {

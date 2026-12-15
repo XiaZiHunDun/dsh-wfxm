@@ -39,6 +39,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
+import { download, useCurl } from './lib/download.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { defaultBackupDir, defaultDataDir, defaultEnvFile, userStateRoot } from './lib/paths.mjs'
 import { guardEpipe } from './lib/stdio.mjs'
@@ -335,24 +336,6 @@ function acquireUpdateLock() {
   process.exit(EXIT_LOCKED)
 }
 
-const curlProbe = spawnSync('curl', ['--version'], { encoding: 'utf8', timeout: 10_000 })
-const useCurl = curlProbe.status === 0
-
-function curlFailure(result, url) {
-  const code = result.status
-  const reasons = {
-    6: 'cannot resolve host',
-    7: 'cannot connect',
-    22: 'HTTP error (missing asset or permission)',
-    28: 'timed out',
-    35: 'TLS handshake failed',
-    56: 'connection reset while receiving',
-  }
-  const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim().split('\n').slice(-3).join(' ').slice(-500)
-  const reason = code === null ? 'was killed' : `${code}${reasons[code] ? `, ${reasons[code]}` : ''}`
-  return new Error(`download failed (curl exit ${reason})${detail ? `: ${detail}` : ` for ${url}`}`)
-}
-
 /**
  * curl first: it honours HTTPS_PROXY/NO_PROXY and retries, while Node's fetch
  * ignores proxy env vars and otherwise stalls until the abort timeout.
@@ -409,41 +392,6 @@ async function fetchRelease(repo, to) {
   return { version, asset, checksum, manifest, notes: release.body ?? null }
 }
 
-async function download(url, dest, { label, size = null } = {}) {
-  const humanSize = size === null ? '' : ` (${(size / 1048576).toFixed(1)} MB)`
-  logLine(`downloading ${label ?? basename(dest)}${humanSize}`)
-  rmSync(dest, { force: true })
-  if (useCurl) {
-    const result = spawnSync('curl', [
-      '-fL', '--retry', '3', '--retry-delay', '2', '--connect-timeout', '20',
-      '--max-time', '1800', '-o', dest, url,
-    ], { encoding: 'utf8', timeout: 1_900_000, maxBuffer: 8 * 1024 * 1024 })
-    if (result.status !== 0) {
-      rmSync(dest, { force: true })
-      throw curlFailure(result, url)
-    }
-  } else {
-    const response = await fetch(url, {
-      headers: { 'user-agent': 'dsh-wfxm-update' },
-      signal: AbortSignal.timeout(1_800_000),
-    })
-    if (!response.ok) {
-      throw new Error(
-        `download failed: HTTP ${response.status}; if this host needs a proxy, install curl ` +
-          '(Node fetch ignores HTTPS_PROXY) or pass --archive',
-      )
-    }
-    writeFileSync(dest, Buffer.from(await response.arrayBuffer()), { mode: 0o600 })
-  }
-  const bytes = statSync(dest).size
-  if (size !== null && bytes !== size) {
-    rmSync(dest, { force: true })
-    throw new Error(`download truncated: expected ${size} bytes, got ${bytes}`)
-  }
-  logLine(`downloaded ${label ?? basename(dest)} (${(bytes / 1048576).toFixed(1)} MB)`)
-  return dest
-}
-
 async function resolveArchive() {
   const explicit = option('archive', null)
   if (explicit !== null) {
@@ -463,9 +411,13 @@ async function resolveArchive() {
   await download(release.asset.browser_download_url, archive, {
     label: release.asset.name,
     size: release.asset.size ?? null,
+    log: logLine,
   })
   if (checksum !== null) {
-    await download(release.checksum.browser_download_url, checksum, { label: release.checksum.name })
+    await download(release.checksum.browser_download_url, checksum, {
+      label: release.checksum.name,
+      log: logLine,
+    })
   }
   return { archive, checksum, version: release.version, source: 'github', repo }
 }
