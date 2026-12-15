@@ -41,6 +41,7 @@ import { fileURLToPath } from 'node:url'
 import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { defaultBackupDir, defaultDataDir, defaultEnvFile, userStateRoot } from './lib/paths.mjs'
+import { guardEpipe } from './lib/stdio.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
 
 const DEFAULT_REPO = 'XiaZiHunDun/dsh-wfxm'
@@ -50,6 +51,7 @@ const EXIT_LOCKED = 3
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
+guardEpipe()
 process.umask(0o077)
 
 function option(name, fallback = null) {

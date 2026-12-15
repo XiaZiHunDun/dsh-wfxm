@@ -34,12 +34,14 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
+import { defaultConfigFile, defaultDataDir, defaultEnvFile, isReleaseCheckout, userStateRoot } from './lib/paths.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { applyModelRoles, modelRoleWarnings } from './lib/model-roles.mjs'
-import { configFilePath, readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
+import { guardEpipe } from './lib/stdio.mjs'
+import { readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+guardEpipe()
 // Match the legacy unit's UMask=0077: lock/readiness/db files stay owner-only.
 process.umask(0o077)
 const args = process.argv.slice(2)
@@ -580,7 +582,7 @@ function usage() {
  */
 function applyConfigBeforeRestart() {
   if (args.includes('--no-config')) return false
-  const yamlFile = configFilePath(env)
+  const yamlFile = defaultConfigFile({ env, envFile })
   if (!existsSync(yamlFile)) return false
   const configScript = join(repoRoot, 'scripts', 'config.mjs')
   const spawnOptions = { cwd: repoRoot, env, encoding: 'utf8', timeout: 120_000 }

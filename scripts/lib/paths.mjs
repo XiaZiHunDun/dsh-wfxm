@@ -64,6 +64,23 @@ export function defaultEnvFile({ env = process.env, roots = [] } = {}) {
   return existsSync(user) ? user : null
 }
 
+/**
+ * `wfxm.yaml` that belongs to the discovered `serve.env`: install layouts keep
+ * both in the same directory (`/srv/wfxm/config/serve.env` + `wfxm.yaml`), so a
+ * deployment needs neither `DSH_WFXM_CONFIG_DIR` nor `--file`.
+ * Precedence: `DSH_WFXM_CONFIG_FILE` → sibling of the resolved env file →
+ * `DSH_WFXM_CONFIG_DIR`/XDG config dir.
+ */
+export function defaultConfigFile({ env = process.env, envFile = null } = {}) {
+  const explicit = env.DSH_WFXM_CONFIG_FILE?.trim()
+  if (explicit) return resolve(explicit)
+  if (envFile) {
+    const sibling = join(dirname(resolve(envFile)), 'wfxm.yaml')
+    if (existsSync(sibling)) return sibling
+  }
+  return join(userConfigDir(env), 'wfxm.yaml')
+}
+
 /** Update receipts/logs and the cached `update --check` result (docs/32 §4.2). */
 export function userStateRoot(env = process.env) {
   const explicit = env.DSH_WFXM_STATE_DIR?.trim()

@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -281,9 +281,7 @@ await check('serve.env discovery: DSH_WFXM_ENV_FILE then DSH_WFXM_CONFIG_DIR', a
 
 await check('restart applies wfxm.yaml first and refuses invalid yaml without stopping', async () => {
   const { dataDir, envFile, env } = fixture('restart-config')
-  const configDir = join(dataDir, 'config')
-  mkdirSync(configDir, { recursive: true })
-  const yamlFile = join(configDir, 'wfxm.yaml')
+  const yamlFile = join(dirname(envFile), 'wfxm.yaml')
   const dshHome = join(env.HOME, '.dsh')
   for (const profile of ['sdk', 'headless']) {
     const profileDir = join(dshHome, 'profiles', profile)
@@ -300,7 +298,7 @@ await check('restart applies wfxm.yaml first and refuses invalid yaml without st
     'models: { frontdesk: { provider: p, model: m } }',
     '',
   ].join('\n'))
-  const cfgEnv = { ...env, DSH_WFXM_CONFIG_DIR: configDir }
+  const cfgEnv = { ...env }
   const started = run(['start', '--env-file', envFile, '--timeout', '15000'], cfgEnv)
   assert(started.status === 0, `start: ${started.stdout}${started.stderr}`)
   const restarted = run(['restart', '--env-file', envFile], cfgEnv)

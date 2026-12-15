@@ -360,6 +360,19 @@ try {
     assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')
   })
 
+  check('show discovers wfxm.yaml next to serve.env without --file', () => {
+    const dir = temp('discover')
+    const home = join(dir, 'home')
+    mkdirSync(home, { recursive: true })
+    const yamlPath = writeYaml(dir, APPLY_YAML)
+    const { envPath, env } = applyEnv(dir, home)
+    const result = run(['show', '--json', '--env-file', envPath], env)
+    equal(result.status, 0, `show: ${result.stdout}${result.stderr}`)
+    const report = JSON.parse(result.stdout)
+    equal(report.file, yamlPath, 'yaml sibling of serve.env')
+    equal(report.ok, true, 'show ok')
+  })
+
   check('apply validates, renders and stops there when the service is not running', () => {
     const dir = temp('apply-static')
     const home = join(dir, 'home')
@@ -373,7 +386,7 @@ try {
     equal(JSON.parse(dry.stdout).dryRun, true, 'dry-run flag')
     equal(readFileSync(envPath, 'utf8'), before, 'dry-run writes nothing')
 
-    const result = run(['apply', '--file', yamlPath, '--env-file', envPath, '--json'], env)
+    const result = run(['apply', '--env-file', envPath, '--json'], env)
     equal(result.status, 0, `apply: ${result.stdout}${result.stderr}`)
     const report = JSON.parse(result.stdout)
     equal(report.service.restart, false, 'no restart without a service')

@@ -26,11 +26,11 @@ import { fileURLToPath } from 'node:url'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { updateServeEnvValues, writePrivateFile } from './lib/feishu-config.mjs'
 import { applyModelRoles, modelRoleWarnings } from './lib/model-roles.mjs'
-import { defaultEnvFile, userConfigDir } from './lib/paths.mjs'
+import { defaultConfigFile, defaultEnvFile, userConfigDir } from './lib/paths.mjs'
+import { guardEpipe } from './lib/stdio.mjs'
 import {
   WfxmConfigError,
   backupPathFor,
-  configFilePath,
   configFromEnv,
   maskWfxmConfig,
   readWfxmConfig,
@@ -43,6 +43,7 @@ import {
 const args = process.argv.slice(2)
 const command = args[0]
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+guardEpipe()
 
 function option(name, fallback = null) {
   const index = args.indexOf(`--${name}`)
@@ -102,16 +103,28 @@ function formatValue(value) {
   return String(value)
 }
 
-function loadConfig(file, env) {
-  const read = readWfxmConfig({ file, env })
+function discoveredEnvFile(env = process.env) {
+  return defaultEnvFile({
+    env,
+    roots: [moduleRoot, dirname(moduleRoot), dirname(dirname(moduleRoot))],
+  })
+}
+
+function resolveYaml(file, env, envFile) {
+  return file ?? defaultConfigFile({ env, envFile })
+}
+
+function loadConfig(file, env, envFile = null) {
+  const read = readWfxmConfig({ file: resolveYaml(file, env, envFile), env })
   const resolved = resolveWfxmConfig(read.fileConfig, { env })
   return { ...read, resolved }
 }
 
 function show() {
-  const envFile = option('env-file')
+  const envFileOption = option('env-file', null)
+  const envFile = envFileOption !== null ? resolve(envFileOption) : discoveredEnvFile()
   const env = { ...(envFile ? loadEnvFile(envFile) : {}), ...process.env }
-  const { path, exists, resolved } = loadConfig(option('file'), env)
+  const { path, exists, resolved } = loadConfig(option('file'), env, envFile)
   const { config, sources, roles, deprecated = [] } = resolved
   const masked = maskWfxmConfig(config)
 
@@ -148,7 +161,10 @@ function show() {
 
 function validate() {
   const env = { ...process.env }
-  const read = readWfxmConfig({ file: option('file'), env })
+  const read = readWfxmConfig({
+    file: resolveYaml(option('file'), env, discoveredEnvFile(env)),
+    env,
+  })
   if (!read.exists) {
     const report = {
       ok: false,
@@ -193,10 +209,10 @@ function emitValidation(report) {
 }
 
 function render() {
-  const out = option('out', option('env-file',
-    defaultEnvFile({ env: process.env, repoRoot: moduleRoot })
-      ?? join(userConfigDir(process.env), 'serve.env')))
-  const { path, resolved } = loadConfig(option('file'), process.env)
+  const envFileOption = option('env-file', null)
+  const envFile = envFileOption !== null ? resolve(envFileOption) : discoveredEnvFile()
+  const out = option('out', envFile ?? join(userConfigDir(process.env), 'serve.env'))
+  const { path, resolved } = loadConfig(option('file'), process.env, envFile)
   const values = renderWfxmEnv(resolved.config, { sources: resolved.sources })
   const keys = Object.keys(values)
 
@@ -206,7 +222,7 @@ function render() {
     return
   }
 
-  const written = writeServeEnv(option('file'), process.env, resolve(out))
+  const written = writeServeEnv(option('file'), process.env, resolve(out), envFile)
   if (written.backup !== null) console.log(`backup ${written.backup}`)
   console.log(`wrote  ${written.target} (0600)`)
   console.log(`keys   ${written.keys.join(', ')}`)
@@ -219,8 +235,8 @@ const SERVE_ENV_HEADER = [
 ].join('\n')
 
 /** Render managed keys into `target`, keeping unrelated keys and a backup. */
-function writeServeEnv(file, env, target) {
-  const { path, resolved } = loadConfig(file, env)
+function writeServeEnv(file, env, target, envFileForYaml = target) {
+  const { path, resolved } = loadConfig(file, env, envFileForYaml)
   if (!existsSync(path)) {
     fail(`未找到配置文件 ${path}；先运行 wfxm setup 或按 docs/31 手写 wfxm.yaml`, 2)
   }
@@ -357,7 +373,7 @@ async function apply() {
     defaultEnvFile({ env: process.env, repoRoot: moduleRoot })
       ?? join(userConfigDir(process.env), 'serve.env')))
   const env = { ...loadEnvFile(envFile), ...process.env }
-  const read = readWfxmConfig({ file: option('file'), env })
+  const read = readWfxmConfig({ file: resolveYaml(option('file'), env, envFile), env })
   if (!read.exists) {
     fail(`未找到配置文件 ${read.path}；先运行 wfxm setup 或按 docs/31 手写 wfxm.yaml`, 2)
   }
@@ -372,7 +388,7 @@ async function apply() {
     for (const error of report.errors) console.error(`  ${error.field}: ${error.message}`)
     fail(`配置校验失败（${report.errors.length} 项），未写入 serve.env`, 2)
   }
-  const { resolved } = loadConfig(option('file'), env)
+  const { resolved } = loadConfig(option('file'), env, envFile)
   const state = serviceState(env, resolved)
   const noRestart = has('no-restart')
   const keys = Object.keys(renderWfxmEnv(resolved.config, { sources: resolved.sources }))
@@ -479,12 +495,16 @@ async function apply() {
 }
 
 function renderYaml() {
-  const fromEnvRaw = option('from-env', option('env-file', join(userConfigDir(process.env), 'serve.env')))
+  const fromEnvRaw = option('from-env', option('env-file',
+    discoveredEnvFile() ?? join(userConfigDir(process.env), 'serve.env')))
   const targetRaw = option('out', null)
-  const file = resolve(option('file', targetRaw ?? configFilePath(process.env)))
+  const fromEnv = resolve(fromEnvRaw)
+  const file = resolve(option('file', targetRaw ?? defaultConfigFile({
+    env: process.env,
+    envFile: fromEnv,
+  })))
   const dryRun = has('dry-run')
   const force = has('force')
-  const fromEnv = resolve(fromEnvRaw)
 
   if (!existsSync(fromEnv)) fail(`--from-env not found: ${fromEnv}`)
   const env = { ...loadEnvFile(fromEnv), ...process.env }
