@@ -3259,6 +3259,21 @@ await check('CC presentation: taskResultDraft uses outcome for the title', () =>
     && legacy.title.includes('任务 CC-LEGACY 已取消')
 })
 
+await check('taskResultDraft keeps a dotted version in one piece', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_cc_version',
+    taskRef: 'CC-VER',
+    outcome: 'ready',
+    status: 'succeeded',
+    summary: 'v24.11.0',
+    evidenceLocator: 'dsh-session:s1',
+  })
+  const text = composeOutbound(draft).text
+  return draft.title === '任务 CC-VER 已完成。v24.11.0'
+    && text.includes('v24.11.0')
+    && !text.split('\n').includes('11.0')
+})
+
 await check('a repeated pump is deduplicated by receipt id', () => {
   const report = receiptRelay.pump()
   const db = new DatabaseConstructor(receiptPath, { readonly: true })

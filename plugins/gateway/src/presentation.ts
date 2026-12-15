@@ -367,8 +367,13 @@ export function shortTrace(traceId: string | null | undefined): string | null {
 }
 
 function firstSentence(text: string): string {
-  const match = /^[^。！？.!?\n]+[。！？.!?]?/.exec(text.trim())
-  return match === null ? text.trim() : match[0]
+  const trimmed = text.trim()
+  // ASCII terminators only end a sentence before whitespace/end-of-text, so a
+  // dotted version (`v24.11.0`) stays intact; CJK punctuation has no spacing.
+  const cjk = /^[^。！？\n]*[。！？]/.exec(trimmed)
+  const ascii = /^.*?[.!?](?=\s|$)/.exec(trimmed)
+  const match = cjk ?? ascii
+  return match === null ? trimmed : match[0]
 }
 
 /** Title = first sentence; remaining sentences/lines become candidate facts. */
@@ -381,7 +386,10 @@ function summaryParts(summary: string): { first: string; rest: string[] } {
   if (leftover !== '') rest.push(leftover)
   rest.push(...lines.slice(1))
   if (rest.length === 0) {
-    const sentences = lines[0]!.split(/(?<=[。！？.!?])\s*/).map((part) => part.trim()).filter(Boolean)
+    const sentences = lines[0]!
+      .split(/(?<=[。！？])\s*|(?<=[.!?])(?=\s|$)\s*/)
+      .map((part) => part.trim())
+      .filter(Boolean)
     rest.push(...sentences.slice(1))
   }
   return { first, rest }
