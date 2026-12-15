@@ -49,7 +49,7 @@ import {
 } from './lib/feishu-config.mjs'
 import { probeFeishuBot } from './lib/feishu-probe.mjs'
 import { ensureWorkspaceLinks } from './lib/packages.mjs'
-import { defaultDataDir, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
+import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
 import { parseServeConfig } from './lib/startup.mjs'
 
@@ -92,10 +92,10 @@ function parseArgs(argv) {
 
 function resolveEnvFile(options, root) {
   if (options.envFile !== null) return options.envFile
-  const local = join(root, '.wfxm', 'serve.env')
-  if (existsSync(local)) return local
-  const user = join(userConfigDir(process.env), 'serve.env')
-  return existsSync(user) ? user : null
+  // Same discovery order as update/service/config: an install layout keeps
+  // serve.env outside the code dir (`<app>/../config/serve.env`), so `doctor`
+  // must not fall back to ~/.config and misreport a healthy deployment.
+  return defaultEnvFile({ roots: [root, dirname(root), dirname(dirname(root))] })
 }
 
 export class DoctorReport {
@@ -722,7 +722,7 @@ async function main() {
       '  --json                machine-readable report; never includes credential values',
       '  --skip-startup-check  skip the real `serve.mjs --check` child process',
       '  --probe-feishu        read-only tenant token + bot info; no WS connection or messages',
-      '  --env-file <path>     defaults to .wfxm/serve.env then ~/.config/dsh-wfxm/serve.env',
+      '  --env-file <path>     defaults to the install layout, .wfxm/serve.env, then ~/.config/dsh-wfxm/serve.env',
     ].join('\n'))
     return 0
   }

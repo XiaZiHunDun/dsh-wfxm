@@ -404,6 +404,39 @@ exit 0
     assert(flat.remediation.includes('version: 1'), 'remediation names the missing header')
   })
 
+  check('install layout: doctor finds <app>/../config/serve.env without --env-file', () => {
+    const prefix = temp('install-layout')
+    const versionDir = join(prefix, 'app', 'dsh-wfxm-2026.12.14-22')
+    for (const path of ['scripts', 'plugins/host/lib', 'plugins/gateway/lib', 'plugins/tasks/lib',
+      'plugins/feishu/lib', 'plugins/orchestrator/lib']) {
+      mkdirSync(join(versionDir, path), { recursive: true })
+    }
+    mkdirSync(join(prefix, 'config'), { recursive: true })
+    mkdirSync(join(prefix, 'data'), { recursive: true })
+    writeFileSync(join(versionDir, 'package.json'), JSON.stringify({ name: 'fixture' }))
+    writeFileSync(join(versionDir, 'scripts', 'serve.mjs'), '')
+    writeFileSync(join(versionDir, 'scripts', 'build.mjs'), '')
+    for (const name of ['host', 'gateway', 'tasks', 'feishu', 'orchestrator']) {
+      writeFileSync(join(versionDir, 'plugins', name, 'lib', 'index.js'), 'export {}\n')
+    }
+    const dataDir = join(prefix, 'data')
+    writeFileSync(join(prefix, 'config', 'serve.env'), [
+      `DSH_WFXM_DATA_DIR=${dataDir}`,
+      'DSH_WFXM_CHANNEL=loopback',
+      'DSH_WFXM_FOREGROUND=rule',
+      '',
+    ].join('\n'), { mode: 0o600 })
+    const home = temp('layout-home')
+    const report = JSON.parse(runDoctor(['--json', '--skip-startup-check', '--root', versionDir], {
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DSH_BIN: dshStub,
+    }).stdout)
+    const dataDirs = report.checks.find((item) => item.id === 'data-dirs')
+    assert(dataDirs.status !== 'FAIL', `data-dirs: ${JSON.stringify(dataDirs)}`)
+    assert(dataDirs.detail.includes(dataDir), `data dir comes from the install layout: ${dataDirs.detail}`)
+  })
+
   check('rootless install: deploy-user → supervise start → status → stop in isolated HOME', () => {
     const home = temp('rootless-home')
     const deploy = spawnSync(process.execPath, [join(root, 'scripts', 'deploy-user.mjs'), '--home', home], {
