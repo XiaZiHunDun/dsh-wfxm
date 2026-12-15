@@ -529,7 +529,7 @@ try {
     return 'flat layout'
   })
 
-  await checkAsync('download resumes a kept .part file and reports progress', async () => {
+  await checkAsync('download resumes after a dropped transfer and reports progress', async () => {
     const dir = temp('download')
     const size = 180 * 1024
     const half = Math.floor(size / 2)
@@ -540,7 +540,15 @@ try {
 import { createServer } from 'node:http'
 const payload = Buffer.alloc(${size})
 for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251
+let dropped = false
 createServer((request, response) => {
+  if (!dropped) {
+    dropped = true
+    response.writeHead(200, { 'content-length': payload.length })
+    response.write(payload.subarray(0, ${half}))
+    setTimeout(() => response.destroy(), 20)
+    return
+  }
   const match = /^bytes=(\\d+)-/.exec(request.headers.range ?? '')
   const start = match === null ? 0 : Number(match[1])
   response.writeHead(match === null ? 200 : 206, {
@@ -564,7 +572,6 @@ createServer((request, response) => {
       const partFile = `${dest}.part`
       const expected = Buffer.alloc(size)
       for (let index = 0; index < expected.length; index += 1) expected[index] = index % 251
-      writeFileSync(partFile, expected.subarray(0, half), { mode: 0o600 })
       const lines = []
       await download(`http://127.0.0.1:${port}/asset.bin`, dest, {
         label: 'asset.bin',
@@ -574,6 +581,7 @@ createServer((request, response) => {
       assert(readFileSync(dest).equals(expected), 'resumed file matches the source bytes')
       assert(!existsSync(partFile), 'partial file renamed away after success')
       assert(lines[0].startsWith('downloading asset.bin'), `progress start: ${lines[0]}`)
+      assert(lines.some((line) => line.startsWith('resuming asset.bin')), `resume logged: ${lines.join(' | ')}`)
       assert(lines.at(-1).startsWith('downloaded asset.bin'), `progress end: ${lines.at(-1)}`)
     } finally {
       child.kill('SIGKILL')

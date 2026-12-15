@@ -1,22 +1,20 @@
 /**
  * Release asset download shared by `update` and its verification suite.
  *
- * curl first: it honours HTTPS_PROXY/NO_PROXY and retries, while Node's fetch
- * ignores proxy env vars and otherwise stalls until the abort timeout. Large
- * assets are written to `<dest>.part` and resumed (`curl -C -`), so one dropped
- * connection does not throw away a 130 MB transfer.
+ * curl first: it honours HTTPS_PROXY/NO_PROXY, while Node's fetch ignores proxy
+ * env vars and otherwise stalls until the abort timeout. Large assets are
+ * written to `<dest>.part` and resumed (`curl -C -`), so one dropped connection
+ * does not throw away a 130 MB transfer.
  */
 import { spawnSync } from 'node:child_process'
-import { renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 
 const curlProbe = spawnSync('curl', ['--version'], { encoding: 'utf8', timeout: 10_000 })
 export const useCurl = curlProbe.status === 0
-// `--retry-all-errors` exists since curl 7.71; keep older curl working.
-const curlHelp = useCurl
-  ? spawnSync('curl', ['--help', 'all'], { encoding: 'utf8', timeout: 10_000 })
-  : null
-const curlRetryAll = Boolean(curlHelp?.stdout?.includes('--retry-all-errors'))
+
+/** The asset loop retries by hand: curl's own --retry restarts a resumed file. */
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
 export function curlFailure(result, url) {
   const code = result.status
@@ -47,14 +45,23 @@ export async function download(url, dest, { label = null, size = null, log = () 
   const part = `${dest}.part`
   rmSync(dest, { force: true })
   if (useCurl) {
-    const result = spawnSync('curl', [
-      '-fL', '-C', '-', '--http1.1', '--retry', '5', '--retry-delay', '2',
-      ...(curlRetryAll ? ['--retry-all-errors'] : []),
-      '--connect-timeout', '20', '--max-time', '1800', '-o', part, url,
-    ], { encoding: 'utf8', timeout: 1_900_000, maxBuffer: 8 * 1024 * 1024 })
-    // On failure the .part file stays so the next run resumes instead of
-    // starting the whole asset again.
-    if (result.status !== 0) throw curlFailure(result, url)
+    const attempts = 5
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      const partial = existsSync(part) ? statSync(part).size : 0
+      if (partial > 0) {
+        log(`resuming ${name} at ${(partial / 1048576).toFixed(1)} MB (attempt ${attempt})`)
+      }
+      // No curl --retry/--retry-all-errors here: on a retry curl reopens the
+      // output file and can restart from byte 0. A fresh attempt re-reads the
+      // .part size, so `-C -` always continues where the last one stopped.
+      const result = spawnSync('curl', [
+        '-fL', '-C', '-', '--http1.1', '--connect-timeout', '20', '--max-time', '1800',
+        '-o', part, url,
+      ], { encoding: 'utf8', timeout: 1_900_000, maxBuffer: 8 * 1024 * 1024 })
+      if (result.status === 0) break
+      if (attempt === attempts) throw curlFailure(result, url)
+      sleepSync(2_000)
+    }
     renameSync(part, dest)
   } else {
     const response = await fetch(url, {
