@@ -9,7 +9,14 @@
  * The real archives are unpacked into a throwaway root and installed into a
  * throwaway HOME with a real `dsh`. Nothing here opens Feishu or calls a model:
  * the Feishu app is a fake id + local secret file, the foreground is `rule`, and
- * the channel is `loopback`. `--old-runtime` adds a cross-version data drill:
+ * the channel is `loopback`.
+ *
+ * The gate covers the operator paths that touch a release archive:
+ * fresh install → doctor in the install layout (no `--env-file`) → pair →
+ * service start/restart → `config apply` moving `runtime.dataDir` (old instance
+ * stopped, new one still supervised) → backup → restore drill.
+ *
+ * `--old-runtime` adds a cross-version data drill:
  * old install → pairing + workspace file → new `upgrade --apply` closed loop
  * (backup/drill → doctor → start → health) → stop → offline --check on the
  * upgraded data.
@@ -32,6 +39,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
+import { readWfxmConfig, stringifyWfxmConfig } from './lib/wfxm-config.mjs'
 
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -86,10 +94,10 @@ function must(condition, id, detail) {
   if (!condition) throw new Error(`${id}: ${detail}`)
 }
 
-function run(command, commandArgs, { cwd = work, env = {}, input = null, timeout = 600_000 } = {}) {
+function run(command, commandArgs, { cwd = work, env = {}, input = null, timeout = 600_000, replaceEnv = false } = {}) {
   return spawnSync(command, commandArgs, {
     cwd,
-    env: { ...process.env, ...env },
+    env: replaceEnv ? env : { ...process.env, ...env },
     encoding: 'utf8',
     timeout,
     input,
@@ -131,6 +139,37 @@ function homeEnv(home) {
     DSH_HOME: join(home, '.dsh'),
     XDG_CONFIG_HOME: join(home, '.config'),
     XDG_DATA_HOME: join(home, '.local', 'share'),
+  }
+}
+
+/**
+ * Child env for checks whose point is "the archive's own env file decides".
+ * `parseServeConfig` merges process.env over the file, so a DSH_WFXM_* variable
+ * exported by the caller (often a dev box) would mask the behaviour under test.
+ */
+function isolatedEnv(home, extra = {}) {
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (key === 'HOME' || key.startsWith('DSH_') || key.startsWith('XDG_')) delete env[key]
+  }
+  return { ...env, ...homeEnv(home), ...extra }
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
   }
 }
 
@@ -200,6 +239,99 @@ function provision(rootDir, home, label) {
     : installLegacy(rootDir, home, label)
 }
 
+/**
+ * `install.sh --release` keeps `serve.env` next to the unpacked app dir
+ * (`<app>/config/serve.env`), not in ~/.config. Doctor must find it without
+ * `--env-file`; falling back to ~/.config silently misreports data dirs
+ * (regression fixed in v2026.12.14-26).
+ */
+function smokeLayoutDoctor(rootDir) {
+  const appDir = dirname(rootDir)
+  const layoutEnv = join(appDir, 'config', 'serve.env')
+  const dataDir = join(work, 'layout-data')
+  mkdirSync(join(appDir, 'config'), { recursive: true })
+  writeFileSync(layoutEnv, [
+    `DSH_WFXM_DATA_DIR=${dataDir}`,
+    'DSH_WFXM_CHANNEL=loopback',
+    'DSH_WFXM_FOREGROUND=rule',
+    '',
+  ].join('\n'), { mode: 0o600 })
+  const home = join(work, 'layout-home')
+  mkdirSync(home, { recursive: true })
+  const result = node(rootDir, 'doctor.mjs', ['--json', '--skip-startup-check'], {
+    cwd: rootDir,
+    env: isolatedEnv(home),
+    replaceEnv: true,
+  })
+  let report = null
+  try {
+    report = JSON.parse(result.stdout)
+  } catch {
+    // reported below
+  }
+  must(report?.envFile === layoutEnv, 'runtime-layout-env-discovery',
+    `doctor resolved ${report?.envFile ?? '(no report)'} instead of ${layoutEnv}: ${(result.stderr || '').slice(-400)}`)
+  const dataDirs = report?.checks?.find((item) => item.id === 'data-dirs')
+  must(Boolean(dataDirs) && dataDirs.status !== 'FAIL' && String(dataDirs.detail).includes(dataDir),
+    'runtime-layout-doctor', JSON.stringify(dataDirs ?? (result.stderr || result.stdout).slice(-400)))
+}
+
+/**
+ * `config apply` is the only supported change path. Moving `runtime.dataDir`
+ * must stop the instance still bound to the old dir and keep the new one under
+ * the supervisor: two live writers against one configuration is the failure
+ * this guards (docs/16 §六).
+ */
+function smokeConfigChange(rootDir, installed) {
+  const yamlPath = join(installed.configDir, 'wfxm.yaml')
+  must(existsSync(yamlPath), 'runtime-config-yaml', `setup seeded ${yamlPath}`)
+  const oldLock = readJson(join(installed.dataDir, 'serve.lock'))
+  const oldSupervisor = readJson(join(installed.dataDir, 'supervisor.json'))
+  must(pidAlive(oldLock?.pid), 'runtime-config-old-instance',
+    `no live serve.lock in ${installed.dataDir}: ${JSON.stringify(oldLock)}`)
+
+  const newDataDir = join(work, 'runtime-data-moved')
+  mkdirSync(newDataDir, { recursive: true })
+  const read = readWfxmConfig({ file: yamlPath, env: process.env })
+  const config = read.fileConfig
+  // Same offline channel the smoke env uses; the yaml wins after render, so the
+  // restarted service must stay on loopback/rule instead of waiting for Feishu.
+  config.runtime = {
+    ...(config.runtime ?? {}),
+    dataDir: newDataDir,
+    channel: 'loopback',
+    foreground: 'rule',
+  }
+  writeFileSync(yamlPath, stringifyWfxmConfig(config), { mode: 0o600 })
+
+  const env = isolatedEnv(installed.home, { DSH_WFXM_CHANNEL: 'loopback', DSH_WFXM_FOREGROUND: 'rule' })
+  const apply = node(rootDir, 'config.mjs', [
+    'apply', '--file', yamlPath, '--env-file', installed.envFile, '--skip-doctor', '--json',
+  ], { env, replaceEnv: true, timeout: 900_000 })
+  let report = null
+  try {
+    report = JSON.parse(apply.stdout)
+  } catch {
+    // reported below
+  }
+  must(apply.status === 0 && report?.ok === true && report?.service?.ready === true,
+    'runtime-config-apply', `exit ${apply.status}: ${(apply.stderr || apply.stdout).slice(-600)}`)
+  must(pidAlive(oldLock?.pid) === false, 'runtime-config-no-dual-instance',
+    `old serve pid ${oldLock?.pid} is still alive`)
+  must(oldSupervisor === null || pidAlive(oldSupervisor.pid) === false,
+    'runtime-config-old-supervisor', `old supervisor ${oldSupervisor?.pid} is still alive`)
+  const newLock = readJson(join(newDataDir, 'serve.lock'))
+  must(pidAlive(newLock?.pid), 'runtime-config-new-instance', `no live serve.lock in ${newDataDir}`)
+  const newSupervisor = readJson(join(newDataDir, 'supervisor.json'))
+  must(pidAlive(newSupervisor?.pid), 'runtime-config-supervised', 'new instance is not supervised')
+
+  const status = node(rootDir, 'service.mjs', ['status', '--env-file', installed.envFile], { env, replaceEnv: true })
+  must(status.status === 0 && /running/i.test(status.stdout) && /supervisor/i.test(status.stdout),
+    'runtime-config-status', status.stdout.trim().slice(0, 300))
+  must(loadEnvFile(installed.envFile).DSH_WFXM_DATA_DIR === newDataDir, 'runtime-config-serve-env',
+    'serve.env still points at the old data dir')
+}
+
 function smokeRuntime(archive) {
   const rootDir = unpack(archive, 'runtime')
   const home = join(work, 'runtime-home')
@@ -221,9 +353,11 @@ function smokeRuntime(archive) {
     must(running.status === 0 && /running/i.test(running.stdout), 'runtime-service-status', running.stdout.trim())
     const restart = node(rootDir, 'service.mjs', ['restart', '--env-file', installed.envFile], { env, timeout: 180_000 })
     must(restart.status === 0, 'runtime-service-restart', `exit ${restart.status}`)
+    smokeConfigChange(rootDir, installed)
   } finally {
     node(rootDir, 'service.mjs', ['stop', '--env-file', installed.envFile], { env, timeout: 120_000 })
   }
+  smokeLayoutDoctor(rootDir)
 
   const backupDir = join(work, 'backups')
   const backup = node(rootDir, 'backup.mjs', [

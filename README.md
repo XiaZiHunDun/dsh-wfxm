@@ -353,6 +353,12 @@ node scripts/verify-all.mjs --ci
 需要完整本机能力时运行 `node scripts/verify-all.mjs`；`live` 仅在显式设置
 `DSH_WFXM_VERIFY_LIVE=1` 时执行。新验证脚本必须注册到 `scripts/verify-all.mjs`。
 
+部署路径由 `ci.yml` 的 `deploy` job 单独守：构建 runtime 归档 → 安装 → 安装布局 `doctor`
+→ 服务起停 → `config apply` 改 `dataDir`（不许双活）→ 备份/恢复 → 用上一版已发布 runtime
+做升级演练（push/PR 都跑；没有已发布资产时 warning 跳过）。每天一次的 `schedule` 只跑这个
+job，用来发现 runner 镜像、pinned dsh 与 pnpm 的漂移。详见
+[部署手册 §12.194](docs/16-部署与运行.md)。
+
 项目结构、架构契约和历史决策：
 
 - [文档索引](docs/README.md)

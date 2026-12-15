@@ -5,6 +5,10 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # Nightly drift check: only the deploy job runs, so a moved runner image, a
+  # retagged pinned dsh or a pnpm change shows up before a release tag does.
+  schedule:
+    - cron: '17 18 * * *'
 
 permissions:
   contents: read
@@ -15,6 +19,9 @@ concurrency:
 
 jobs:
   verify:
+    # The scheduled run exists for the deploy gate; the unit matrix only runs
+    # on push/PR so a nightly drift check stays cheap (docs/16 §12.28).
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -97,13 +104,34 @@ jobs:
           node scripts/release-artifact.mjs runtime \
             --version "$(date -u +%Y.%m.%d)-0" --commit "$GITHUB_SHA" --out artifacts/release
 
-      - name: Deploy smoke (archive → install → pair → service → backup → restore)
+      # The upgrade path used to be verified only on tags. Pulling the newest
+      # published runtime gives push/PR the same cross-version drill; without a
+      # Release the step warns and the smoke still covers install/service.
+      - name: Fetch the previous runtime for the upgrade drill
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/old
+          previous=$(gh release list --limit 20 --json tagName --jq '.[].tagName' \
+            | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
+          if [ -n "${previous}" ]; then
+            gh release download "${previous}" --pattern '*-runtime.tar.gz' --dir artifacts/old \
+              || echo "::warning::no previous runtime asset for ${previous}"
+          else
+            echo "::warning::no published Release yet; the upgrade drill is skipped"
+          fi
+          echo "OLD_RUNTIME=$(ls artifacts/old/*-runtime.tar.gz 2>/dev/null | head -1 || true)" >> "$GITHUB_ENV"
+
+      - name: Deploy smoke (archive → install → config change → upgrade → backup → restore)
         shell: bash
         run: |
           set -euo pipefail
           runtime=$(ls artifacts/release/*-runtime.tar.gz | head -1)
-          node scripts/verify-release-install.mjs \
-            --runtime "$runtime" --json --work "$RUNNER_TEMP/deploy-smoke" \
+          args=(--runtime "$runtime" --json --work "$RUNNER_TEMP/deploy-smoke")
+          if [ -n "${OLD_RUNTIME:-}" ]; then args+=(--old-runtime "$OLD_RUNTIME"); fi
+          node scripts/verify-release-install.mjs "${args[@]}" \
             | tee artifacts/release/deploy-smoke.json
 
       - name: Install through the shell wrapper with an env file
