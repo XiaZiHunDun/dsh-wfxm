@@ -1,15 +1,26 @@
 /**
- * Model-facing media tools (docs/17 §4.1): `image_understand` / `image_generate`.
+ * Model-facing media tools (docs/17 §4.1): `image_understand` / `image_generate`
+ * / `docs_extract`.
  *
  * Risk and port are mandatory at registration, same rule as ①/⑤. Generation is
  * R1 because it writes a file and spends provider credit; understanding is R0
- * (read-only, the provider call returns text only).
+ * (read-only: text in, text out, no file and no network). PDF extraction stays
+ * R0 as well: it only reads the original PDF, and the scan fallback renders page
+ * images into a temporary directory that is deleted before the call returns.
  */
 
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GatewayStore } from '@dsh-wfxm/gateway'
 import { errorCodeOf } from './client.js'
+import {
+  DOCS_MODES,
+  DOCS_OCR_MODES,
+  runDocsExtract,
+  validateDocsArgs,
+  type DocsExtractResult,
+  type DocsUnderstander,
+} from './docs.js'
 import { generateImage } from './generate.js'
 import {
   ASPECT_RATIOS,
@@ -24,6 +35,7 @@ import { understandImage } from './understand.js'
 export const MEDIA_TOOL_RISK = {
   image_understand: 'R0',
   image_generate: 'R1',
+  docs_extract: 'R0',
 } as const satisfies Record<string, 'R0' | 'R1'>
 
 export const MEDIA_TOOL_PORT = 'Media'
@@ -47,6 +59,8 @@ export interface MediaToolsDeps {
   readonly now?: () => Date
   readonly fetchImpl?: typeof fetch
   readonly sleep?: (ms: number) => Promise<void>
+  /** 扫描件 OCR 用的读图入口；默认 `understandImage`，测试可注入。 */
+  readonly understand?: DocsUnderstander
 }
 
 const FILE_SCHEMA = {
@@ -78,6 +92,53 @@ const GENERATE_SCHEMA = {
     failedCount: { type: 'integer', required: true },
   },
 } as const
+
+const DOCS_TABLE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    page: { type: 'integer', required: true },
+    rows: {
+      type: 'array',
+      required: true,
+      items: { type: 'array', items: { type: 'string' } },
+    },
+  },
+} as const
+
+const DOCS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', required: true },
+    pages: { type: 'integer', required: true },
+    tables: { type: 'array', required: true, items: DOCS_TABLE_SCHEMA },
+    text: { type: 'string', required: true },
+    truncated: { type: 'boolean', required: true },
+    ocrPages: { type: 'array', required: true, items: { type: 'integer' } },
+    ocrError: { type: 'string', required: true },
+  },
+} as const
+
+/** 一行摘要 + 表格预览；空表分两种说法：只取正文，或真没识别到（可能是扫描件）。 */
+function renderDocs(args: { mode?: string }, value: DocsExtractResult): string {
+  const rows = value.tables.reduce((sum, table) => sum + table.rows.length, 0)
+  const head = value.tables.length > 0
+    ? `PDF：${value.pages} 页，${value.tables.length} 个表格（共 ${rows} 行）`
+    : args.mode === 'text'
+      ? `PDF：${value.pages} 页（只取正文）`
+      : `PDF：${value.pages} 页，未识别到表格（可能是扫描件）`
+  let first = value.truncated ? `${head}；已截断` : head
+  if (value.ocrPages.length > 0) first += `；OCR ${value.ocrPages.length} 页`
+  if (value.ocrError !== '') first += '；部分页 OCR 失败'
+  const lines = [first]
+  for (const table of value.tables) {
+    lines.push(`第 ${table.page} 页：`)
+    for (const row of table.rows) lines.push(row.join(' | '))
+  }
+  if (value.text !== '') lines.push('正文：', value.text)
+  return lines.join('\n')
+}
 
 function quotaRemaining(deps: MediaToolsDeps, units: number, now: Date): void {
   const limit = deps.config.dailyUnits
@@ -294,6 +355,42 @@ export function registerMediaTools(ctx: ContextLike, deps: MediaToolsDeps): void
         outboxIds,
         failedCount: result.failedCount,
       }
+    },
+  }))
+
+  register(defineTool({
+    name: 'docs_extract',
+    description: 'Read-only PDF text/table extraction. Does not write files. Scanned pages fall back to OCR through the vision model (max 3 pages by default); pass ocr:"off" to skip.',
+    parameters: {
+      path: {
+        type: 'string',
+        required: true,
+        description: 'Absolute path to one local PDF under attachments / mail-attachments / data dir / ~/.dsh (max 20 MiB).',
+      },
+      mode: {
+        type: 'string',
+        enum: [...DOCS_MODES],
+        description: 'both (default), tables only, or text only.',
+      },
+      maxPages: { type: 'integer', description: 'Pages to read, 1-50. Defaults to 20.' },
+      maxRows: { type: 'integer', description: 'Table rows across all tables, 1-500. Defaults to 100.' },
+      ocr: {
+        type: 'string',
+        enum: [...DOCS_OCR_MODES],
+        description: 'auto (default) reads pages without a text layer through the vision model; off skips OCR.',
+      },
+      maxOcrPages: { type: 'integer', description: 'Pages rendered for OCR, 1-10. Defaults to 3.' },
+    },
+    output: {
+      schema: DOCS_SCHEMA,
+      render: (args, value) => [{ type: 'text', text: renderDocs(args, value) }],
+    },
+    async execute(args) {
+      const request = validateDocsArgs(args)
+      return runDocsExtract(request, {
+        config: deps.config,
+        ...(deps.understand === undefined ? {} : { understand: deps.understand }),
+      })
     },
   }))
 }

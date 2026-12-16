@@ -17,6 +17,21 @@ import { readMediaConfig, type MediaMode } from './model.js'
 import { createMediaStore } from './store.js'
 import { registerMediaTools } from './tools.js'
 
+export {
+  DOCS_MAX_BYTES,
+  DOCS_MAX_PAGES,
+  DOCS_MAX_ROWS,
+  DOCS_MODES,
+  resolveDocsRoots,
+  runDocsExtract,
+  validateDocsArgs,
+  validateDocsPath,
+  type DocsExtractRequest,
+  type DocsExtractResult,
+  type DocsTable,
+} from './docs.js'
+export { MEDIA_TOOL_PORT, MEDIA_TOOL_RISK } from './tools.js'
+
 export const name = 'dsh-wfxm-media'
 
 export const inject = ['tools']

@@ -8,6 +8,7 @@
   "files": [
     "lib",
     "migrations",
+    "scripts/pdf-extract.py",
     "cordis.patch.yml"
   ],
   "dsh": {

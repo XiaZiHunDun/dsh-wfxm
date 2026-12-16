@@ -112,8 +112,8 @@ check('L0: 每个 P 行都挂了已登记的能力 id', () => cases
   .filter((row) => row.tier === 'P')
   .every((row) => typeof row.capability === 'string' && CAPABILITIES.has(row.capability)))
 
-check('L0: 分布为 A=41 / T=81 / P=27 / X=1', () => tiers.A === 41
-  && tiers.T === 81 && tiers.P === 27 && tiers.X === 1)
+check('L0: 分布为 A=41 / T=83 / P=25 / X=1', () => tiers.A === 41
+  && tiers.T === 83 && tiers.P === 25 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 

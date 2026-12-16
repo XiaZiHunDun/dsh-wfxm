@@ -49,7 +49,7 @@
     { "id": "L45", "domain": "life/reminder", "tier": "A", "input": "提醒我每月5号还信用卡。", "expect": { "action": "reminder-created", "note": "desk:reminder-create", "repeat": "monthly" } },
     { "id": "L46", "domain": "life/finance", "tier": "T", "input": "帮我看看订阅服务有哪些，哪些可以取消。" },
     { "id": "L47", "domain": "life/finance", "tier": "A", "input": "我预算3000元买电脑，帮我列选择标准。" },
-    { "id": "L48", "domain": "life/finance", "tier": "P", "capability": "finance.ledger", "input": "把这张收据信息记到账本：金额、日期、商户。" },
+    { "id": "L48", "domain": "life/finance", "tier": "T", "input": "把这张收据信息记到账本：金额、日期、商户。" },
     { "id": "L49", "domain": "life/finance", "tier": "T", "input": "我上周打车花了多少？和再上周比呢？" },
     { "id": "L50", "domain": "life/finance", "tier": "A", "input": "设置本月娱乐预算800元，超支时提醒。", "expect": { "action": "budget-set", "note": "desk:budget-set" } },
     { "id": "L51", "domain": "life/finance", "tier": "T", "input": "帮我生成这个月的消费报告，按周对比。" },
@@ -90,7 +90,7 @@
     { "id": "L86", "domain": "life/study", "tier": "A", "input": "把这段文字润色得更正式。" },
     { "id": "L87", "domain": "life/study", "tier": "A", "input": "帮我准备明天面试的3个常见问题和回答思路。" },
     { "id": "L88", "domain": "life/calendar", "tier": "T", "input": "根据我的日历，找两小时专注时间写方案。" },
-    { "id": "L89", "domain": "life/study", "tier": "P", "capability": "docs.extract", "input": "把这份PDF里的表格转成清单。" },
+    { "id": "L89", "domain": "life/study", "tier": "T", "input": "把这份PDF里的表格转成清单。" },
     { "id": "L90", "domain": "life/study", "tier": "A", "input": "帮我对比两个方案优缺点，用表格呈现。" },
 
     { "id": "D91", "domain": "dev/plan", "tier": "T", "input": "根据我口述的需求，生成用户故事、验收标准和需要澄清的问题。" },

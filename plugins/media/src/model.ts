@@ -50,6 +50,8 @@ export type MediaErrorCode =
   | 'content-blocked'
   | 'invalid-image'
   | 'invalid-input'
+  // Slice S-AB: 只读 PDF 抽取的 20 MiB 上限（不是输入格式错，值得单独区分）。
+  | 'too-large'
   | 'daily-limit'
   | 'provider-error'
   | 'storage-error'
