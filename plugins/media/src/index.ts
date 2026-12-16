@@ -31,6 +31,22 @@ export {
   type DocsTable,
 } from './docs.js'
 export { MEDIA_TOOL_PORT, MEDIA_TOOL_RISK } from './tools.js'
+export {
+  WEATHER_DEFAULT_DAYS,
+  WEATHER_MAX_DAYS,
+  WEATHER_MAX_LOCATION_CHARS,
+  airCategoryOf,
+  geocode,
+  validateWeatherArgs,
+  weatherAir,
+  weatherForecast,
+  weatherTextOf,
+  type GeoPlace,
+  type WeatherAirResult,
+  type WeatherDay,
+  type WeatherForecastResult,
+  type WeatherRequest,
+} from './weather.js'
 
 export const name = 'dsh-wfxm-media'
 

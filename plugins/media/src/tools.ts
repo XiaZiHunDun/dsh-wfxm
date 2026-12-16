@@ -1,12 +1,17 @@
 /**
  * Model-facing media tools (docs/17 §4.1): `image_understand` / `image_generate`
- * / `docs_extract`.
+ * / `docs_extract` / `weather_forecast` / `weather_air`.
  *
  * Risk and port are mandatory at registration, same rule as ①/⑤. Generation is
  * R1 because it writes a file and spends provider credit; understanding is R0
  * (read-only: text in, text out, no file and no network). PDF extraction stays
  * R0 as well: it only reads the original PDF, and the scan fallback renders page
  * images into a temporary directory that is deleted before the call returns.
+ *
+ * Slice S-AD: the two weather tools are R0 too — they only read Open-Meteo
+ * (no key), write nothing and never book/remind. They live in this bundle only
+ * because it is already mounted in every profile; the tool names are the
+ * contract, the package is not.
  */
 
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -31,11 +36,20 @@ import {
 } from './model.js'
 import type { MediaStore } from './store.js'
 import { understandImage } from './understand.js'
+import {
+  validateWeatherArgs,
+  weatherAir,
+  weatherForecast,
+  type WeatherAirResult,
+  type WeatherForecastResult,
+} from './weather.js'
 
 export const MEDIA_TOOL_RISK = {
   image_understand: 'R0',
   image_generate: 'R1',
   docs_extract: 'R0',
+  weather_forecast: 'R0',
+  weather_air: 'R0',
 } as const satisfies Record<string, 'R0' | 'R1'>
 
 export const MEDIA_TOOL_PORT = 'Media'
@@ -57,6 +71,7 @@ export interface MediaToolsDeps {
   readonly gateway?: GatewayStore | null
   readonly only?: readonly string[]
   readonly now?: () => Date
+  /** 图片与天气共用；测试注入，生产缺省用全局 `fetch`。 */
   readonly fetchImpl?: typeof fetch
   readonly sleep?: (ms: number) => Promise<void>
   /** 扫描件 OCR 用的读图入口；默认 `understandImage`，测试可注入。 */
@@ -120,6 +135,61 @@ const DOCS_SCHEMA = {
   },
 } as const
 
+const WEATHER_DAY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    date: { type: 'string', required: true },
+    weather: { type: 'string', required: true },
+    precipProbability: { type: 'integer', required: true },
+    tempMax: { type: 'number', required: true },
+    tempMin: { type: 'number', required: true },
+    precipitationMm: { type: 'number', required: true },
+  },
+} as const
+
+const WEATHER_FORECAST_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    location: { type: 'string', required: true },
+    latitude: { type: 'number', required: true },
+    longitude: { type: 'number', required: true },
+    days: { type: 'array', required: true, items: WEATHER_DAY_SCHEMA },
+  },
+} as const
+
+const WEATHER_AIR_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    location: { type: 'string', required: true },
+    latitude: { type: 'number', required: true },
+    longitude: { type: 'number', required: true },
+    pm25: { type: 'number', required: true },
+    pm10: { type: 'number', required: true },
+    usAqi: { type: 'integer', required: true },
+    category: { type: 'string', required: true },
+    advice: { type: 'string', required: true },
+  },
+} as const
+
+/** 每行一天：`北京：12-18 晴，降水概率 10%`。 */
+function renderWeatherForecast(value: WeatherForecastResult): string {
+  return value.days
+    .map((day) => {
+      const date = day.date.length >= 10 ? day.date.slice(5) : day.date
+      const weather = day.weather === '' ? date : `${date} ${day.weather}`
+      return `${value.location}：${weather}，降水概率 ${day.precipProbability}%`
+    })
+    .join('\n')
+}
+
+/** `北京：PM2.5 32，US AQI 58（良）；适合开窗通风`。 */
+function renderWeatherAir(value: WeatherAirResult): string {
+  return `${value.location}：PM2.5 ${value.pm25}，US AQI ${value.usAqi}（${value.category}）；${value.advice}`
+}
+
 /** 一行摘要 + 表格预览；空表分两种说法：只取正文，或真没识别到（可能是扫描件）。 */
 function renderDocs(args: { mode?: string }, value: DocsExtractResult): string {
   const rows = value.tables.reduce((sum, table) => sum + table.rows.length, 0)
@@ -139,7 +209,6 @@ function renderDocs(args: { mode?: string }, value: DocsExtractResult): string {
   if (value.text !== '') lines.push('正文：', value.text)
   return lines.join('\n')
 }
-
 function quotaRemaining(deps: MediaToolsDeps, units: number, now: Date): void {
   const limit = deps.config.dailyUnits
   if (limit <= 0) return
@@ -391,6 +460,39 @@ export function registerMediaTools(ctx: ContextLike, deps: MediaToolsDeps): void
         config: deps.config,
         ...(deps.understand === undefined ? {} : { understand: deps.understand }),
       })
+    },
+  }))
+
+  register(defineTool({
+    name: 'weather_forecast',
+    description: 'Read-only daily weather forecast via Open-Meteo. No booking, no reminders, no writes.',
+    parameters: {
+      location: { type: 'string', required: true, description: '城市名，例如「北京」；1..30 字。' },
+      days: { type: 'integer', description: '预报天数 1-7，默认 3。' },
+    },
+    output: {
+      schema: WEATHER_FORECAST_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: renderWeatherForecast(value) }],
+    },
+    async execute(args) {
+      const request = validateWeatherArgs(args)
+      return weatherForecast(request, deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl })
+    },
+  }))
+
+  register(defineTool({
+    name: 'weather_air',
+    description: 'Read-only current air quality via Open-Meteo. No writes.',
+    parameters: {
+      location: { type: 'string', required: true, description: '城市名，例如「北京」；1..30 字。' },
+    },
+    output: {
+      schema: WEATHER_AIR_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: renderWeatherAir(value) }],
+    },
+    async execute(args) {
+      const request = validateWeatherArgs({ location: args.location })
+      return weatherAir(request, deps.fetchImpl === undefined ? {} : { fetchImpl: deps.fetchImpl })
     },
   }))
 }

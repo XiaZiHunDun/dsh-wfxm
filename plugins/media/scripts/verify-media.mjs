@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * docs/25 H-5 / H-6 + Slice S-AB / S-AC: image understanding, generation, PDF
- * text/table extraction and scanned-page OCR fallback.
+ * docs/25 H-5 / H-6 + Slice S-AB / S-AC / S-AD: image understanding, generation,
+ * PDF text/table extraction with scanned-page OCR fallback, and the read-only
+ * Open-Meteo weather / air-quality calls.
  *
  * Every image case uses an injected fetch; no MiniMax key and no network are
- * needed. The PDF cases build a hand-written one-page PDF and call the real
+ * needed. The weather cases inject a fake fetch too, so the gate never leaves
+ * the box. The PDF cases build a hand-written one-page PDF and call the real
  * `python3` + `pdfplumber`; the OCR cases render a real picture-only PDF with
  * Pillow + `pypdfium2` and inject a fake `understand`, so no vision call leaves
  * the box. Missing Python libraries print SKIP instead of failing, so the
@@ -56,6 +58,14 @@ import {
 } from '../lib/providers.js'
 import { createMediaStore } from '../lib/store.js'
 import { MEDIA_TOOL_RISK, registerMediaTools } from '../lib/tools.js'
+import {
+  airCategoryOf,
+  geocode,
+  validateWeatherArgs,
+  weatherAir,
+  weatherForecast,
+  weatherTextOf,
+} from '../lib/weather.js'
 import { apply, name as pluginName } from '../lib/index.js'
 
 let pass = 0
@@ -889,6 +899,195 @@ await check('docs_extract 单页 OCR 失败不推翻已抽到的正文', async (
     && result.tables.length === 0
     && result.ocrError.includes('第2页')
     && result.ocrError.includes('视觉模型超时')
+})
+
+// ---- Slice S-AD: 天气与空气质量（Open-Meteo 只读） -----------------------------------
+
+const GEO_FIXTURE = {
+  results: [{
+    id: 1816670,
+    name: '北京',
+    latitude: 39.9075,
+    longitude: 116.3972,
+    admin1: '北京市',
+    country: '中国',
+  }],
+}
+
+/** 七天固定样本：0 晴、2 多云、61 雨、71 雪、80 阵雨、95 雷雨、45 雾。 */
+const FORECAST_FIXTURE = {
+  latitude: 39.9075,
+  longitude: 116.3972,
+  timezone: 'Asia/Shanghai',
+  daily: {
+    time: [
+      '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21',
+      '2026-12-22', '2026-12-23', '2026-12-24',
+    ],
+    weather_code: [0, 2, 61, 71, 80, 95, 45],
+    temperature_2m_max: [5.4, 4, 3.2, 0, 6, 8.6, 2],
+    temperature_2m_min: [-3.1, -2, -1.4, -8, 1, 2.2, -4],
+    precipitation_probability_max: [10, 20, 80, 60, 40, 90, 5],
+    precipitation_sum: [0, 0, 4.2, 1.5, 0.3, 12, 0],
+  },
+}
+
+/** 按 URL 分派的假天气服务：地理编码 / 逐日预报 / 空气质量。 */
+function weatherFetch(overrides = {}) {
+  return fakeFetch((url) => {
+    const text = String(url)
+    if (text.includes('geocoding')) return overrides.geo ?? jsonResponse(GEO_FIXTURE)
+    if (text.includes('air-quality')) {
+      return overrides.air ?? jsonResponse({ current: { pm2_5: 32, pm10: 58, us_aqi: 58 } })
+    }
+    return overrides.forecast ?? jsonResponse(FORECAST_FIXTURE)
+  })
+}
+
+await check('weather_forecast 城市 → 地理编码 + 3 天预报（WMO 中文映射）', async () => {
+  const fetchImpl = weatherFetch()
+  const result = await weatherForecast({ location: ' 北京 ' }, { fetchImpl })
+  const [geoCall, forecastCall] = fetchImpl.calls
+  const geo = new URL(geoCall.url)
+  return result.location === '北京'
+    && result.latitude === 39.9075
+    && result.longitude === 116.3972
+    && result.days.length === 3
+    && result.days[0].date === '2026-12-18'
+    && result.days[0].weather === '晴'
+    && result.days[1].weather === '多云'
+    && result.days[2].weather === '雨'
+    && result.days[0].precipProbability === 10
+    && result.days[0].tempMax === 5.4
+    && result.days[0].tempMin === -3.1
+    && result.days[0].precipitationMm === 0
+    && geo.searchParams.get('name') === '北京'
+    && geo.searchParams.get('count') === '1'
+    && geo.searchParams.get('language') === 'zh'
+    && geo.searchParams.get('format') === 'json'
+    && forecastCall.url.includes('forecast_days=3')
+    && forecastCall.url.includes('timezone=Asia%2FShanghai')
+    && new URL(forecastCall.url).searchParams.get('daily').includes('precipitation_probability_max')
+    && weatherTextOf(45) === '雾'
+    && weatherTextOf(48) === '雾'
+    && weatherTextOf(57) === '毛毛雨'
+    && weatherTextOf(67) === '雨'
+    && weatherTextOf(77) === '雪'
+    && weatherTextOf(82) === '阵雨'
+    && weatherTextOf(86) === '阵雪'
+    && weatherTextOf(99) === '雷雨'
+    && weatherTextOf(7) === '未知'
+})
+
+await check('weather_forecast 天数边界：1 与 7 可用，0 / 8 拒绝', async () => {
+  const oneFetch = weatherFetch()
+  const one = await weatherForecast({ location: '北京', days: 1 }, { fetchImpl: oneFetch })
+  const sevenFetch = weatherFetch()
+  const seven = await weatherForecast({ location: '北京', days: 7 }, { fetchImpl: sevenFetch })
+  const fallback = validateWeatherArgs({ location: '北京' })
+  const rejected = await expectCode('invalid-input', () => weatherForecast(
+    { location: '北京', days: 0 },
+    { fetchImpl: weatherFetch() },
+  ))
+    && await expectCode('invalid-input', () => weatherForecast(
+      { location: '北京', days: 8 },
+      { fetchImpl: weatherFetch() },
+    ))
+    && await expectCode('invalid-input', () => weatherForecast(
+      { location: '北京', days: 2.5 },
+      { fetchImpl: weatherFetch() },
+    ))
+  return one.days.length === 1
+    && oneFetch.calls[1].url.includes('forecast_days=1')
+    && seven.days.length === 7
+    && seven.days[6].weather === '雾'
+    && sevenFetch.calls[1].url.includes('forecast_days=7')
+    && fallback.days === 3
+    && rejected
+})
+
+await check('weather 城市找不到 → invalid-input', async () => {
+  const empty = await expectCode('invalid-input', () => geocode(
+    '不存在的地方',
+    { fetchImpl: fakeFetch(() => jsonResponse({ results: [] })) },
+  ))
+  const missing = await expectCode('invalid-input', () => weatherForecast(
+    { location: '不存在的地方' },
+    { fetchImpl: fakeFetch(() => jsonResponse({ generationtime_ms: 0.1 })) },
+  ))
+  const blank = await expectCode('invalid-input', () => weatherForecast(
+    { location: '   ' },
+    { fetchImpl: weatherFetch() },
+  ))
+  return empty && missing && blank
+})
+
+await check('weather HTTP 500 与非 JSON → provider-error', async () => {
+  const geoOk = await expectCode('provider-error', () => weatherForecast(
+    { location: '北京' },
+    { fetchImpl: weatherFetch({ forecast: jsonResponse({ reason: 'boom' }, 500) }) },
+  ))
+  const geoBad = await expectCode('provider-error', () => geocode(
+    '北京',
+    { fetchImpl: fakeFetch(() => jsonResponse({ reason: 'boom' }, 500)) },
+  ))
+  const notJson = await expectCode('provider-error', () => weatherAir(
+    { location: '北京' },
+    { fetchImpl: weatherFetch({ air: new Response('<html>bad gateway</html>', { status: 200 }) }) },
+  ))
+  return geoOk && geoBad && notJson
+})
+
+await check('weather_air 按 PM2.5 分级：32 优、160 重度污染', async () => {
+  const clean = await weatherAir({ location: '北京' }, { fetchImpl: weatherFetch() })
+  const dirty = await weatherAir(
+    { location: '北京' },
+    { fetchImpl: weatherFetch({ air: jsonResponse({ current: { pm2_5: 160, pm10: 210, us_aqi: 205 } }) }) },
+  )
+  return clean.category === '优'
+    && clean.advice === '适合开窗通风'
+    && clean.pm25 === 32
+    && clean.usAqi === 58
+    && dirty.category === '重度污染'
+    && dirty.advice === '建议关窗、减少户外活动'
+    && airCategoryOf(35).category === '优'
+    && airCategoryOf(75).category === '良'
+    && airCategoryOf(115).category === '轻度污染'
+    && airCategoryOf(150).category === '中度污染'
+    && airCategoryOf(150).advice === '建议关窗、减少户外活动'
+    && airCategoryOf(250).category === '重度污染'
+    && airCategoryOf(251).category === '严重污染'
+    && airCategoryOf(80).advice === '敏感人群减少户外活动'
+})
+
+await check('weather 工具面：R0 风险、全 required 输出与 render 文案', async () => {
+  const store = createMediaStore(':memory:')
+  const tools = captureTools({ config: config(), store, fetchImpl: weatherFetch() })
+  const forecastTool = tools.get('weather_forecast')
+  const airTool = tools.get('weather_air')
+  const forecast = await forecastTool.execute({ location: '北京' })
+  const air = await airTool.execute({ location: '北京' })
+  const forecastText = forecastTool.output.render({}, forecast)[0].text
+  const airText = airTool.output.render({}, air)[0].text
+  const ok = MEDIA_TOOL_RISK.weather_forecast === 'R0'
+    && MEDIA_TOOL_RISK.weather_air === 'R0'
+    && forecastTool.description
+      === 'Read-only daily weather forecast via Open-Meteo. No booking, no reminders, no writes.'
+    && airTool.description === 'Read-only current air quality via Open-Meteo. No writes.'
+    && forecastTool.parameters.required.join(',') === 'location'
+    && airTool.parameters.required.join(',') === 'location'
+    && forecastTool.output.schema.additionalProperties === false
+    && forecastTool.output.schema.required.join(',') === 'location,latitude,longitude,days'
+    && forecastTool.output.schema.properties.days.items.required.join(',')
+      === 'date,weather,precipProbability,tempMax,tempMin,precipitationMm'
+    && airTool.output.schema.required.join(',')
+      === 'location,latitude,longitude,pm25,pm10,usAqi,category,advice'
+    && forecastText.split('\n').length === 3
+    && forecastText.split('\n')[0] === '北京：12-18 晴，降水概率 10%'
+    && forecastText.split('\n')[2] === '北京：12-20 雨，降水概率 80%'
+    && airText === '北京：PM2.5 32，US AQI 58（优）；适合开窗通风'
+  store.close()
+  return ok
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)
