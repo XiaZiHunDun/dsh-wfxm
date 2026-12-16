@@ -2,22 +2,32 @@
  * Prompt for the front-desk decision run (docs/23 §三 / spec Slice CA §4).
  *
  * The model sees one message plus the *minimum* context needed to classify it:
- * the project name (already resolved by ①), the live task on this thread and a
- * short tail of the conversation. It never sees tools (except the
- * status/control seam), history beyond the tail, or the repository (AR25 / #11).
+ * the project (already resolved by ①), the live tasks on this thread, the last
+ * receipt, an unconfirmed ack, and a short tail of the conversation. It never
+ * sees tools (except the status/control seam), history beyond the tail, or the
+ * repository (AR25 / #11).
  *
  * Slice CA: the output contract is exactly seven actions —
  * `answer / ack / ask / accept / attach / ignore / stop`. Reminders, todos,
  * mail-todo extraction and calendar reads no longer appear here at all: they are
  * S1 rule atoms and never reach the model.
+ *
+ * Slice S-B (docs/33 §4.4): the volatile tail is a `ContextPack`
+ * (`context-pack.ts`) with declared budgets and a trim trace. The stable prefix
+ * still comes from `prompt-prefix.ts` and is byte-identical across turns.
  */
 
+import {
+  buildContextPack,
+  type ContextBlockId,
+  type ConversationTurn,
+  type LiveTaskView,
+  type MemoryFactView,
+  type ReceiptView,
+} from './context-pack.js'
 import { stablePrefixLines } from './prompt-prefix.js'
 
-export interface ConversationTurn {
-  role: 'user' | 'assistant'
-  text: string
-}
+export type { ConversationTurn, LiveTaskView, MemoryFactView, ReceiptView } from './context-pack.js'
 
 /** @deprecated Slice CA: 提醒列表不再注入提示词，仅为兼容旧调用保留。 */
 export interface ReminderPromptItem {
@@ -32,8 +42,22 @@ export interface DecisionContextInput {
   text: string
   /** Project resolved by ① for this chat, if any. */
   projectName?: string | null
-  /** Live task subscribed on the same thread (status in ⑤'s live set). */
-  liveTask?: { id: string; status: string; intent: string } | null
+  /** Resolved project id; the pack shows only its short form. */
+  projectId?: string | null
+  /**
+   * Live tasks on the same thread (status in ⑤'s live set), newest first. The
+   * pack keeps two: one task can no longer answer "那两个任务哪个好了".
+   */
+  liveTasks?: readonly LiveTaskView[]
+  /** The last receipt this thread received, if any (docs/33 G6). */
+  receipt?: ReceiptView | null
+  /** The previous turn's `ack` the owner never confirmed (docs/33 G5). */
+  pendingAck?: string | null
+  /**
+   * Slice S-E (docs/33 §4.5): read-only facts recalled by the host. Empty /
+   * absent renders the explicit "本次无长期记忆" line; the pack never guesses.
+   */
+  facts?: readonly MemoryFactView[] | null
   /**
    * Recent turns of this thread, oldest first (① `threadHistory`). This is what
    * makes a follow-up ("那它现在呢？", "改成只统计 /var") decidable; it is not
@@ -62,9 +86,11 @@ export interface DecisionContextInput {
   turnId?: string
 }
 
-const MAX_CONTEXT_INTENT = 120
-const MAX_HISTORY_TURNS = 8
-const MAX_HISTORY_CHARS = 220
+/** The prompt plus the blocks the pack had to trim (docs/33 §4.4). */
+export interface DecisionPromptTrace {
+  prompt: string
+  trimmed: readonly ContextBlockId[]
+}
 
 const TIME_ZONE = 'Asia/Shanghai'
 
@@ -84,22 +110,12 @@ function formatNow(when: Date): string {
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`
 }
 
-function clip(text: string, max: number): string {
-  const trimmed = text.replace(/\s+/g, ' ').trim()
-  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
-}
-
-export function buildDecisionPrompt(context: DecisionContextInput): string {
-  const project = context.projectName === null || context.projectName === undefined || context.projectName.trim() === ''
-    ? '（无）'
-    : clip(context.projectName, 60)
-  const live = context.liveTask === null || context.liveTask === undefined
-    ? '（无）'
-    : `${context.liveTask.status} / ${clip(context.liveTask.intent, MAX_CONTEXT_INTENT)}`
-  const history = (context.history ?? [])
-    .filter((turn) => turn.text.trim() !== '')
-    .slice(-MAX_HISTORY_TURNS)
-    .map((turn) => `${turn.role === 'user' ? '用户' : '助手'}：${clip(turn.text, MAX_HISTORY_CHARS)}`)
+/**
+ * Slice S-B: the tail, with the blocks that were trimmed. The caller records
+ * them in the outcome note (`context:trimmed:<block>`) so the audit can explain
+ * why the model saw less than the thread contained.
+ */
+export function buildDecisionPromptTrace(context: DecisionContextInput): DecisionPromptTrace {
   const toolsEnabled = context.toolsEnabled === true
   const writeToolsEnabled = context.writeToolsEnabled === true && context.turnId !== undefined && context.turnId !== ''
   const mediaToolsEnabled = context.mediaToolsEnabled === true
@@ -123,18 +139,33 @@ export function buildDecisionPrompt(context: DecisionContextInput): string {
         `上面的 <turnId> 用这个值：${ticketUses.join('；')}。`,
       ]
 
-  return [
-    ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled),
-    '',
-    `项目：${project}`,
-    `同线程进行中的任务：${live}`,
-    `当前时间：${formatNow(context.now ?? new Date())}（${TIME_ZONE}）`,
-    ...history.length === 0 ? [] : ['', '最近对话（旧→新）：', ...history],
-    '',
-    '消息：',
-    '"""',
-    context.text.trim(),
-    '"""',
-    ...ticket,
-  ].join('\n')
+  const pack = buildContextPack({
+    projectName: context.projectName ?? null,
+    projectId: context.projectId ?? null,
+    liveTasks: context.liveTasks ?? [],
+    receipt: context.receipt ?? null,
+    pendingAck: context.pendingAck ?? null,
+    facts: context.facts ?? [],
+    history: context.history ?? [],
+    timeLine: `当前时间：${formatNow(context.now ?? new Date())}（${TIME_ZONE}）`,
+  })
+
+  return {
+    prompt: [
+      ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled),
+      '',
+      ...pack.lines,
+      '',
+      '消息：',
+      '"""',
+      context.text.trim(),
+      '"""',
+      ...ticket,
+    ].join('\n'),
+    trimmed: pack.trimmed,
+  }
+}
+
+export function buildDecisionPrompt(context: DecisionContextInput): string {
+  return buildDecisionPromptTrace(context).prompt
 }

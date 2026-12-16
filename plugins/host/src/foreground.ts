@@ -82,6 +82,8 @@ export interface ForegroundInput {
   text: string | null
   /** Recent turns of this thread (旧→新), assembled by the host. */
   history?: readonly { role: 'user' | 'assistant'; text: string }[]
+  /** Slice S-B: the previous `ack` the owner has not answered yet, if any. */
+  pendingAck?: string | null
 }
 
 export type ForegroundHandler = (

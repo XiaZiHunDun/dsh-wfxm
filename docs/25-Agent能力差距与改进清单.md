@@ -48,7 +48,7 @@
 
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
 |---|---|---|---|---|---|
-| A-1 | 资产清单与版本化 | **已落地（2026-12-02）**：[prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts) 注册 `frontdesk.decision` / `frontdesk.persona`（`id + version + sha256`），[verify-prompt-assets.mjs](../scripts/verify-prompt-assets.mjs) 连同 `AGENTS.md` 一起锁定 manifest；模型决策把 `frontdesk.decision@N:hash12` 写进 `route_decisions.prompt_version`，启动日志打印全部 stamp | 已完成 | P0（完成） | 审计可按版本回查；改文案不升版本则 `prompt-assets` 套件失败 |
+| A-1 | 资产清单与版本化 | **已落地（2026-12-02，2026-12-16 升级为块级）**：[prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts) 注册 persona 与六个提示块（`frontdesk.identity` / `data-layer` / `contract` / `rules` / `tools` / `media`，各带 `id + version + sha256`），[verify-prompt-assets.mjs](../scripts/verify-prompt-assets.mjs) 连同 `AGENTS.md` 一起锁定 manifest（`assets` + `blocks` 两段）；模型决策把组合戳 `fd:1+data:1+contract:1+rules:1+tools:1+media:1` 写进 `route_decisions.prompt_version`，启动日志打印全部 stamp | 已完成 | P0（完成） | 审计可按「哪个块、哪一版」回查；改某块文案不升该块版本则 `prompt-assets` 套件失败 |
 | A-2 | AGENTS.md 体积 | **已落地（2026-12-02）**：127 KB → 9.8 KB；§4 历史明细迁到 [26](26-现状与切片变更记录.md)，只保留当前状态摘要；交付命令与逐片清单拆到 [`.agents/skills/slice-delivery/SKILL.md`](../.agents/skills/slice-delivery/SKILL.md) 按需加载 | 已完成 | P0（完成） | 静态注入从 127 KB 降到 9.8 KB；agent-instructions 不再触发 64 KB 截断 |
 | A-3 | 工具描述单一真源 | **已落地（2026-12-02）**：[verify-tool-manifest.mjs](../scripts/verify-tool-manifest.mjs) 静态汇总 `defineTool` 与 `*_TOOL_RISK`，要求 name / description / parameters / risk 四件齐全、名字全局唯一；`node scripts/tools.mjs` 打印运行清单 | 已完成 | P1（完成） | 门禁 9 例；缺任一项即失败 |
 | A-4 | 本仓 MVP skill | **已落地（2026-12-02）**：`.agents/skills/` 下新增 `release` / `service-triage` / `log-forensics` / `code-review` 四个项目级 skill，dsh `skill-filesystem` 按 `project-agents` 根发现 | 已完成 | P1（完成） | `verify-skills` 21 例：目录/frontmatter/工具名登记校验 |
@@ -267,3 +267,4 @@
 | 2026-12-03 | 修复 `host` 未透传 `workerOptions.dailyTokenBudget`（日预算门禁此前从未生效）；host 82 例；release 14 |
 | 2026-12-03 | 手机口语修复：正文点名唯一项目（「fieldtest 那个…」）压过粘性并写粘性，多项目点名不猜、回复锚点优先；「先停一下/停一下/先停」纳入整句 stop 别名；gateway 168 例 |
 | 2026-12-11 | 真机验证四项缺陷的修复：① 风险分级读「owner 原话 + 模型意图」双文本并认全角标点（写入 `/etc/…` 不再被判 R1 直跑、审批卡按预期出现）；② R1 无判据且执行器 `toolCalls=0` 拒绝 `succeeded`；③ 看图优先 `read_image` 原生多模态，`image_understand` 降为兜底（提示词资产 v3）；④ `waiting_input` 任务只吸收「补充」，无关新请求落回前台提示先回答或停止 |
+| 2026-12-16 | A-1 升级为块级版本化（docs/33 S-C）：提示拆 `fd` / `data` / `contract` / `rules` / `tools` / `media` 六块，各带 `id + version + sha256`；`route_decisions.prompt_version` 改记组合戳 `fd:1+data:1+contract:1+rules:1+tools:1+media:1`；manifest 增 `blocks` 段，`verify-prompt-assets` 逐块比对；原整份 `frontdesk.decision` 资产退役 |

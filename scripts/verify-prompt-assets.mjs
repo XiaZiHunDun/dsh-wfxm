@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 /**
- * Prompt-asset drift gate (docs/25 A-1).
+ * Prompt-asset drift gate (docs/25 A-1 / docs/33 §4.1, slice S-C).
  *
  * Natural-language assets are code: a wording change alters model behavior even
- * when no TypeScript file changes. This suite pins each asset to
- * `id + version + sha256` in `plugins/orchestrator/assets/prompt-assets.json` so
- * the version recorded in `route_decisions.prompt_version` always maps back to
- * one exact text.
+ * when no TypeScript file changes. This suite pins them to
+ * `id + version + sha256` in `plugins/orchestrator/assets/prompt-assets.json`.
+ *
+ * The decision prompt is split into blocks (`frontdesk.identity`,
+ * `frontdesk.data-layer`, `frontdesk.contract`, `frontdesk.rules`,
+ * `frontdesk.tools`, `frontdesk.media`), each compared on its own, so a change
+ * in one block does not force the whole prompt to a new version. The runtime
+ * records a composite stamp (`fd:1+data:1+contract:1+rules:1+tools:1+media:1`)
+ * in `route_decisions.prompt_version`; this file keeps that stamp meaningful.
  *
  *   node scripts/verify-prompt-assets.mjs            # check (CI / verify-all)
  *   node scripts/verify-prompt-assets.mjs --update   # rewrite hashes after a bump
  *
- * `--update` refuses to rewrite a code-declared asset (decision / persona) whose
- * content changed under the same version: bump the constant first, then update.
+ * `--update` refuses to rewrite a code-declared asset or block whose content
+ * changed under the same version: bump that version first, then update.
  * `AGENTS.md` has no runtime constant, so `--update` bumps its manifest version
  * automatically — do not bump it by hand.
  */
@@ -46,103 +51,132 @@ function buildIfStale() {
 }
 buildIfStale()
 
-const { listPromptAssets } = await import(pathToFileURL(join(packageRoot, 'lib', 'index.js')).href)
+const { listPromptAssets, listPromptBlocks } = await import(
+  pathToFileURL(join(packageRoot, 'lib', 'index.js')).href
+)
 
 /**
  * AGENTS.md is injected by dsh's agent-instructions plugin (64 KB truncation),
  * so it is versioned too. It has no runtime constant; the manifest is its
- * version book.
+ * version book, and `--update` bumps it.
  */
 function agentInstructionsAsset() {
   const text = readFileSync(join(root, 'AGENTS.md'), 'utf8')
-  return { id: 'agent.instructions', hash: hashText(text) }
+  return { id: 'agent.instructions', hash: hashText(text), version: null, autoVersion: true }
 }
 
 function runtimeAssets() {
-  return listPromptAssets().map((asset) => ({
-    id: asset.id,
-    version: asset.version,
-    hash: asset.hash,
-    stamp: asset.stamp,
+  return [
+    ...listPromptAssets().map((asset) => ({
+      id: asset.id,
+      version: asset.version,
+      hash: asset.hash,
+      stamp: asset.stamp,
+      autoVersion: false,
+    })),
+    agentInstructionsAsset(),
+  ]
+}
+
+function runtimeBlocks() {
+  return listPromptBlocks().map((block) => ({
+    id: block.id,
+    version: block.version,
+    hash: block.hash,
+    stamp: block.stamp,
+    autoVersion: false,
   }))
 }
 
 function readManifest() {
   if (!existsSync(manifestPath)) {
-    if (update) return { assets: [] }
+    if (update) return { assets: [], blocks: [] }
     throw new Error(`${manifestPath}: missing (run --update to create it)`)
   }
   const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
   if (typeof parsed !== 'object' || parsed === null || !Array.isArray(parsed.assets)) {
     throw new Error(`${manifestPath}: expected an "assets" array`)
   }
-  return parsed
+  if (parsed.blocks !== undefined && !Array.isArray(parsed.blocks)) {
+    throw new Error(`${manifestPath}: expected a "blocks" array`)
+  }
+  return { assets: parsed.assets, blocks: parsed.blocks ?? [] }
+}
+
+/**
+ * One rule set for every versioned thing: a hash change under the same version
+ * is a hard error, unless the entry has no runtime constant (`agent.instructions`),
+ * where `--update` bumps it.
+ */
+function reconcile(current, previousList, problems) {
+  const known = new Map(previousList.map((entry) => [entry.id, entry]))
+  const next = []
+
+  for (const entry of current) {
+    const previous = known.get(entry.id)
+    const changed = previous === undefined || previous.hash !== entry.hash
+    let version = entry.version ?? previous?.version ?? 1
+
+    if (previous === undefined) {
+      if (!update) {
+        problems.push(`${entry.id}: not in the manifest (run --update to add it)`)
+        continue
+      }
+    } else if (!Number.isInteger(previous.version) || previous.version < 1) {
+      problems.push(`${entry.id}: manifest version must be a positive integer`)
+      continue
+    } else if (changed && entry.version !== null && entry.version === previous.version) {
+      problems.push(
+        `${entry.id}: content changed but version stayed ${previous.version}; `
+          + 'bump the version, then rerun with --update',
+      )
+      continue
+    } else if (changed && entry.autoVersion && !update) {
+      problems.push(
+        `${entry.id}: content changed since manifest v${previous.version}; `
+          + 'rerun with --update to bump it',
+      )
+      continue
+    } else if (changed && entry.autoVersion) {
+      version = previous.version + 1
+    }
+
+    if (entry.version !== null && previous !== undefined && entry.version < previous.version) {
+      problems.push(`${entry.id}: version went backwards (${previous.version} -> ${entry.version})`)
+      continue
+    }
+
+    next.push({ id: entry.id, version, hash: entry.hash })
+  }
+
+  for (const stale of previousList) {
+    if (!current.some((entry) => entry.id === stale.id)) {
+      problems.push(`${stale.id}: in the manifest but no longer produced by the code`)
+    }
+  }
+
+  return next.sort((left, right) => left.id.localeCompare(right.id))
 }
 
 function main() {
-  const runtime = runtimeAssets()
-  const current = [
-    ...runtime,
-    { ...agentInstructionsAsset(), version: null, stamp: null },
-  ]
+  const current = runtimeAssets()
+  const blocks = runtimeBlocks()
 
   // Runtime stamps are part of the contract: `${id}@${version}:${hash12}`.
-  for (const asset of runtime) {
-    if (!/^[0-9a-f]{64}$/.test(asset.hash)) {
-      throw new Error(`${asset.id}: hash is not sha256 hex`)
+  for (const entry of [...current, ...blocks]) {
+    if (entry.version === null) continue
+    if (!/^[0-9a-f]{64}$/.test(entry.hash)) {
+      throw new Error(`${entry.id}: hash is not sha256 hex`)
     }
-    if (asset.stamp !== `${asset.id}@${asset.version}:${asset.hash.slice(0, 12)}`) {
-      throw new Error(`${asset.id}: stamp ${asset.stamp} does not match id@version:hash12`)
+    if (entry.stamp !== `${entry.id}@${entry.version}:${entry.hash.slice(0, 12)}`) {
+      throw new Error(`${entry.id}: stamp ${entry.stamp} does not match id@version:hash12`)
     }
   }
 
   const manifest = readManifest()
-  const known = new Map(manifest.assets.map((asset) => [asset.id, asset]))
   const problems = []
-  const next = []
-
-  for (const asset of current) {
-    const previous = known.get(asset.id)
-    const changed = previous === undefined || previous.hash !== asset.hash
-    let version = asset.version ?? previous?.version ?? 1
-
-    if (previous === undefined) {
-      if (!update) {
-        problems.push(`${asset.id}: not in the manifest (run --update to add it)`)
-        continue
-      }
-    } else if (!Number.isInteger(previous.version) || previous.version < 1) {
-      problems.push(`${asset.id}: manifest version must be a positive integer`)
-      continue
-    } else if (changed && asset.version !== null && asset.version === previous.version) {
-      problems.push(
-        `${asset.id}: content changed but version stayed ${previous.version}; `
-          + 'bump the version, then rerun with --update',
-      )
-      continue
-    } else if (changed && asset.version === null && !update) {
-      problems.push(
-        `${asset.id}: content changed since manifest v${previous.version}; `
-          + 'bump version in prompt-assets.json, then rerun with --update',
-      )
-      continue
-    } else if (changed && asset.version === null) {
-      version = previous.version + 1
-    }
-
-    if (asset.version !== null && previous !== undefined && asset.version < previous.version) {
-      problems.push(`${asset.id}: version went backwards (${previous.version} -> ${asset.version})`)
-      continue
-    }
-
-    next.push({ id: asset.id, version, hash: asset.hash })
-  }
-
-  for (const stale of manifest.assets) {
-    if (!current.some((asset) => asset.id === stale.id)) {
-      problems.push(`${stale.id}: in the manifest but no longer produced by the code`)
-    }
-  }
+  const nextAssets = reconcile(current, manifest.assets, problems)
+  const nextBlocks = reconcile(blocks, manifest.blocks, problems)
 
   if (problems.length > 0) {
     for (const problem of problems) console.error(`  ✗ ${problem}`)
@@ -152,17 +186,18 @@ function main() {
 
   if (update) {
     const document = {
-      note: 'docs/25 A-1 prompt assets. Code-declared assets: bump the version constant, then run --update. agent.instructions: run --update, which bumps its version.',
-      assets: next.sort((left, right) => left.id.localeCompare(right.id)),
+      note: 'docs/25 A-1 / docs/33 §4.1 prompt assets. Code-declared assets/blocks: bump the version constant, then run --update. agent.instructions: run --update, which bumps its version.',
+      assets: nextAssets,
+      blocks: nextBlocks,
     }
     writeFileSync(manifestPath, `${JSON.stringify(document, null, 2)}\n`)
-    console.log(`prompt-assets: updated ${next.length} asset(s) in ${manifestPath}`)
+    console.log(`prompt-assets: updated ${nextAssets.length} asset(s) and ${nextBlocks.length} block(s) in ${manifestPath}`)
     return
   }
 
   console.log(
-    `prompt-assets: ${next.length} asset(s) pinned — `
-      + next.map((asset) => `${asset.id}@${asset.version}:${asset.hash.slice(0, 12)}`).join(' '),
+    `prompt-assets: ${nextAssets.length} asset(s) + ${nextBlocks.length} block(s) pinned — `
+      + [...nextAssets, ...nextBlocks].map((entry) => `${entry.id}@${entry.version}:${entry.hash.slice(0, 12)}`).join(' '),
   )
 }
 

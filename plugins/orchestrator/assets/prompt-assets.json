@@ -1,20 +1,47 @@
 {
-  "note": "docs/25 A-1 prompt assets. Code-declared assets: bump the version constant, then run --update. agent.instructions: run --update, which bumps its version.",
+  "note": "docs/25 A-1 / docs/33 §4.1 prompt assets. Code-declared assets/blocks: bump the version constant, then run --update. agent.instructions: run --update, which bumps its version.",
   "assets": [
     {
       "id": "agent.instructions",
-      "version": 5,
-      "hash": "47040dabf290812c17dc41aef27f41829ba304211f68b37ac2b440ab31cf67a2"
-    },
-    {
-      "id": "frontdesk.decision",
-      "version": 3,
-      "hash": "598d9e857d439e575dfeccfba12743e8cc6c9681e6b856a6d554d612a81c98fa"
+      "version": 6,
+      "hash": "6d9e81f6d72a1d6bb5b01216ab8b22b3f831c4bdaafa5a4737d3b0ff465e0830"
     },
     {
       "id": "frontdesk.persona",
       "version": 1,
       "hash": "63ab21388310a77b1330b0d8ca4ac7275498b9744c7349be68064f434136c11f"
+    }
+  ],
+  "blocks": [
+    {
+      "id": "frontdesk.contract",
+      "version": 2,
+      "hash": "0813978cc1ec0207eedc0f6bb70008d26b01b4f8027e7a290bd0c1692527dd54"
+    },
+    {
+      "id": "frontdesk.data-layer",
+      "version": 1,
+      "hash": "657f94de6977191ce47006ca1e1344649340e0a89692f435e7227c9869e6bec2"
+    },
+    {
+      "id": "frontdesk.identity",
+      "version": 1,
+      "hash": "e59979b7487c37f696d3539dc9506a346fa625974b2593e78b83b69ee3646205"
+    },
+    {
+      "id": "frontdesk.media",
+      "version": 1,
+      "hash": "d4582b3abc8005eac41ae9fedb9023e01ee819a0ebb50abdd1964f8618925951"
+    },
+    {
+      "id": "frontdesk.rules",
+      "version": 2,
+      "hash": "8bbb2136bd997793371494787688aeca4e9bb67bc1794a3d48558f0c99b7efec"
+    },
+    {
+      "id": "frontdesk.tools",
+      "version": 1,
+      "hash": "cf10aa109da59520bc02b3696b12ded11dd9d769a54f8898bbb0fc176a6dcbcc"
     }
   ]
 }

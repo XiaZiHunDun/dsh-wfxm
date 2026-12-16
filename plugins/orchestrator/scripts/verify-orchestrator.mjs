@@ -51,11 +51,18 @@ buildIfStale('orchestrator')
 buildIfStale('host')
 
 const {
+  BYPASS_TARGET_KINDS,
+  DECISION_ACTIONS,
   DEFAULT_DECISION_RUNNER,
-  DECISION_PROMPT_ASSET_ID,
   DECISION_PROMPT_STAMP,
+  DEGRADED_REPLY,
+  DESK_KINDS,
+  FRONT_DESK_IDENTITY,
+  FRONT_DESK_REASONS,
   NON_TEXT_REPLY,
+  QUICK_ANSWER_KINDS,
   buildDecisionPrompt,
+  buildDecisionPromptTrace,
   buildStablePrefixHash,
   stablePrefixLines,
   stablePrefixText,
@@ -63,20 +70,33 @@ const {
   createDshDecisionRunner,
   createOrchestratorForeground,
   createSdkDecisionRunner,
+  composePromptStamp,
+  decisionReason,
   defaultPatchPath,
   defaultSdkPatchPath,
+  degradedReason,
+  deskReason,
+  hashPromptText,
+  ignoredReason,
+  isFrontDeskNote,
+  isFrontDeskReason,
   listPromptAssets,
+  listPromptBlocks,
   matchCalendarViewRequest,
   matchDeskAction,
   matchMailTodoRequest,
   matchQuickRequest,
   parseDecision,
   parseQuickRequest,
+  promptBlockText,
+  quickAnswerReason,
   runOnThreadSession,
+  targetReason,
+  withContextTrim,
 } = await import('../lib/index.js')
-const { createRuleForeground, createWfxmHost } = await import('@dsh-wfxm/host')
+import { createWfxmHost } from '@dsh-wfxm/host'
 const { createReminderPort, createReminderStore, createTodoPort, createTodoStore } = await import('@dsh-wfxm/reminder')
-const { createFrontDeskTaskSubmit } = await import('@dsh-wfxm/tasks')
+const { createFrontDeskTaskPort } = await import('@dsh-wfxm/tasks')
 
 let pass = 0
 let fail = 0
@@ -122,7 +142,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, submitTask, withReminders = true, withTodos = true, duplicateWindowMs } = {}) {
+function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, taskPort, withReminders = true, withTodos = true, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -146,13 +166,9 @@ function makeHost({ decide, fallback, logger, foreground, probe, checks, mailTod
             decide: decide ?? (async () => '{"action":"answer","text":"ok"}'),
             toolsEnabled,
             writeToolsEnabled,
-            // Slice CB: an explicit `submitTask: null` proves the missing-port
-            // degradation; otherwise the real port backs every accept.
-            submitTask: submitTask === undefined ? createFrontDeskTaskSubmit(tasks) : submitTask,
-            // `fallback: null` means "no downgrade path" (loud failure case).
-            ...fallback === null
-              ? {}
-              : { fallback: fallback ?? createRuleForeground({ tasks }) },
+            // Slice CB: an explicit `taskPort: null` proves the missing-port
+            // degradation; otherwise the real port backs every write.
+            taskPort: taskPort === undefined ? createFrontDeskTaskPort(tasks) : taskPort,
             logger: logger ?? null,
             ...probe === undefined ? {} : { probe },
             ...checks === undefined ? {} : { checks },
@@ -180,6 +196,20 @@ async function pair(host, { externalUserId = 'ou_owner', chatId = CHAT } = {}) {
   return { actor, result }
 }
 
+/**
+ * Slice S-A (docs/33 §六 invariant 2): every note / reason a turn carries must
+ * come from the vocabulary, so no branch can invent a spelling the audit or a
+ * dashboard does not know. Asserted in `say` so every case below covers it.
+ */
+function assertReasonVocabulary(turn) {
+  if (turn === null || turn === undefined) return
+  const value = turn.note ?? (turn.action === 'none' ? turn.reason : undefined)
+  assert.ok(
+    value === undefined || isFrontDeskNote(value),
+    `note/reason outside FrontDeskReason: ${String(value)}`,
+  )
+}
+
 async function say(host, text, options = {}) {
   const input = {
     channelId: CHANNEL,
@@ -189,6 +219,7 @@ async function say(host, text, options = {}) {
     chatId: options.chatId ?? CHAT,
   }
   const result = await host.ingest(input)
+  assertReasonVocabulary(result.foreground)
   return { result, msgId: input.msgId }
 }
 
@@ -323,7 +354,7 @@ await check('the prompt carries text, project and live task, and no plugin/proto
   const prompt = buildDecisionPrompt({
     text: '顺便看看内存',
     projectName: 'dsh-wfxm',
-    liveTask: { id: 't1', status: 'running', intent: '查看磁盘占用' },
+    liveTasks: [{ id: 't1', status: 'running', intent: '查看磁盘占用' }],
   })
   const leaked = /feishu|open_id|task_submit|@dsh-wfxm|sqlite|outbox/i.test(prompt)
   return prompt.includes('顺便看看内存')
@@ -433,7 +464,7 @@ await check('C4: the stable prefix is byte-identical across projects, tasks and 
   const a = buildDecisionPrompt({
     text: 'x',
     projectName: 'p1',
-    liveTask: { id: 't1', status: 'running', intent: 'a' },
+    liveTasks: [{ id: 't1', status: 'running', intent: 'a' }],
     toolsEnabled: true,
     writeToolsEnabled: true,
     turnId: 'inbox_a',
@@ -441,7 +472,7 @@ await check('C4: the stable prefix is byte-identical across projects, tasks and 
   const b = buildDecisionPrompt({
     text: 'y',
     projectName: 'p2',
-    liveTask: { id: 't2', status: 'failed', intent: 'b' },
+    liveTasks: [{ id: 't2', status: 'failed', intent: 'b' }],
     toolsEnabled: true,
     writeToolsEnabled: true,
     turnId: 'inbox_b',
@@ -518,17 +549,17 @@ await check('a decision turn is scoped to the thread id, never a shared session'
 
 await check('A1: prompt assets expose id/version/hash and a stable stamp', () => {
   const assets = listPromptAssets()
-  const decision = assets.find((asset) => asset.id === DECISION_PROMPT_ASSET_ID)
   const persona = assets.find((asset) => asset.id === 'frontdesk.persona')
-  return assets.length === 2
-    && decision !== undefined
+  const blocks = listPromptBlocks()
+  return assets.length === 1
     && persona !== undefined
-    && Number.isInteger(decision.version) && decision.version >= 1
-    && /^[0-9a-f]{64}$/.test(decision.hash)
-    && decision.stamp === `frontdesk.decision@${decision.version}:${decision.hash.slice(0, 12)}`
-    && decision.stamp === DECISION_PROMPT_STAMP
     && Number.isInteger(persona.version) && persona.version >= 1
     && /^[0-9a-f]{64}$/.test(persona.hash)
+    && persona.stamp === `frontdesk.persona@${persona.version}:${persona.hash.slice(0, 12)}`
+    && blocks.length === 6
+    && blocks.every((block) => /^[0-9a-f]{64}$/.test(block.hash)
+      && block.stamp === `${block.id}@${block.version}:${block.hash.slice(0, 12)}`)
+    && DECISION_PROMPT_STAMP === composePromptStamp(blocks)
 })
 
 await check('A1: a model decision records the prompt asset stamp in route_decisions', async () => {
@@ -557,6 +588,36 @@ await check('A1: a rule-handled turn leaves promptVersion empty', async () => {
   return decided === 0
     && result.foreground?.action === 'reply'
     && result.foreground.promptVersion === undefined
+})
+
+// ---- 切片 S-C：提示按块版本化（docs/33 §4.1） ---------------------------------------
+
+await check('SC: each block hashes only its own text, so one edit moves one hash', () => {
+  const blocks = listPromptBlocks()
+  const identity = blocks.find((block) => block.id === 'frontdesk.identity')
+  const rules = blocks.find((block) => block.id === 'frontdesk.rules')
+  const tools = blocks.find((block) => block.id === 'frontdesk.tools')
+  return identity !== undefined && rules !== undefined && tools !== undefined
+    // The identity block is exactly the identity string: editing a rule cannot
+    // change this hash, which is what the whole block split exists for.
+    && identity.hash === hashPromptText(FRONT_DESK_IDENTITY)
+    && identity.hash === hashPromptText(promptBlockText('frontdesk.identity'))
+    && identity.hash !== rules.hash
+    && rules.hash !== tools.hash
+    && new Set(blocks.map((block) => block.hash)).size === blocks.length
+})
+
+await check('SC: the composite stamp names every block and its version', () => {
+  const blocks = listPromptBlocks()
+  const stamp = composePromptStamp(blocks)
+  return stamp === DECISION_PROMPT_STAMP
+    && stamp.split('+').length === blocks.length
+    && blocks.every((block) => stamp.includes(`${block.short}:${block.version}`))
+    && /^fd:\d+(\+data:\d+)(\+contract:\d+)(\+rules:\d+)(\+tools:\d+)(\+media:\d+)$/.test(stamp)
+    // A bump in one block moves exactly one token of the stamp.
+    && composePromptStamp(blocks.map((block) => (
+      block.short === 'rules' ? { ...block, version: block.version + 1 } : block
+    ))) === stamp.replace(`rules:${blocks.find((block) => block.short === 'rules').version}`, `rules:${blocks.find((block) => block.short === 'rules').version + 1}`)
 })
 
 // ---- 快问直答：只读问题不跑模型、不建任务 -------------------------------------------
@@ -822,7 +883,7 @@ await check('a paused (rejected) task does not absorb later messages', async () 
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"accept","intent":"看看磁盘占用","risk":"R0"}',
-    submitTask: createFrontDeskTaskSubmit(host.stores.tasks),
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
   })
   const outcome = await foreground({
     result: {
@@ -1050,6 +1111,7 @@ await check('an accept while a task is live is queued as input, not a second tas
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"accept","intent":"再查一下内存"}',
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
   })
   const outcome = await foreground({
     result: {
@@ -1096,7 +1158,7 @@ await check('docs/27 P-09: a turn bound to another project asks to stop the live
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"accept","intent":"看下目录结构"}',
-    submitTask: {
+    taskPort: {
       submit: () => {
         submitted += 1
         return { taskId: 'should-not-exist' }
@@ -1166,7 +1228,7 @@ await check('15 §9.6: 等输入的任务不吞新请求，先回一句「回答
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"accept","intent":"重启 demo 服务"}',
-    submitTask: {
+    taskPort: {
       submit: () => {
         submitted += 1
         return { taskId: 'should-not-exist' }
@@ -1206,6 +1268,7 @@ await check('attach delivers to the live task and creates nothing', async () => 
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"attach","text":"只统计 /var"}',
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
   })
   const outcome = await foreground({
     result: {
@@ -1250,6 +1313,7 @@ await check('stop cancels the live task and answers', async () => {
   const foreground = createOrchestratorForeground({
     tasks: host.stores.tasks,
     decide: async () => '{"action":"stop"}',
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
   })
   const outcome = await foreground({
     result: {
@@ -1282,9 +1346,9 @@ await check('stop without a live task explains instead of acting', async () => {
     && result.foreground.text.includes('没有进行中的任务')
 })
 
-// ---- 降级：失败/被拒 → 规则前台，且留痕 ----------------------------------------------
+// ---- 降级：失败/被拒 → 只回 ack，不派单（docs/33 P5-A / S-D） -------------------------
 
-await check('a throwing decision run degrades to the rule foreground with a note', async () => {
+await check('SD: a throwing decision run degrades to an ack and creates no task', async () => {
   const warnings = []
   const { host } = makeHost({
     decide: async () => {
@@ -1298,35 +1362,61 @@ await check('a throwing decision run degrades to the rule foreground with a note
   const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
   host.close()
   const note = decisions.find((row) => row.reason.startsWith('orchestrator-fallback:'))
-  return result.foreground?.action === 'task-created'
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
     && result.foreground.note?.startsWith('orchestrator-fallback: decision-failed:')
-    && tasks.length === 1
-    && tasks[0].riskLevel === 'R1'
+    && result.foreground.promptVersion === DECISION_PROMPT_STAMP
+    && tasks.length === 0
     && note !== undefined
     && warnings.some((line) => line.includes('orchestrator-fallback'))
 })
 
-await check('an inflated R3 decision degrades instead of creating an R3 task', async () => {
+await check('SD: an inflated R3 decision degrades instead of creating a task', async () => {
   const { host } = makeHost({ decide: async () => '{"action":"accept","intent":"重启服务","risk":"R3"}' })
   await pair(host)
   const { result } = await say(host, '重启一下 nginx')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.action === 'task-created'
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
     && result.foreground.note === 'orchestrator-fallback: risk-not-allowed'
-    && tasks.length === 1
-    && tasks[0].riskLevel === 'R1'
+    && tasks.length === 0
 })
 
-await check('a retired action from the model degrades instead of guessing', async () => {
+await check('SD: a retired action from the model degrades instead of guessing', async () => {
   const { host } = makeHost({ decide: async () => '{"action":"reply","text":"我直接答了"}' })
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.action === 'task-created'
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
     && result.foreground.note === 'orchestrator-fallback: unknown-action'
-    && tasks.length === 1
+    && tasks.length === 0
+})
+
+await check('SD: repeated failed decisions never accumulate tasks', async () => {
+  let decided = 0
+  const { host } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '不是 JSON'
+    },
+  })
+  await pair(host)
+  const triggers = []
+  for (const text of ['整理日志', '清理磁盘', '重启 nginx']) {
+    const { result } = await say(host, text)
+    triggers.push(result.result.inbox.id)
+  }
+  const tasks = host.stores.tasks.listTasks()
+  const degraded = host.stores.gateway.listRouteDecisions({})
+    .filter((row) => triggers.includes(row.triggerId))
+  host.close()
+  return decided === 3
+    && tasks.length === 0
+    && degraded.length === 3
+    && degraded.every((row) => row.reason.startsWith('orchestrator-fallback:'))
 })
 
 await check('oversized new-task message replies with the limit instead of dropping it', async () => {
@@ -1350,39 +1440,11 @@ await check('oversized new-task message replies with the limit instead of droppi
     && tasks.length === 0
 })
 
-await check('no fallback configured means a loud failure, not a dropped message', async () => {
-  const { host } = makeHost({ decide: async () => 'not json at all' })
-  // Rebuild the same DB host without a fallback is not possible; assert the
-  // handler contract directly instead.
-  const foreground = createOrchestratorForeground({
-    tasks: host.stores.tasks,
-    decide: async () => 'not json at all',
-  })
-  let threw = false
-  try {
-    await foreground({
-      result: {
-        target: { kind: 'orchestrator' },
-        duplicate: false,
-        thread: { id: 'thread_unknown' },
-        project: null,
-        inbox: { id: 'inbox_x', msgId: 'm_x' },
-      },
-      text: '随便',
-    })
-  } catch (error) {
-    threw = String(error).includes('orchestrator-fallback: not-json')
-  }
-  host.close()
-  return threw
-})
-
-await check('a dangling decision with no fallback marks the inbox failed (host AR13)', async () => {
+await check('a throwing foreground marks the inbox failed (host AR13)', async () => {
   const { host } = makeHost({
-    foreground: createOrchestratorForeground({
-      tasks: { listTaskThreads: () => [], getTask: () => null },
-      decide: async () => '{"action":"accept","intent":""}',
-    }),
+    foreground: async () => {
+      throw new Error('boom')
+    },
   })
   await pair(host)
   const { result } = await say(host, '做点什么')
@@ -1431,6 +1493,455 @@ await check('a replayed message never reaches the decision run twice', async () 
   return decided === 1 && second.result.result.duplicate === true && second.result.foreground === null
 })
 
+// ---- 切片 S-A：note / reason 词表（docs/33 §3.2 P7） ---------------------------------
+
+await check('SA: every literal reason passes the vocabulary guard', () =>
+  FRONT_DESK_REASONS.every((value) => isFrontDeskReason(value))
+    && deskReason('reminder-create') === 'desk:reminder-create'
+    && quickAnswerReason('resources') === 'quick-answer:resources'
+    && decisionReason('attach') === 'decision:attach'
+    && targetReason('approval') === 'target:approval'
+    && degradedReason('timeout') === 'orchestrator-fallback: timeout'
+    && ignoredReason() === 'ignored'
+    && ignoredReason('重复播报') === 'ignored:重复播报')
+
+await check('SA: the guard rejects look-alikes outside the closed families', () => {
+  const rejected = [
+    '',
+    'unknown',
+    'desk:',
+    'desk:remind',
+    'quick-answer:nope',
+    'decision:remind',
+    'target:orchestrator',
+    'target:nope',
+    'orchestrator-fallback:',
+    'orchestrator-fallback: ',
+    'ignored:',
+    'risk-escalated:',
+    'suggestion:',
+  ]
+  return rejected.every((value) => !isFrontDeskReason(value))
+})
+
+await check('SA: the closed families mirror the unions they describe', () =>
+  DECISION_ACTIONS.join(',') === 'answer,ack,ask,accept,attach,ignore,stop'
+    && QUICK_ANSWER_KINDS.join(',') === 'resources,tasks,units,ports,logs'
+    && DESK_KINDS.length === 7
+    && !BYPASS_TARGET_KINDS.includes('orchestrator')
+    && BYPASS_TARGET_KINDS.includes('unsupported'))
+
+await check('SA: every bypass target yields exactly one target:<kind> reason', async () => {
+  const { host } = makeHost({})
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+  })
+  const problems = []
+  for (const kind of BYPASS_TARGET_KINDS) {
+    const target = kind === 'task' ? { kind, taskId: 'task_x' } : { kind }
+    const outcome = await foreground({
+      result: {
+        target,
+        duplicate: false,
+        thread: { id: 'thread_x' },
+        project: null,
+        inbox: { id: `inbox_${kind}`, msgId: `msg_${kind}` },
+      },
+      text: '你好',
+    })
+    if (outcome.action !== 'none' || outcome.reason !== `target:${kind}`) problems.push(kind)
+  }
+  host.close()
+  return problems.length === 0
+})
+
+await check('SA: a model turn carries exactly one decision:<action> note', async () => {
+  const cases = [
+    { reply: '{"action":"answer","text":"在。"}', note: 'decision:answer' },
+    { reply: '{"action":"ack","text":"收到，我先看看。"}', note: 'decision:ack' },
+    { reply: '{"action":"ask","text":"是哪个项目？"}', note: 'decision:ask' },
+    {
+      reply: '{"action":"ignore","reason":"群公告"}',
+      note: 'decision:ignore',
+      reason: 'ignored:群公告',
+    },
+  ]
+  const problems = []
+  for (const item of cases) {
+    const { host } = makeHost({ decide: async () => item.reply })
+    await pair(host)
+    const { result } = await say(host, '这条消息')
+    const turn = result.foreground
+    if (turn?.note !== item.note) problems.push(item.note)
+    if (item.reason !== undefined && (turn.action !== 'none' || turn.reason !== item.reason)) {
+      problems.push(item.reason)
+    }
+    host.close()
+  }
+  return problems.length === 0
+})
+
+// ---- 切片 S-B：ContextPack（docs/33 §4.4） ------------------------------------------
+
+await check('SB: the pack shows two live tasks with short ids and who they wait for', () => {
+  const prompt = buildDecisionPrompt({
+    text: '那两个任务哪个好了',
+    liveTasks: [
+      { id: 't_alpha0001', status: 'running', intent: '统计磁盘占用' },
+      { id: 't_beta00002', status: 'waiting_input', intent: '清理日志' },
+      { id: 't_gamma0003', status: 'queued', intent: '不该出现' },
+    ],
+  })
+  return prompt.includes('同线程进行中的任务：')
+    && prompt.includes('#t_alpha0') && prompt.includes('统计磁盘占用')
+    && prompt.includes('#t_beta00') && prompt.includes('清理日志')
+    && prompt.includes('在等 owner 补充')
+    && !prompt.includes('不该出现')
+    && !prompt.includes('t_gamma')
+})
+
+await check('SB: the pack injects the last receipt and keeps at most three evidence refs', () => {
+  const prompt = buildDecisionPrompt({
+    text: '为什么失败了',
+    receipt: {
+      summary: '磁盘检查失败：/var 权限不足',
+      evidenceRefs: ['file:/a.log', 'file:/b.log', 'file:/c.log', 'file:/d.log'],
+    },
+  })
+  return prompt.includes('最近任务回执')
+    && prompt.includes('权限不足')
+    && prompt.includes('file:/a.log')
+    && prompt.includes('file:/c.log')
+    && !prompt.includes('file:/d.log')
+})
+
+await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {
+  const pending = buildDecisionPrompt({
+    text: '就按这个来',
+    pendingAck: '收到，我准备清理 /var/log 下 7 天前的日志',
+  })
+  const settled = buildDecisionPrompt({ text: '就按这个来' })
+  return pending.includes('上一轮已答复待确认')
+    && pending.includes('7 天前的日志')
+    && !settled.includes('上一轮已答复待确认')
+})
+
+await check('SB: caps drop extras and report them in TRIM_ORDER', () => {
+  const long = 'x'.repeat(200)
+  const history = Array.from({ length: 12 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `turn-${String(index).padStart(2, '0')} ${long}`,
+  }))
+  const trace = buildDecisionPromptTrace({
+    text: '继续',
+    liveTasks: [
+      { id: 't_1', status: 'running', intent: 'a' },
+      { id: 't_2', status: 'queued', intent: 'b' },
+      { id: 't_3', status: 'queued', intent: 'c' },
+    ],
+    receipt: { summary: 's', evidenceRefs: ['file:/1', 'file:/2', 'file:/3', 'file:/4'] },
+    history,
+  })
+  return trace.trimmed.join(',') === 'history,receipt,live-tasks'
+    // 用户轮优先：最早的助手轮先被裁掉，用户轮留着当锚点。
+    && trace.prompt.includes('turn-00')
+    && !trace.prompt.includes('turn-01')
+    && !trace.prompt.includes('turn-03')
+    && trace.prompt.includes('#t_2')
+    && !trace.prompt.includes('#t_3')
+    && trace.prompt.includes('file:/3')
+    && !trace.prompt.includes('file:/4')
+})
+
+await check('SB: a full pack never changes the stable prefix bytes', () => {
+  const prefix = stablePrefixText(true, true)
+  const full = buildDecisionPrompt({
+    text: '这条消息',
+    projectName: 'p1',
+    projectId: 'proj_123456',
+    liveTasks: [{ id: 't_a', status: 'running', intent: 'a' }],
+    receipt: { summary: 's', evidenceRefs: ['file:/a'] },
+    pendingAck: '收到',
+    history: [{ role: 'user', text: '早' }],
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_pack',
+  })
+  const bare = buildDecisionPrompt({
+    text: 'x',
+    toolsEnabled: true,
+    writeToolsEnabled: true,
+    turnId: 'inbox_pack',
+  })
+  return full.startsWith(prefix)
+    && bare.startsWith(prefix)
+    && full.includes('项目：p1（#proj_123）')
+    && full.indexOf('项目：') > prefix.length
+})
+
+await check('SB: the note guard takes one trimmed suffix and rejects look-alikes', () => {
+  const note = withContextTrim(decisionReason('accept'), ['receipt', 'history'])
+  return note === 'decision:accept; context:trimmed:history+receipt'
+    && isFrontDeskNote(note)
+    && isFrontDeskNote('desk:todo-add')
+    && isFrontDeskNote('decision:accept; context:trimmed:facts')
+    && !isFrontDeskNote('decision:accept; context:trimmed:bogus')
+    && !isFrontDeskNote('decision:accept; context:trimmed:')
+    && !isFrontDeskNote('nope; context:trimmed:history')
+    && !isFrontDeskNote('decision:accept; context:trimmed:history; context:trimmed:receipt')
+})
+
+await check('SB: a trimmed pack is visible in the note and still creates no task', async () => {
+  const long = 'x'.repeat(220)
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `turn-${index} ${long}`,
+  }))
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_pack' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"answer","text":"好的"}',
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_pack_note', msgId: 'm_pack_2' },
+    },
+    text: '继续',
+    history,
+  })
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'decision:answer; context:trimmed:history'
+    && tasks.length === 0
+})
+
+await check('SB: an unanswered ack reaches the next prompt, a settled one does not', async () => {
+  const prompts = []
+  let reply = '{"action":"ack","text":"收到，我准备清理 /var/log 下 7 天前的日志"}'
+  const { host } = makeHost({
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return reply
+    },
+  })
+  await pair(host)
+  await say(host, '清理一下旧日志')
+  await host.pump()
+  reply = '{"action":"answer","text":"好的"}'
+  await say(host, '就按这个来')
+  await host.pump()
+  await say(host, '再说一句')
+  host.close()
+  return prompts.length === 3
+    && prompts[1].includes('上一轮已答复待确认')
+    && prompts[1].includes('7 天前的日志')
+    && !prompts[2].includes('上一轮已答复待确认')
+})
+
+// ---- 切片 S-E：记忆只读注入（docs/33 §4.5） -----------------------------------------
+
+await check('SE: facts are rendered with source and date, capped at five', () => {
+  const facts = Array.from({ length: 6 }, (_, index) => ({
+    text: `fact-${index}`,
+    source: `environment:fact${index}`,
+    at: '2026-12-01',
+  }))
+  const trace = buildDecisionPromptTrace({ text: '继续', facts })
+  return trace.prompt.includes('记忆事实：')
+    && trace.prompt.includes('- fact-0（来源：environment:fact0，2026-12-01）')
+    && trace.prompt.includes('fact-4')
+    && !trace.prompt.includes('fact-5')
+    && trace.trimmed.join(',') === 'facts'
+})
+
+await check('SE: an empty recall is stated explicitly, never silently omitted', () => {
+  const absent = buildDecisionPrompt({ text: '继续' })
+  const untraceable = buildDecisionPrompt({ text: '继续', facts: [{ text: '无来源', source: '  ' }] })
+  return absent.includes('记忆事实：（本次无长期记忆）')
+    && untraceable.includes('记忆事实：（本次无长期记忆）')
+    && !untraceable.includes('无来源')
+})
+
+await check('SE: facts are the first block trimmed', () => {
+  const long = 'x'.repeat(220)
+  const history = Array.from({ length: 10 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `turn-${index} ${long}`,
+  }))
+  const facts = Array.from({ length: 5 }, (_, index) => ({
+    text: `fact-${index}`,
+    source: `observed:s${index}`,
+  }))
+  const trace = buildDecisionPromptTrace({ text: '继续', facts, history })
+  return trace.trimmed[0] === 'facts'
+    && trace.trimmed.includes('history')
+    && withContextTrim(decisionReason('answer'), trace.trimmed).startsWith('decision:answer; context:trimmed:facts')
+})
+
+await check('SE: the memory seam is called once, read-only, with the turn project', async () => {
+  const prompts = []
+  const calls = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_se' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"好的"}'
+    },
+    memory: (query, projectId) => {
+      calls.push({ query, projectId })
+      return [{ text: 'owner 偏好中文回复', source: 'preference:abc12345', at: '2026-12-01' }]
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_se', msgId: 'm_se_2' },
+    },
+    text: '这个项目的构建脚本在哪',
+  })
+  const taskCount = host.stores.tasks.listTasks().length
+  host.close()
+  return calls.length === 1
+    && calls[0].query === '这个项目的构建脚本在哪'
+    && calls[0].projectId === null
+    && prompts.length === 1
+    && prompts[0].includes('- owner 偏好中文回复（来源：preference:abc12345，2026-12-01）')
+    && outcome.action === 'reply'
+    && outcome.note === 'decision:answer'
+    && taskCount === 0
+})
+
+await check('SE: a failing recall degrades to the explicit no-memory line', async () => {
+  const prompts = []
+  const warnings = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_se_fail' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"好的"}'
+    },
+    memory: () => {
+      throw new Error('memory db locked')
+    },
+    logger: { warn: (message) => warnings.push(message) },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_se_fail', msgId: 'm_se_fail_2' },
+    },
+    text: '这个项目的构建脚本在哪',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'decision:answer'
+    && prompts.length === 1
+    && prompts[0].includes('记忆事实：（本次无长期记忆）')
+    && warnings.some((message) => message.includes('memory recall failed'))
+})
+
+// ---- 切片 S-G：开放任务闭环（docs/33 §4.8） -----------------------------------------
+
+await check('SG: accept defaults to execute and accepts a 3–5 phrase scope', () => {
+  const plain = parseDecision('{"action":"accept","intent":"清理日志"}')
+  const explore = parseDecision(JSON.stringify({
+    action: 'accept',
+    intent: '做个能自动整理邮件的',
+    risk: 'R1',
+    mode: 'explore',
+    scope: ['读取最近 7 天邮件', '按发件人归类', '输出待办清单'],
+  }))
+  return plain.ok
+    && plain.decision.mode === 'execute'
+    && plain.decision.scope === undefined
+    && explore.ok
+    && explore.decision.mode === 'explore'
+    && explore.decision.scope?.length === 3
+    && explore.decision.scope[1] === '按发件人归类'
+})
+
+await check('SG: a malformed scope or unknown mode is rejected, never guessed', () => {
+  const tooFew = parseDecision(JSON.stringify({ action: 'accept', intent: 'x', scope: ['a', 'b'] }))
+  const tooMany = parseDecision(JSON.stringify({
+    action: 'accept', intent: 'x', scope: ['a', 'b', 'c', 'd', 'e', 'f'],
+  }))
+  const tooLong = parseDecision(JSON.stringify({
+    action: 'accept', intent: 'x', scope: ['a', 'b', 'x'.repeat(81)],
+  }))
+  const wrongType = parseDecision(JSON.stringify({ action: 'accept', intent: 'x', scope: 'a,b,c' }))
+  const badMode = parseDecision(JSON.stringify({ action: 'accept', intent: 'x', mode: 'plan' }))
+  return !tooFew.ok && tooFew.reason === 'invalid-scope'
+    && !tooMany.ok && tooMany.reason === 'invalid-scope'
+    && !tooLong.ok && tooLong.reason === 'invalid-scope'
+    && !wrongType.ok && wrongType.reason === 'invalid-scope'
+    && !badMode.ok && badMode.reason === 'invalid-mode'
+})
+
+await check('SG: the three open-ended sub-types land on ack / explore / read-only diagnosis', async () => {
+  // 方向型：没有具体对象 → ack 给范围建议，不建任务。
+  const direction = makeHost({
+    decide: async () => '{"action":"ack","text":"可以，先定个范围：1) 只清理日志 2) 顺带加轮转 3) 先看看占用"}',
+  })
+  await pair(direction.host)
+  const directionTurn = await say(direction.host, '日志有点乱，优化一下')
+  const directionTasks = direction.host.stores.tasks.listTasks()
+  direction.host.close()
+
+  // 目标型：有产物、缺路径 → accept + explore + scope，范围随任务落库。
+  const targetScope = ['读取最近 7 天邮件', '按发件人归类', '输出待办清单']
+  const target = makeHost({
+    decide: async () => JSON.stringify({
+      action: 'accept',
+      intent: '做一个自动整理邮件的小工具',
+      risk: 'R1',
+      mode: 'explore',
+      scope: targetScope,
+    }),
+  })
+  await pair(target.host)
+  const targetTurn = await say(target.host, '做个能自动整理邮件的')
+  const targetTask = target.host.stores.tasks.getTask(targetTurn.result.foreground?.taskId ?? '')
+  target.host.close()
+
+  // 缺陷型：描述现象 → explore 先只读诊断，范围可以不给。
+  const defect = makeHost({
+    decide: async () => '{"action":"accept","intent":"诊断 nginx 偶发 502","risk":"R0","mode":"explore"}',
+  })
+  await pair(defect.host)
+  const defectTurn = await say(defect.host, 'nginx 老是偶尔 502')
+  const defectTask = defect.host.stores.tasks.getTask(defectTurn.result.foreground?.taskId ?? '')
+  defect.host.close()
+
+  return directionTurn.result.foreground?.action === 'reply'
+    && directionTurn.result.foreground.note === 'decision:ack'
+    && directionTasks.length === 0
+    && targetTurn.result.foreground?.action === 'task-created'
+    && targetTask !== null
+    && targetTask.mode === 'explore'
+    && JSON.stringify(targetTask.scope) === JSON.stringify(targetScope)
+    && defectTurn.result.foreground?.action === 'task-created'
+    && defectTask !== null
+    && defectTask.mode === 'explore'
+    && (defectTask.scope === null || defectTask.scope === undefined)
+})
+
 // ---- 切片 CB：任务单入口（accept → submit 端口）与发言单路径 --------------------------
 
 await check('CB: accept creates exactly one task through the submit port and binds the thread', async () => {
@@ -1459,34 +1970,145 @@ await check('CB: accept creates exactly one task through the submit port and bin
     && !prompt.includes('task_submit')
 })
 
-await check('CB: a missing submit port degrades loudly instead of creating a task silently', async () => {
+await check('CB/SD: a missing task port degrades to an ack instead of creating a task', async () => {
   const { host } = makeHost({
     toolsEnabled: true,
-    submitTask: null,
+    taskPort: null,
     decide: async () => '{"action":"accept","intent":"整理日志","risk":"R0"}',
   })
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.note === 'orchestrator-fallback: task-submit-unavailable'
-    && tasks.length === 1
-    && tasks[0].riskLevel === 'R1'
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
+    && result.foreground.note === 'orchestrator-fallback: task-submit-unavailable'
+    && tasks.length === 0
 })
 
-await check('CB: a throwing submit port degrades with the failure reason', async () => {
+await check('CB/SD: a throwing submit port degrades with the failure reason', async () => {
   const { host, calls } = makeHost({
     toolsEnabled: true,
-    submitTask: { submit: () => { throw new Error('db down') } },
+    taskPort: { submit: () => { throw new Error('db down') } },
     decide: async () => '{"action":"accept","intent":"整理日志","risk":"R0"}',
   })
   await pair(host)
   const { result } = await say(host, '整理一下日志')
   const tasks = host.stores.tasks.listTasks()
   host.close()
-  return result.foreground?.note === 'orchestrator-fallback: task-submit-failed: db down'
-    && tasks.length === 1
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
+    && result.foreground.note === 'orchestrator-fallback: task-submit-failed: db down'
+    && tasks.length === 0
     && calls.length === 0
+})
+
+await check('SD: stop cancels through the port, not the task store', async () => {
+  const cancelled = []
+  const { host } = makeHost({})
+  const task = host.stores.tasks.createTask({ intent: '导出日志', riskLevel: 'R1', originMsgId: 'm_stop_port' })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_stop_port' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_stop_port',
+  })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"stop"}',
+    taskPort: {
+      submit: () => ({ taskId: 'unused' }),
+      cancel: ({ taskId, reason }) => { cancelled.push({ taskId, reason }) },
+      queueInput: () => ({ inputId: 'unused' }),
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_stop_port', msgId: 'm_stop_port_2' },
+    },
+    text: '停掉这个任务',
+  })
+  const after = host.stores.tasks.getTask(task.id)
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'decision:stop'
+    && cancelled.length === 1
+    && cancelled[0].taskId === task.id
+    && cancelled[0].reason === 'cancelled by owner'
+    // The fake port never writes: the row staying live proves the front desk
+    // no longer reaches the task store on its own.
+    && after.status === 'queued'
+})
+
+await check('SD: a missing cancel capability replies instead of writing the task', async () => {
+  const { host } = makeHost({})
+  const task = host.stores.tasks.createTask({ intent: '导出日志', riskLevel: 'R1', originMsgId: 'm_stop_noport' })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_stop_noport' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_stop_noport',
+  })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"stop"}',
+    taskPort: null,
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_stop_noport', msgId: 'm_stop_noport_2' },
+    },
+    text: '停掉这个任务',
+  })
+  const after = host.stores.tasks.getTask(task.id)
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'task-cancel-unavailable'
+    && after.status === 'queued'
+})
+
+await check('SD: a missing queue capability replies instead of touching the task', async () => {
+  const { host } = makeHost({})
+  const task = host.stores.tasks.createTask({ intent: '统计磁盘占用', riskLevel: 'R1', originMsgId: 'm_attach_noport' })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_attach_noport' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_attach_noport',
+  })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"attach","text":"改成只统计 /var"}',
+    taskPort: null,
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_attach_noport', msgId: 'm_attach_noport_2' },
+    },
+    text: '改成只统计 /var',
+  })
+  const inputs = host.stores.tasks.pendingInputs(task.id)
+  const total = host.stores.tasks.listTasks().length
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'task-queue-unavailable'
+    && inputs.length === 0
+    && total === 1
 })
 
 await check('CB: reply always enters the outbox even with a stale front-say marker', async () => {

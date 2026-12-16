@@ -66,6 +66,13 @@ export type AssertionStatus = 'pending' | 'pass' | 'fail' | 'skipped'
 /** Thread subscription relation (docs/15 §9.1, AR35–AR37). */
 export type TaskThreadRelation = 'default_owner' | 'anchor'
 
+/**
+ * Slice S-G (docs/33 §4.8): how far a task may go on its own.
+ * `explore` produces a plan / read-only diagnosis; it must not write until the
+ * owner confirms the plan (executor gate, not a prompt request).
+ */
+export type TaskMode = 'execute' | 'explore'
+
 export type ThreadReleaseReason = 'handback' | 'stopped' | 'superseded' | 'failed'
 
 export type TaskInputStatus = 'pending' | 'delivered' | 'read' | 'returned'
@@ -113,6 +120,14 @@ export interface Task {
    * assertions); null for tasks created without a source sentence.
    */
   sourceText?: string | null
+  /**
+   * Slice S-G: the range the owner confirmed with the front desk (3–5 phrases).
+   * The executor prints it as a 【范围基线】 block so progress and receipts can
+   * be checked against it; null = the request was specific enough.
+   */
+  scope?: string[] | null
+  /** Slice S-G: `execute` (default) or `explore` (plan / read-only). */
+  mode?: TaskMode
   /** Slice CH (O1): expert adapter chosen for this task; null = route at execution time. */
   expert?: string | null
   riskLevel: RiskLevel

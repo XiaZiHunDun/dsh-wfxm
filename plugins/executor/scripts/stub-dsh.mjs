@@ -45,7 +45,7 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({
         type: 'final',
-        text: `task=${process.env.DSH_WFXM_TASK_ID ?? ''} cp=${process.env.DSH_WFXM_CHECKPOINT_ID ?? ''} attempt=${process.env.DSH_WFXM_ATTEMPT ?? ''} project=${process.env.DSH_WFXM_PROJECT_ID ?? 'none'} approved=${process.env.DSH_WFXM_APPROVED_LEVEL ?? 'none'} node_env=${process.env.NODE_ENV ?? 'unset'} mem=${process.env.DSH_WFXM_MEMORY_INJECTED_IDS ?? 'none'} memproject=${process.env.DSH_WFXM_MEMORY_PROJECT_ID ?? 'none'}`,
+        text: `task=${process.env.DSH_WFXM_TASK_ID ?? ''} cp=${process.env.DSH_WFXM_CHECKPOINT_ID ?? ''} attempt=${process.env.DSH_WFXM_ATTEMPT ?? ''} project=${process.env.DSH_WFXM_PROJECT_ID ?? 'none'} approved=${process.env.DSH_WFXM_APPROVED_LEVEL ?? 'none'} perm=${process.env.DSH_PERMISSION_MODE ?? 'none'} node_env=${process.env.NODE_ENV ?? 'unset'} mem=${process.env.DSH_WFXM_MEMORY_INJECTED_IDS ?? 'none'} memproject=${process.env.DSH_WFXM_MEMORY_PROJECT_ID ?? 'none'}`,
       })
       break
     case 'attach': {

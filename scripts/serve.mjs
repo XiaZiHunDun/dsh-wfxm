@@ -72,12 +72,13 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn, recallFacts } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 import {
   createDecisionRunner,
   createOrchestratorForeground,
   listPromptAssets,
+  listPromptBlocks,
   summarizeConversationSemantics,
 } from '@dsh-wfxm/orchestrator'
 import {
@@ -103,7 +104,7 @@ import {
   readTraceHealthConfig,
   spawnRunner,
 } from '@dsh-wfxm/svcops'
-import { createFrontDeskTaskSubmit, createIsolationResolver, summarizeTaskDigest } from '@dsh-wfxm/tasks'
+import { createFrontDeskTaskPort, createIsolationResolver, summarizeTaskDigest } from '@dsh-wfxm/tasks'
 import {
   AlreadyRunningError,
   EXIT_ALREADY_RUNNING,
@@ -230,8 +231,12 @@ async function main() {
   }
   log('[startup] 1/8 config ok')
   log('config', { dataDir: config.dataDir, db: config.dbPath, channel: config.channel, foreground: config.foreground })
-  // docs/25 A-1: the exact natural-language assets this process runs with.
-  log('prompt-assets', listPromptAssets().map((asset) => asset.stamp).join(' '))
+  // docs/25 A-1 / docs/33 §4.1: the exact natural-language assets and prompt
+  // blocks this process runs with.
+  log('prompt-assets', [
+    ...listPromptAssets().map((asset) => asset.stamp),
+    ...listPromptBlocks().map((block) => block.stamp),
+  ].join(' '))
   // Slice BT: one flag for the whole outbound presentation layer.
   log('presentation', { enabled: config.presentation })
 
@@ -700,8 +705,8 @@ async function main() {
               toolsEnabled: frontdeskTools,
               writeToolsEnabled: frontdeskWriteTools,
               mediaToolsEnabled: frontdeskMediaTools,
-              // Slice CB (P0-2): task creation is a deterministic port call.
-              submitTask: createFrontDeskTaskSubmit(tasks),
+              // Slice CB (P0-2) / S-D: every task write goes through this port.
+              taskPort: createFrontDeskTaskPort(tasks),
               ...(mailTodos === null ? {} : { mailTodos }),
               // Slice BP (J4): 「看看日程」直接读本机日程库，不跑模型、不建任务。
               calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),
@@ -717,11 +722,18 @@ async function main() {
                 listeningPorts: () => probeListeningPorts(spawnRunner),
                 logErrors: (minutes) => probeLogErrors(spawnRunner, minutes ?? quickLogWindowMinutes),
               },
-              fallback: createRuleForeground({ tasks }),
               // Slice AT (J5): 前台只能写提醒表，不执行任何外部动作。
               reminders: createReminderPort(stores.reminders),
               // Slice BY (J5): 待办同样只写本模块的表，不建任务。
               todos: createTodoPort(stores.todos),
+              // Slice S-E (docs/33 §4.5): 记忆只读注入 —— 每轮检索一次，
+              // 带来源与日期；管家永不写记忆，写入属任务层 memory_write。
+              memory: (query, projectId) => recallFacts(stores.memory, { text: query, projectId, limit: 5 })
+                .map((fact) => ({
+                  text: `${fact.subject} / ${fact.predicate} = ${fact.value}`,
+                  source: `${fact.kind}:${fact.id.slice(0, 8)}`,
+                  at: fact.createdAt.slice(0, 10),
+                })),
               logger: { warn: (message) => log('front:warn', message) },
             })
           },

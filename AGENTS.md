@@ -65,7 +65,8 @@
   已撤出主线。生产进程现状需先核实，重启/发布须得到 owner 批准；备份和迁移边界见
   [docs/16](docs/16-部署与运行.md)。Web 控制台不是基础部署默认项。
 - **前台**：唯一 Router 是 `orchestrator`，输出七动作 `answer/ack/ask/accept/attach/ignore/stop`；
-  任务创建只走 `TaskSubmitPort`。前台工具默认关闭，打开时仍受回合票据与风险上限约束。
+  任务写只走 `TaskPort`（`submit` / `cancel` / `queueInput`），前台不直写任务表；模型失败只回 ack，
+  不派单。前台工具默认关闭，打开时仍受回合票据与风险上限约束。
 - **执行面**：⑤ 任务内核 + dsh 执行器；写后验证（docs/25 B-1）默认开启，失败摘要回灌一次后转 attention。
 - **提示资产**：`frontdesk.decision` / `frontdesk.persona` 与 `AGENTS.md` 由
   `scripts/verify-prompt-assets.mjs` 锁定 `id@version:hash`；改文案必须升版本（docs/25 A-1）。

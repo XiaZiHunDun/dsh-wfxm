@@ -10,11 +10,12 @@
  *
  * Guarantees kept by construction:
  *
- * - **#11 the front stage never executes**: it only creates tasks / queues input.
- *   The decision run itself is tool-less (see `assets/frontdesk.patch.yml`).
+ * - **#11 the front stage never executes**: it only creates tasks / queues input
+ *   through `TaskPort`. The decision run itself is tool-less (see
+ *   `assets/frontdesk.patch.yml`).
  * - **The model never widens scope**: `parseDecision` rejects R2/R3 and unknown
- *   shapes; a rejected or failed decision degrades to the deterministic rule
- *   foreground with a `note`, never to a guess.
+ *   shapes; a rejected or failed decision degrades to a visible ack, never to a
+ *   guess and never to a task (docs/33 P5-A).
  * - **A degradation is visible**: the outcome carries `note`, which the host
  *   records as a route decision (AR13: no silent drop, no silent fallback).
  *   A local quick answer carries `note: quick-answer:<kind>` for the same reason.
@@ -22,12 +23,24 @@
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
 import { EXPERT_USAGE, isSupplementForLiveInput, parseExpertDirective } from '@dsh-wfxm/tasks'
-import type { TaskStore, TaskSubmitPort } from '@dsh-wfxm/tasks'
+import type { TaskPort, TaskStore } from '@dsh-wfxm/tasks'
 import { DEFAULT_MAX_INTENT_CHARS, parseDecision, type Decision, type DecisionRepeat } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
-import { buildDecisionPrompt, type ConversationTurn } from './prompt.js'
+import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
+import { buildDecisionPromptTrace, type ConversationTurn } from './prompt.js'
 import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
+import {
+  decisionReason,
+  degradedReason,
+  deskReason,
+  ignoredReason,
+  quickAnswerReason,
+  targetReason,
+  withContextTrim,
+  type FrontDeskNote,
+  type FrontDeskReason,
+} from './reason.js'
 
 /**
  * 已由宿主格式化好的提醒视图（本包不 import reminder，保持端口无关）。
@@ -85,9 +98,9 @@ export interface PromptDecisionMeta {
 }
 
 export type ForegroundOutcome = (
-  | { action: 'task-created'; taskId: string; note?: string }
-  | { action: 'input-queued'; taskId: string; inputId: string; note?: string }
-  | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: string }
+  | { action: 'task-created'; taskId: string; note?: FrontDeskNote }
+  | { action: 'input-queued'; taskId: string; inputId: string; note?: FrontDeskNote }
+  | { action: 'reply'; text: string; threadId: string; evidenceRefs?: string[]; note?: FrontDeskNote }
   | {
       action: 'reminder-created'
       reminderId: string
@@ -97,22 +110,22 @@ export type ForegroundOutcome = (
       when: string
       repeatLabel: string
       threadId: string
-      note?: string
+      note?: FrontDeskNote
     }
-  | { action: 'reminder-list'; items: ReminderView[]; threadId: string; note?: string }
+  | { action: 'reminder-list'; items: ReminderView[]; threadId: string; note?: FrontDeskNote }
   | {
       action: 'reminder-cancelled'
       reminderId: string
       text: string
       when: string
       threadId: string
-      note?: string
+      note?: FrontDeskNote
     }
   // Slice BY (J5): 个人待办；宿主据此生成回执，前台不执行任何外部动作。
-  | { action: 'todo-added'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
-  | { action: 'todo-list'; items: TodoView[]; threadId: string; note?: string }
-  | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
-  | { action: 'none'; reason: string; note?: string }
+  | { action: 'todo-added'; todoId: string; text: string; openCount: number; threadId: string; note?: FrontDeskNote }
+  | { action: 'todo-list'; items: TodoView[]; threadId: string; note?: FrontDeskNote }
+  | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: FrontDeskNote }
+  | { action: 'none'; reason: FrontDeskReason; note?: FrontDeskNote }
 ) & PromptDecisionMeta
 
 export interface ForegroundInput {
@@ -121,6 +134,12 @@ export interface ForegroundInput {
   text: string | null
   /** Recent turns of this thread (旧→新), assembled by the host. */
   history?: readonly ConversationTurn[]
+  /**
+   * Slice S-B (docs/33 G5): the previous turn's `ack` text when the owner has
+   * not answered it yet. The host derives it from `route_decisions`; absent
+   * means "no unconfirmed ack", not "unknown".
+   */
+  pendingAck?: string | null
 }
 
 export type ForegroundHandler = (
@@ -143,14 +162,27 @@ export const DEFAULT_LIVE_STATUSES: readonly string[] = [
 /** Shown when the channel sends something the front desk cannot act on. */
 export const NON_TEXT_REPLY = '暂时只支持文本消息，请直接发文字。'
 
+/**
+ * Slice S-D (P5-A): the only thing a failed decision may say. It asks for the
+ * same thing again instead of starting a task with a guessed scope.
+ */
+export const DEGRADED_REPLY =
+  '这条我先记下了，但这次没能可靠地判断该怎么做。请再发一次，或说明要做什么、对象和期望结果。'
+
 export interface OrchestratorForegroundOptions {
   tasks: TaskStore
   /** The model seam: prompt in, raw model text out. `createDshDecisionRunner`. */
   decide: (prompt: string, sessionKey?: string) => Promise<string>
-  /** Downgrade path for a failed / rejected decision. Defaults to the rule foreground. */
-  fallback?: ForegroundHandler
   liveStatuses?: readonly string[]
   maxReplyChars?: number
+  /**
+   * Slice S-E (docs/33 §4.5): read-only fact recall. Called once per model
+   * turn, after the S1 rules fall through and before the prompt is built, with
+   * the message text and the turn's project. It must not write; a missing port
+   * and a throwing port both render the explicit "本次无长期记忆" line (AR13)
+   * instead of quietly looking like a thread with no history.
+   */
+  memory?: ((query: string, projectId: string | null) => readonly MemoryFactView[]) | null
   /**
    * ⑤ rejects intents over 500 characters; validating here means an oversized
    * intent degrades instead of throwing inside `createTask`.
@@ -180,14 +212,16 @@ export interface OrchestratorForegroundOptions {
    */
   calendarView?: ((input: { days: number }) => Promise<string | null>) | null
   /**
-   * Slice CB (P0-2): the task-submit port. `accept` on an idle thread only
-   * calls this; the front desk no longer writes tasks itself. A missing port
-   * degrades loudly (`task-submit-unavailable`), never to a duplicate.
+   * Slice S-D (docs/33 P6): the only task write surface. `accept` submits,
+   * `stop` cancels, `attach` queues; the front desk no longer touches the task
+   * tables. A missing port is a visible capability gap per verb
+   * (`task-submit-unavailable` / `task-cancel-unavailable` /
+   * `task-queue-unavailable`), never a duplicate or a silent write.
    */
-  submitTask?: TaskSubmitPort | null
+  taskPort?: TaskPort | null
   /**
    * The runtime exposes `task_status` (read-only). Slice CB: `accept` no longer
-   * needs a model-created task id — creation goes through `submitTask`.
+   * needs a model-created task id — creation goes through `taskPort`.
    */
   toolsEnabled?: boolean
   /**
@@ -315,12 +349,17 @@ export function matchCalendarViewRequest(text: string): CalendarViewRequest | nu
   return { days: calendarDays(trimmed) }
 }
 
-function liveTaskOn(
+/**
+ * Slice S-B: up to `MAX_LIVE_TASKS` live tasks on this thread, newest binding
+ * last. The pack shows two so "那两个任务哪个好了" is answerable (docs/33 G4).
+ */
+function liveTasksOn(
   tasks: TaskStore,
   threadId: string,
   liveStatuses: readonly string[],
   projectId: string | null = null,
-): LiveTask | null {
+): LiveTask[] {
+  const found: LiveTask[] = []
   const bindings = tasks.listTaskThreads({ threadId, liveOnly: true })
   for (const binding of bindings) {
     const task = tasks.getTask(binding.taskId)
@@ -329,7 +368,27 @@ function liveTaskOn(
     // another project is new work, not a supplement (docs/27 P-09/P-12); an
     // unknown project on either side keeps the old attach behaviour.
     if (projectId !== null && task.projectId !== null && task.projectId !== projectId) continue
-    return { id: task.id, status: task.status, intent: task.intent }
+    found.push({ id: task.id, status: task.status, intent: task.intent })
+    if (found.length === MAX_LIVE_TASKS) break
+  }
+  return found
+}
+
+/**
+ * Slice S-B (docs/33 G6): the last receipt this thread got, newest task
+ * binding first. Read-only: receipts are ⑤'s rows, the front desk only shows
+ * the conclusion plus its evidence locators.
+ */
+function latestReceiptOn(tasks: TaskStore, threadId: string): ReceiptView | null {
+  const bindings = tasks.listTaskThreads({ threadId })
+  for (let index = bindings.length - 1; index >= 0; index -= 1) {
+    const receipts = tasks.listReceipts(bindings[index].taskId)
+    const last = receipts[receipts.length - 1]
+    if (last === undefined) continue
+    return {
+      summary: last.summary,
+      ...last.evidenceRefs.length === 0 ? {} : { evidenceRefs: last.evidenceRefs },
+    }
   }
   return null
 }
@@ -347,28 +406,66 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const toolsEnabled = options.toolsEnabled === true
   const writeToolsEnabled = options.writeToolsEnabled === true
   const mediaToolsEnabled = options.mediaToolsEnabled === true
-  const submitTask = options.submitTask ?? null
+  const taskPort = options.taskPort ?? null
+  const memory = options.memory ?? null
 
-  function queue(result: IngestResult, taskId: string): ForegroundOutcome {
-    const input = tasks.enqueueInput({ taskId, inboxId: result.inbox.id })
-    return { action: 'input-queued', taskId, inputId: input.id, promptVersion: DECISION_PROMPT_STAMP }
+  /** `attach` / live-task supplement: one queue through the port, never a store call. */
+  function queue(
+    result: IngestResult,
+    taskId: string,
+    threadId: string,
+    trimmed: readonly ContextBlockId[] = [],
+  ): ForegroundOutcome {
+    if (taskPort === null) {
+      return {
+        action: 'reply',
+        text: '这条补充没有并进任务：任务队列暂不可用。',
+        threadId,
+        note: withContextTrim('task-queue-unavailable', trimmed),
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
+    }
+    try {
+      const queued = taskPort.queueInput({ taskId, inboxId: result.inbox.id })
+      return {
+        action: 'input-queued',
+        taskId,
+        inputId: queued.inputId,
+        ...trimmed.length === 0 ? {} : { note: withContextTrim(decisionReason('attach'), trimmed) },
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
+    } catch (error) {
+      logger?.warn?.(`queue input failed: ${error instanceof Error ? error.message : String(error)}`)
+      return {
+        action: 'reply',
+        text: '这条补充没有并进任务，请稍后再试。',
+        threadId,
+        note: withContextTrim('task-queue-unavailable', trimmed),
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
+    }
   }
 
-  async function degrade(
-    input: ForegroundInput,
+  /**
+   * Slice S-D (docs/33 P5-A): a failed / rejected decision only ever answers —
+   * it never creates work. The rule foreground used to take over here, which
+   * turned one model hiccup into a task nobody asked to scope. The note keeps
+   * the reason traceable (AR13), the version keeps the prompt traceable.
+   */
+  function degrade(
     threadId: string,
     reason: string,
-  ): Promise<ForegroundOutcome> {
-    const note = `orchestrator-fallback: ${reason}`
+    trimmed: readonly ContextBlockId[] = [],
+  ): ForegroundOutcome {
+    const note = withContextTrim(degradedReason(reason), trimmed)
     logger?.warn?.(note)
-    if (options.fallback === undefined) {
-      // No downgrade path configured: fail loudly instead of dropping the message.
-      throw new Error(note)
+    return {
+      action: 'reply',
+      text: DEGRADED_REPLY,
+      threadId,
+      note,
+      promptVersion: DECISION_PROMPT_STAMP,
     }
-    const outcome = await options.fallback(input)
-    // The rejection came from a decision run, so the version that produced the
-    // unusable output stays traceable even though the action is rule-derived.
-    return { ...outcome, note, promptVersion: DECISION_PROMPT_STAMP }
   }
 
   /** Slice BN: 只读提取，直接回话，不建任务、不写邮箱。 */
@@ -420,7 +517,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     threadId: string,
     todoOwner: string | null,
   ): ForegroundOutcome {
-    const note = `desk:${match.kind}`
+    const note = deskReason(match.kind)
 
     if (match.kind === 'reminder-list') {
       if (reminders === null) return { action: 'reply', text: '提醒功能暂不可用。', threadId, note }
@@ -532,9 +629,9 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     }
   }
 
-  return async ({ result, text, history }) => {
+  return async ({ result, text, history, pendingAck }) => {
     if (result.target.kind !== 'orchestrator') {
-      return { action: 'none', reason: `target:${result.target.kind}` }
+      return { action: 'none', reason: targetReason(result.target.kind) }
     }
     if (result.duplicate) return { action: 'none', reason: 'duplicate' }
     const thread = result.thread
@@ -553,7 +650,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         action: 'reply',
         text: quick.text,
         threadId: thread.id,
-        note: `quick-answer:${quick.kind}`,
+        note: quickAnswerReason(quick.kind),
       }
     }
 
@@ -573,12 +670,15 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const desk = matchDeskAction(trimmed, clock())
     if (desk !== null) return runDesk(desk, result, thread.id, todoOwner)
 
-    const live = liveTaskOn(tasks, thread.id, liveStatuses, result.project?.projectId ?? null)
+    const liveTasks = liveTasksOn(tasks, thread.id, liveStatuses, result.project?.projectId ?? null)
+    const live: LiveTask | null = liveTasks[0] ?? null
     // 15 §9.6 allows one live default owner per thread, so a project switch while
     // another project's task is running cannot simply start a second task. Ask
     // the owner to stop it first instead of silently feeding the new project's
     // text into the old task (docs/27 P-09/P-12).
-    const otherLive = live === null ? liveTaskOn(tasks, thread.id, liveStatuses) : null
+    const otherLive = live === null
+      ? liveTasksOn(tasks, thread.id, liveStatuses)[0] ?? null
+      : null
     if (otherLive !== null) {
       const ref = otherLive.id.slice(0, 8)
       return {
@@ -609,10 +709,24 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     }
     const nowAt = clock()
     // Slice CA: 不再注入提醒/待办列表；这两类请求在 S1 已经答完。
-    const prompt = buildDecisionPrompt({
+    // Slice S-E: 记忆只在模型真的要做决定时检索一次，只读；失败即"本次无".
+    let facts: readonly MemoryFactView[] = []
+    if (memory !== null) {
+      try {
+        facts = memory(trimmed, result.project?.projectId ?? null)
+      } catch (error) {
+        logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    // Slice S-B: 上下文由 ContextPack 装配，被裁掉的块记在 outcome note 里。
+    const trace = buildDecisionPromptTrace({
       text: promptText,
       projectName: result.project?.name ?? null,
-      liveTask: live,
+      projectId: result.project?.projectId ?? null,
+      liveTasks,
+      receipt: latestReceiptOn(tasks, thread.id),
+      pendingAck: pendingAck ?? null,
+      facts,
       ...history === undefined ? {} : { history },
       now: nowAt,
       toolsEnabled,
@@ -620,6 +734,8 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       mediaToolsEnabled,
       turnId: result.inbox.id,
     })
+    const prompt = trace.prompt
+    const trimmedBlocks = trace.trimmed
 
     let decision: Decision
     try {
@@ -629,11 +745,11 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
         ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
       })
-      if (!parsed.ok) return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, parsed.reason)
+      if (!parsed.ok) return degrade(thread.id, parsed.reason, trimmedBlocks)
       decision = parsed.decision
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, `decision-failed: ${message}`)
+      return degrade(thread.id, `decision-failed: ${message}`, trimmedBlocks)
     }
 
     if (decision.action === 'answer' || decision.action === 'ack' || decision.action === 'ask') {
@@ -642,7 +758,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         text: decision.text,
         threadId: thread.id,
         ...(decision.evidenceRefs === undefined ? {} : { evidenceRefs: decision.evidenceRefs }),
-        note: `decision:${decision.action}`,
+        note: withContextTrim(decisionReason(decision.action), trimmedBlocks),
         promptVersion: DECISION_PROMPT_STAMP,
       }
     }
@@ -651,16 +767,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       // Validation already required a live task; re-check because the caller
       // may have closed it between the decision and now.
       if (live === null) {
-        return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'attach-without-task')
+        return degrade(thread.id, 'attach-without-task', trimmedBlocks)
       }
-      return queue(result, live.id)
+      return queue(result, live.id, thread.id, trimmedBlocks)
     }
 
     if (decision.action === 'ignore') {
       return {
         action: 'none',
-        reason: decision.reason === undefined ? 'ignored' : `ignored:${decision.reason}`,
-        note: 'decision:ignore',
+        reason: ignoredReason(decision.reason),
+        note: withContextTrim(decisionReason('ignore'), trimmedBlocks),
         promptVersion: DECISION_PROMPT_STAMP,
       }
     }
@@ -671,19 +787,28 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           action: 'reply',
           text: '当前没有进行中的任务，无需停止。',
           threadId: thread.id,
-          note: 'decision:stop',
+          note: withContextTrim(decisionReason('stop'), trimmedBlocks),
+          promptVersion: DECISION_PROMPT_STAMP,
+        }
+      }
+      if (taskPort === null) {
+        return {
+          action: 'reply',
+          text: '停止任务失败：任务控制暂不可用。',
+          threadId: thread.id,
+          note: withContextTrim('task-cancel-unavailable', trimmedBlocks),
           promptVersion: DECISION_PROMPT_STAMP,
         }
       }
       try {
-        tasks.transition(live.id, { to: 'cancelled', summary: 'cancelled by owner' })
+        taskPort.cancel({ taskId: live.id, reason: 'cancelled by owner' })
       } catch (error) {
         logger?.warn?.(`stop failed: ${error instanceof Error ? error.message : String(error)}`)
         return {
           action: 'reply',
           text: '停止任务失败，请稍后再试。',
           threadId: thread.id,
-          note: 'decision:stop',
+          note: withContextTrim(decisionReason('stop'), trimmedBlocks),
           promptVersion: DECISION_PROMPT_STAMP,
         }
       }
@@ -692,7 +817,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         action: 'reply',
         text: `已停止任务：「${intent}」。`,
         threadId: thread.id,
-        note: 'decision:stop',
+        note: withContextTrim(decisionReason('stop'), trimmedBlocks),
         promptVersion: DECISION_PROMPT_STAMP,
       }
     }
@@ -713,40 +838,39 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           promptVersion: DECISION_PROMPT_STAMP,
         }
       }
-      return queue(result, live.id)
+      return queue(result, live.id, thread.id, trimmedBlocks)
     }
     // Slice CB (P0-2): the front desk no longer creates tasks itself; the
     // submit port does. Without it the capability does not exist — degrade
     // loudly instead of writing a task through a second path.
-    if (submitTask === null) {
-      return await degrade({ result, text, ...history === undefined ? {} : { history } }, thread.id, 'task-submit-unavailable')
+    if (taskPort === null) {
+      return degrade(thread.id, 'task-submit-unavailable', trimmedBlocks)
     }
     try {
-      const submitted = submitTask.submit({
+      const submitted = taskPort.submit({
         intent: decision.intent,
         sourceText: trimmed,
         risk: decision.risk,
+        ...decision.scope === undefined ? {} : { scope: decision.scope },
+        mode: decision.mode,
         expert: taskExpert,
         threadId: thread.id,
         originMsgId: result.inbox.msgId,
         correlationId: result.inbox.id,
         projectId: result.project?.projectId ?? null,
       })
-      return submitted.note === undefined
-        ? { action: 'task-created', taskId: submitted.taskId, promptVersion: DECISION_PROMPT_STAMP }
-        : {
-            action: 'task-created',
-            taskId: submitted.taskId,
-            note: submitted.note,
-            promptVersion: DECISION_PROMPT_STAMP,
-          }
+      const note = submitted.note === undefined && trimmedBlocks.length === 0
+        ? undefined
+        : withContextTrim(submitted.note ?? decisionReason('accept'), trimmedBlocks)
+      return {
+        action: 'task-created',
+        taskId: submitted.taskId,
+        ...note === undefined ? {} : { note },
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return await degrade(
-        { result, text, ...history === undefined ? {} : { history } },
-        thread.id,
-        `task-submit-failed: ${message}`,
-      )
+      return degrade(thread.id, `task-submit-failed: ${message}`, trimmedBlocks)
     }
   }
 }

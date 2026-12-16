@@ -114,6 +114,7 @@ export {
   createLocalMemoryProvider,
   createMemoryProvider,
   readMemoryProviderConfig,
+  recallFacts,
   renderMemoryFacts,
 } from './memory-provider.js'
 export { createAgentRagProvider } from './agent-rag-provider.js'

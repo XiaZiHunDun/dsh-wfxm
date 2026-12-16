@@ -13,7 +13,7 @@ import {
   backoffMs,
   completeTask,
   createAgentRagReporter,
-  createFrontDeskTaskSubmit,
+  createFrontDeskTaskPort,
   createTaskStore,
   createTaskWorker,
   currentCheckpointId,
@@ -70,7 +70,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 20)
+  assert.equal(row.version, 21)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -108,7 +108,7 @@ await check('v20: tasks.source_text persists the owner wording and defaults to n
     riskLevel: 'R1',
   })
   const plain = store.createTask({ intent: '看日志', riskLevel: 'R1' })
-  return row.version === 20
+  return row.version === 21
     && columns.includes('source_text')
     && task.sourceText === sourceWording
     && store.getTask(task.id).sourceText === sourceWording
@@ -116,7 +116,7 @@ await check('v20: tasks.source_text persists the owner wording and defaults to n
 })
 
 await check('front desk submit stores the owner wording beside the rewritten intent', () => {
-  const port = createFrontDeskTaskSubmit(store)
+  const port = createFrontDeskTaskPort(store)
   const submitted = port.submit({
     intent: '修复配置并确认服务可用',
     sourceText: sourceWording,
@@ -204,8 +204,8 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 20
-    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text']
+    && version.version === 21
+    && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text', 'scope_json', 'mode']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
     && objects.includes('ux_task_events_seq')
@@ -304,6 +304,8 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     ALTER TABLE tasks DROP COLUMN expert;
     ALTER TABLE tasks DROP COLUMN source_text;
     ALTER TABLE tasks DROP COLUMN suggestion_id;
+    ALTER TABLE tasks DROP COLUMN scope_json;
+    ALTER TABLE tasks DROP COLUMN mode;
     DROP INDEX ux_receipts_seq;
     ALTER TABLE receipts DROP COLUMN outcome;
     ALTER TABLE receipts DROP COLUMN seq;
@@ -334,7 +336,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 20
+    && version.version === 21
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -3652,6 +3654,26 @@ await check('P2-4: task_submit forwards the turn inbox id as correlationId', asy
   return task.correlationId === 'inbox_tool_1'
     && orphan.correlationId !== 'inbox_tool_1'
     && orphan.correlationId.length > 0
+})
+
+// ---- 切片 S-G：任务行的范围基线 / 执行模式（docs/33 §4.8） ---------------------
+
+await check('SG: scope and mode round-trip, and the default mode is execute', () => {
+  const scoped = store.createTask({
+    intent: '优化日志清理',
+    riskLevel: 'R0',
+    scope: ['清理 7 天前的日志', '保留最近一次错误现场'],
+    mode: 'explore',
+  })
+  const plain = store.createTask({ intent: '清理日志', riskLevel: 'R0' })
+  const loaded = store.getTask(scoped.id)
+  const plainLoaded = store.getTask(plain.id)
+  return loaded !== null
+    && JSON.stringify(loaded.scope) === JSON.stringify(['清理 7 天前的日志', '保留最近一次错误现场'])
+    && loaded.mode === 'explore'
+    && plainLoaded !== null
+    && (plainLoaded.scope === null || plainLoaded.scope === undefined)
+    && plainLoaded.mode === 'execute'
 })
 
 // ---- teardown ---------------------------------------------------------------

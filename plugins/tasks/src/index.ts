@@ -51,8 +51,15 @@ export {
   planTaskRiskForTexts,
 } from './risk.js'
 export { MAX_SUPPLEMENT_CHARS, isSupplementForLiveInput } from './supplement.js'
-export type { TaskSubmitInput, TaskSubmitPort, TaskSubmitResult } from './frontdesk.js'
-export { createFrontDeskTaskSubmit } from './frontdesk.js'
+export type {
+  TaskCancelInput,
+  TaskPort,
+  TaskQueueInput,
+  TaskQueueResult,
+  TaskSubmitInput,
+  TaskSubmitResult,
+} from './frontdesk.js'
+export { createFrontDeskTaskPort } from './frontdesk.js'
 export type { TaskDigest, TaskDigestCounts, TaskDigestWindow } from './digest.js'
 export { summarizeTaskDigest } from './digest.js'
 export type {

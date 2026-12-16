@@ -19,7 +19,7 @@
 
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createFrontDeskTaskSubmit, createTaskStore } from '@dsh-wfxm/tasks'
+import { createFrontDeskTaskPort, createTaskStore } from '@dsh-wfxm/tasks'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import {
   createFeishuChannel,
@@ -28,7 +28,7 @@ import {
   loadFeishuCredentials,
 } from '@dsh-wfxm/feishu'
 import { createApprovalStore } from '@dsh-wfxm/governance'
-import { createRuleForeground, createWfxmHost } from '@dsh-wfxm/host'
+import { createWfxmHost } from '@dsh-wfxm/host'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
 
@@ -111,7 +111,7 @@ host = createWfxmHost({
           return createOrchestratorForeground({
             tasks,
             decide: runner,
-            submitTask: createFrontDeskTaskSubmit(tasks),
+            taskPort: createFrontDeskTaskPort(tasks),
             probe: createResourceProbe({ runner: spawnRunner }),
             checks: {
               unitStatus: async (unit) => {
@@ -124,7 +124,6 @@ host = createWfxmHost({
               listeningPorts: () => probeListeningPorts(spawnRunner),
               logErrors: (minutes) => probeLogErrors(spawnRunner, minutes),
             },
-            fallback: createRuleForeground({ tasks }),
             logger: { warn: (message) => log('front:warn', message) },
           })
         },

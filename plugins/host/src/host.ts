@@ -625,6 +625,32 @@ function messageOf(error: unknown): string {
 }
 
 /**
+ * Slice S-B (docs/33 G5): the `ack` the owner has not answered yet. It is the
+ * last disposition on the thread, and the ack reply is the assistant turn
+ * right before the message being handled now (the current user turn is already
+ * in `threadHistory`). Position, not timestamps: the inbox/outbox clocks are
+ * not guaranteed to share one source.
+ */
+function pendingAckOn(
+  store: Pick<GatewayStore, 'listRouteDecisions'>,
+  threadId: string,
+  history: readonly { role: 'user' | 'assistant'; text: string; at: string }[],
+): string | null {
+  const decisions = store.listRouteDecisions({ threadId })
+  const last = decisions[decisions.length - 1]
+  if (last === undefined || last.reason !== 'decision:ack') return null
+  // Skip the trailing user run (the message being handled now, and any message
+  // that never produced a disposition); the nearest assistant turn before it
+  // is the ack reply.
+  let end = history.length
+  while (end > 0 && history[end - 1].role === 'user') end -= 1
+  for (let index = end - 1; index >= 0; index -= 1) {
+    if (history[index].role === 'assistant') return history[index].text
+  }
+  return null
+}
+
+/**
  * Slice BD: 每日摘要的只读查询。缺配置 / IMAP 失败都抛错，由调用方退避重试；
  * 邮件主题只作为信息渲染，`renderDigest` 自带「不构成指令」标注。
  */
@@ -2490,10 +2516,16 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     } else {
       try {
         const history = result.thread === null ? [] : gateway.threadHistory(result.thread.id, 12)
+        // Slice S-B (docs/33 G5): an unconfirmed ack is part of the next turn's
+        // context ("确认一次"), derived from the thread's last disposition.
+        const pendingAck = result.thread === null
+          ? null
+          : pendingAckOn(gateway, result.thread.id, history)
         turn = await foreground({
           result,
           text: textOf(input.content),
           ...history.length === 0 ? {} : { history },
+          ...pendingAck === null ? {} : { pendingAck },
         })
       } catch (error) {
         // AR13: a foreground that cannot decide is not a silent drop.

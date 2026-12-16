@@ -36,6 +36,7 @@ import {
   type TaskEvent,
   type TaskEventType,
   type TaskInput,
+  type TaskMode,
   type TaskInputStatus,
   type TaskPriority,
   type TaskStatus,
@@ -70,6 +71,10 @@ export interface CreateTaskInput {
   intent: string
   /** Slice CI: the owner's sentence before the model rewrote it (docs/15 §五). */
   sourceText?: string | null
+  /** Slice S-G: confirmed range baseline (3–5 phrases); null = not needed. */
+  scope?: readonly string[] | null
+  /** Slice S-G: `explore` never writes until the owner confirms the plan. */
+  mode?: TaskMode
   riskLevel: RiskLevel
   /**
    * Slice CC: claim order. Owner-initiated work (the default) beats background
@@ -591,6 +596,8 @@ interface TaskRow {
   start_cursor: string | null
   intent: string
   source_text: string | null
+  scope_json: string | null
+  mode: string | null
   expert: string | null
   risk_level: RiskLevel
   priority: TaskPriority
@@ -747,6 +754,21 @@ function parseEvidenceRefs(raw: string | null): string[] {
   }
 }
 
+/** Slice S-G: `scope_json` is a JSON array of phrases; anything else is null. */
+function parseScopeJson(value: string | null): string[] | null {
+  if (value === null || value === '') return null
+  const parsed = parseJson(value)
+  if (!Array.isArray(parsed)) return null
+  const items = parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  return items.length === 0 ? null : items
+}
+
+function normalizeScopeInput(scope: readonly string[] | null | undefined): string[] | null {
+  if (scope === null || scope === undefined) return null
+  const items = scope.map((item) => item.trim()).filter((item) => item !== '')
+  return items.length === 0 ? null : items
+}
+
 function toTask(row: TaskRow): Task {
   return {
     id: row.id,
@@ -756,6 +778,8 @@ function toTask(row: TaskRow): Task {
     startCursor: row.start_cursor,
     intent: row.intent,
     sourceText: row.source_text,
+    scope: parseScopeJson(row.scope_json),
+    mode: row.mode === 'explore' ? 'explore' : 'execute',
     expert: row.expert,
     riskLevel: row.risk_level,
     priority: row.priority,
@@ -1002,10 +1026,11 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
 
   const insertTask = db.prepare(`
     INSERT INTO tasks(
-      id, project_id, conversation_id, session_id, start_cursor, intent, source_text, expert, risk_level,
+      id, project_id, conversation_id, session_id, start_cursor, intent, source_text, scope_json, mode,
+      expert, risk_level,
       priority, status, plan_json, attempt, max_attempts, lease_owner, lease_expires_at,
       correlation_id, round, origin_msg_id, task_ref, suggestion_id, created_at, started_at, finished_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
   `)
   const selectTask = db.prepare('SELECT * FROM tasks WHERE id = ?')
   // Slice BX: a front-desk draft is created `waiting_approval` with
@@ -2021,6 +2046,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         startCursor: optionalText(input.startCursor, 'startCursor'),
         intent: input.intent.trim(),
         sourceText: optionalText(input.sourceText?.trim(), 'sourceText'),
+        scope: normalizeScopeInput(input.scope),
+        mode: input.mode === 'explore' ? 'explore' : 'execute',
         expert: optionalText(input.expert, 'expert'),
         riskLevel: input.riskLevel,
         priority,
@@ -2061,6 +2088,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
               task.startCursor,
               task.intent,
               task.sourceText ?? null,
+              task.scope === null || task.scope === undefined ? null : JSON.stringify(task.scope),
+              task.mode ?? 'execute',
               task.expert ?? null,
               task.riskLevel,
               task.priority,

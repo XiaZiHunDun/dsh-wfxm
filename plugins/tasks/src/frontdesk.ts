@@ -1,5 +1,5 @@
 /**
- * Task-submit port for the front desk (docs/23 §七 P0-2, Slice CB).
+ * Task write port for the front desk (docs/23 §七 P0-2 / FR-B4, slices CB + S-D).
  *
  * Slice BV let the decision model create the task through `task_submit` and
  * then adopted the id it echoed. That made the model own task creation — an
@@ -8,12 +8,17 @@
  * plans the risk, creates the task, attaches template assertions and binds the
  * thread in one place.
  *
- * The port is deliberately tiny (one method, no reads): the front desk only
- * submits, and a missing port is a visible capability gap (`task-submit-
- * unavailable`), never a silent duplicate.
+ * Slice S-D closes the two remaining direct write paths (`stop` → `transition`,
+ * `attach` → `enqueueInput`): the front desk now writes tasks **only** through
+ * this port, so ⑤ keeps sole ownership of the task tables (docs/33 P6).
+ *
+ * The port is deliberately tiny (three verbs, no reads): the front desk only
+ * submits, cancels and queues. A missing port is a visible capability gap
+ * (`task-submit-unavailable` / `task-cancel-unavailable` /
+ * `task-queue-unavailable`), never a silent duplicate.
  */
 
-import type { RiskLevel, TaskPriority } from './model.js'
+import type { RiskLevel, TaskMode, TaskPriority } from './model.js'
 import { planTaskRiskForTexts } from './risk.js'
 import type { TaskStore } from './store.js'
 
@@ -26,6 +31,13 @@ export interface TaskSubmitInput {
    * also persists it on the task so the executor can see the same words.
    */
   sourceText?: string | null
+  /**
+   * Slice S-G: the range baseline the model proposed and the owner accepted
+   * (3–5 phrases). Persisted on the task and printed to the executor.
+   */
+  scope?: readonly string[] | null
+  /** Slice S-G: `explore` = plan / read-only diagnosis until the owner confirms. */
+  mode?: TaskMode
   /** Only R0/R1 reach here (`parseDecision` rejects R2+ from the model). */
   risk: RiskLevel
   /** Slice CH (O1): `/expert <name>`; `null` means route later. */
@@ -41,11 +53,30 @@ export interface TaskSubmitInput {
 export interface TaskSubmitResult {
   taskId: string
   /** `risk-escalated:<reasons>` when the rule layer raised the level. */
-  note?: string
+  note?: `risk-escalated:${string}`
 }
 
-export interface TaskSubmitPort {
+export interface TaskCancelInput {
+  taskId: string
+  /** Written to the transition summary / event trail. */
+  reason?: string
+}
+
+export interface TaskQueueInput {
+  taskId: string
+  /** The inbox row carrying the supplement. */
+  inboxId: string
+}
+
+export interface TaskQueueResult {
+  inputId: string
+}
+
+/** The only write surface the front desk has (submit / cancel / queueInput). */
+export interface TaskPort {
   submit(input: TaskSubmitInput): TaskSubmitResult
+  cancel(input: TaskCancelInput): void
+  queueInput(input: TaskQueueInput): TaskQueueResult
 }
 
 /**
@@ -53,7 +84,7 @@ export interface TaskSubmitPort {
  * assertions → `bindThread`, in that order (the worker must not see the task
  * before its criteria and owner slot exist).
  */
-export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
+export function createFrontDeskTaskPort(tasks: TaskStore): TaskPort {
   return {
     submit(input: TaskSubmitInput): TaskSubmitResult {
       // The model never raises risk; this deterministic layer may (17 §7.1),
@@ -62,6 +93,8 @@ export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
       const task = tasks.createTask({
         intent: input.intent,
         sourceText: input.sourceText,
+        scope: input.scope ?? null,
+        mode: input.mode ?? 'execute',
         expert: input.expert,
         riskLevel: plan.risk,
         priority: input.priority,
@@ -79,6 +112,16 @@ export function createFrontDeskTaskSubmit(tasks: TaskStore): TaskSubmitPort {
       return plan.reasons.length === 0
         ? { taskId: task.id }
         : { taskId: task.id, note: `risk-escalated:${plan.reasons.join(',')}` }
+    },
+    cancel(input: TaskCancelInput): void {
+      tasks.transition(input.taskId, {
+        to: 'cancelled',
+        summary: input.reason ?? 'cancelled by owner',
+      })
+    },
+    queueInput(input: TaskQueueInput): TaskQueueResult {
+      const queued = tasks.enqueueInput({ taskId: input.taskId, inboxId: input.inboxId })
+      return { inputId: queued.id }
     },
   }
 }

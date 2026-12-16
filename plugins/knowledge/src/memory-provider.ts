@@ -230,6 +230,31 @@ export interface LocalMemoryProviderOptions {
   predicates?: readonly string[]
 }
 
+/**
+ * Read-only lexical recall over live fact cards (docs/33 §4.5). Sync on
+ * purpose: the front desk recalls once before building its prompt and the
+ * local store is a synchronous sqlite read. The provider below and the host
+ * share this one ranking, so "what the butler saw" is the same everywhere.
+ */
+export function recallFacts(store: MemoryStore, input: MemoryRecallInput): MemoryFact[] {
+  const limit = Math.min(50, Math.max(1, input.limit ?? 8))
+  const facts = input.projectId === null || input.projectId === undefined
+    ? store.liveFacts({ scope: 'global' })
+    : store.liveFacts({ forProject: input.projectId })
+  const query = input.text.trim().toLowerCase()
+  const terms = query === '' ? [] : tokenize(query)
+  const scored = facts.map((fact) => {
+    const haystack = `${fact.subject} ${fact.predicate} ${fact.value}`.toLowerCase()
+    const score = terms.reduce((total, term) => (haystack.includes(term) ? total + 1 : total), 0)
+    return { fact, score }
+  })
+  return (terms.length === 0 ? scored : scored.filter((item) => item.score > 0))
+    .sort((left, right) => right.score - left.score
+      || right.fact.createdAt.localeCompare(left.fact.createdAt))
+    .slice(0, limit)
+    .map(({ fact }) => fact)
+}
+
 /** Default backend: same facts, same write gate, no network. */
 export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): MemoryProvider {
   const { store } = options
@@ -242,22 +267,7 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
     },
 
     async recall(input) {
-      const limit = Math.min(50, Math.max(1, input.limit ?? 8))
-      const facts = input.projectId === null || input.projectId === undefined
-        ? store.liveFacts({ scope: 'global' })
-        : store.liveFacts({ forProject: input.projectId })
-      const query = input.text.trim().toLowerCase()
-      const terms = query === '' ? [] : tokenize(query)
-      const scored = facts.map((fact) => {
-        const haystack = `${fact.subject} ${fact.predicate} ${fact.value}`.toLowerCase()
-        const score = terms.reduce((total, term) => (haystack.includes(term) ? total + 1 : total), 0)
-        return { fact, score }
-      })
-      const picked = (terms.length === 0 ? scored : scored.filter((item) => item.score > 0))
-        .sort((left, right) => right.score - left.score
-          || right.fact.createdAt.localeCompare(left.fact.createdAt))
-        .slice(0, limit)
-      return picked.map(({ fact }) => ({
+      return recallFacts(store, input).map((fact) => ({
         id: fact.id,
         scope: projectScopeOf(fact),
         kind: fact.kind,

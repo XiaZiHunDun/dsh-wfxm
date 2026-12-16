@@ -15,6 +15,13 @@
 
 export type DecisionRisk = 'R0' | 'R1'
 
+/**
+ * Slice S-G (docs/33 §4.8): open-ended work carries a range baseline and an
+ * execution mode. `explore` means plan / read-only diagnosis first; the task
+ * layer keeps it read-only until the owner confirms.
+ */
+export type DecisionMode = 'execute' | 'explore'
+
 /** 提醒的重复类型（与 `@dsh-wfxm/reminder` 一致，但本包不 import 它）。 */
 export type DecisionRepeat = 'none' | 'daily' | 'weekly'
 
@@ -22,7 +29,7 @@ export type Decision =
   | { action: 'answer'; text: string; evidenceRefs?: string[] }
   | { action: 'ack'; text: string; evidenceRefs?: string[] }
   | { action: 'ask'; text: string; evidenceRefs?: string[] }
-  | { action: 'accept'; intent: string; risk: DecisionRisk }
+  | { action: 'accept'; intent: string; risk: DecisionRisk; mode: DecisionMode; scope?: string[] }
   | { action: 'attach'; text: string }
   | { action: 'ignore'; reason?: string }
   | { action: 'stop' }
@@ -45,6 +52,10 @@ export const DEFAULT_MAX_REPLY_CHARS = 4_000
 export const DEFAULT_MAX_INTENT_CHARS = 500
 /** `ignore.reason` 只是审计说明，不展示给用户。 */
 export const DEFAULT_MAX_REASON_CHARS = 200
+/** Slice S-G: 范围基线 3–5 条短语，每条 80 字（docs/33 §4.8）。 */
+export const MIN_SCOPE_ITEMS = 3
+export const MAX_SCOPE_ITEMS = 5
+export const MAX_SCOPE_ITEM_CHARS = 80
 /** 提醒语最多 200 字：它只是通知，不是任务描述（S1 规则使用）。 */
 export const DEFAULT_MAX_REMINDER_CHARS = 200
 /** Slice CD (P1-3): speech-side evidence references. */
@@ -95,6 +106,34 @@ function parseRisk(raw: unknown): DecisionRisk | 'invalid-risk' | 'risk-not-allo
   // none, so it is not allowed to raise the level. Reject rather than lower it.
   if (risk === 'R2' || risk === 'R3') return 'risk-not-allowed'
   return 'invalid-risk'
+}
+
+/**
+ * Slice S-G: the optional range baseline. Absent is fine (a specific request
+ * needs none); present but malformed is rejected, because a half-understood
+ * scope would silently widen what the executor may touch.
+ */
+function parseScope(raw: unknown): string[] | undefined | 'invalid-scope' {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) return 'invalid-scope'
+  if (raw.length < MIN_SCOPE_ITEMS || raw.length > MAX_SCOPE_ITEMS) return 'invalid-scope'
+  const items: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') return 'invalid-scope'
+    const value = entry.trim()
+    if (value === '' || value.length > MAX_SCOPE_ITEM_CHARS) return 'invalid-scope'
+    items.push(value)
+  }
+  return items
+}
+
+/** `execute` is the default; anything else is a contract violation. */
+function parseMode(raw: unknown): DecisionMode | 'invalid-mode' {
+  if (raw === undefined || raw === null || raw === '') return 'execute'
+  if (typeof raw !== 'string') return 'invalid-mode'
+  const value = raw.trim().toLowerCase()
+  if (value === 'execute' || value === 'explore') return value
+  return 'invalid-mode'
 }
 
 /**
@@ -153,10 +192,25 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
     const risk = parseRisk(record.risk)
     if (risk === 'invalid-risk' || risk === 'risk-not-allowed') return { ok: false, reason: risk }
 
+    // Slice S-G: optional range baseline + execution mode (docs/33 §4.8).
+    const scope = parseScope(record.scope)
+    if (scope === 'invalid-scope') return { ok: false, reason: 'invalid-scope' }
+    const mode = parseMode(record.mode)
+    if (mode === 'invalid-mode') return { ok: false, reason: 'invalid-mode' }
+
     // Slice CB (P0-2): creation goes through the submit port, so the model no
     // longer echoes a task id. A legacy `taskId` is ignored, not rejected —
     // failing the whole turn over an extra field would be worse.
-    return { ok: true, decision: { action: 'accept', intent, risk } }
+    return {
+      ok: true,
+      decision: {
+        action: 'accept',
+        intent,
+        risk,
+        mode,
+        ...(scope === undefined ? {} : { scope }),
+      },
+    }
   }
 
   if (action === 'attach') {

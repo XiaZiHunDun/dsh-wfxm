@@ -120,6 +120,14 @@ export interface ExecutorTaskRef {
    */
   sourceText?: string | null
   /**
+   * Slice S-G: the 3–5 phrase range baseline the owner accepted. Printed as a
+   * 【范围基线】 block so the child stays inside it and receipts can be checked
+   * against it; absent = the request was specific enough.
+   */
+  scope?: readonly string[] | null
+  /** Slice S-G: `explore` → plan / read-only diagnosis, never a write. */
+  mode?: string | null
+  /**
    * P6-1: `tasks.correlation_id` — the trace id shared with the gateway
    * message, attempt rows and the Verifier. Absent means no trace.
    */
@@ -348,24 +356,47 @@ export const SOURCE_QUOTE_START = '【用户原话（与任务意图同等优先
 export const SOURCE_QUOTE_END = '【用户原话结束】'
 
 /**
+ * Slice S-G (docs/33 §4.8): the range baseline the owner confirmed. It is an
+ * instruction-layer boundary, not a wish: stepping outside it must stop and
+ * ask, because the receipt is checked against these lines.
+ */
+export const SCOPE_BASELINE_START = '【范围基线（owner 已确认的边界；超出时先停下来说明，不要自行扩大）】'
+export const SCOPE_BASELINE_END = '【范围基线结束】'
+
+/**
+ * Slice S-G: `explore` runs inside a read-only child (the executor sets
+ * `DSH_PERMISSION_MODE=read-only`), and the plan it returns is what the owner
+ * confirms before any executing task is created.
+ */
+export const EXPLORE_INSTRUCTION =
+  '【探索模式】本轮只做只读诊断并给出方案：不要修改文件、配置或系统状态；'
+  + '结论里写清方案、影响面与验证步骤，等 owner 确认后再执行。'
+
+/**
  * Build the task prompt in a fixed priority order: the owner's intent first,
  * then the instruction hierarchy, then the untrusted data zone, and finally
  * the output conventions. Exported so the boundary itself is testable.
  */
 export function buildTaskPrompt(
-  task: Pick<ExecutorTaskRef, 'intent' | 'threadContext' | 'sourceText'>,
+  task: Pick<ExecutorTaskRef, 'intent' | 'threadContext' | 'sourceText' | 'scope' | 'mode'>,
   memoryContext?: string | null,
 ): string {
   const intent = task.intent?.trim() ?? ''
   const sourceText = task.sourceText?.trim() ?? ''
   const threadContext = task.threadContext?.trim() ?? ''
   const memory = memoryContext?.trim() ?? ''
+  const scope = (task.scope ?? []).map((item) => item.trim()).filter((item) => item !== '')
+  const explore = task.mode === 'explore'
   // Skip when there is nothing new: an unrewritten task (or a steered intent
   // that already carries the original sentence) must not be printed twice.
   const quote = sourceText !== '' && !intent.includes(sourceText)
   return [
     intent,
     ...(quote ? ['', SOURCE_QUOTE_START, sourceText, SOURCE_QUOTE_END] : []),
+    ...(scope.length === 0
+      ? []
+      : ['', SCOPE_BASELINE_START, ...scope.map((item) => `- ${item}`), SCOPE_BASELINE_END]),
+    ...(explore ? ['', EXPLORE_INSTRUCTION] : []),
     '',
     INSTRUCTION_HIERARCHY,
     '',
@@ -779,6 +810,14 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       env.DSH_WFXM_APPROVED_LEVEL = granted
     } else {
       delete env.DSH_WFXM_APPROVED_LEVEL
+    }
+
+    // Slice S-G (docs/33 §4.8): an `explore` task must not write before the
+    // owner confirms its plan. The prompt explains the contract; this env is
+    // the task-layer gate (same second layer the front desk uses). An explicit
+    // `options.env` still wins, so a test or operator can override it.
+    if (task.mode === 'explore' && options.env?.DSH_PERMISSION_MODE === undefined) {
+      env.DSH_PERMISSION_MODE = 'read-only'
     }
 
     // docs/25 C-3: per-task compaction overlay. The values are also exposed to

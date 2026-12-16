@@ -333,6 +333,98 @@ await check('CI: an unrewritten sentence is not printed twice', () => {
 })
 sourceStore.close()
 
+// ---- 切片 S-G：范围基线 + explore 只读闸（docs/33 §4.8） ----------------------
+
+const scopeStore = createTaskStore(join(dir, 'scope.sqlite'))
+const scopePrompt = join(dir, 'scope-prompt.txt')
+const scopeExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'need-input', STUB_OUTFILE: scopePrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: scopeStore,
+})
+const scopeTask = scopeStore.createTask({
+  intent: '优化一下日志清理',
+  riskLevel: 'R0',
+  scope: ['清理 /var/log 下 7 天前的日志', '保留最近一次错误现场', '输出清理前后的磁盘占用'],
+  mode: 'explore',
+})
+await scopeExec(
+  {
+    id: scopeTask.id,
+    intent: scopeTask.intent,
+    scope: scopeTask.scope,
+    mode: scopeTask.mode,
+  },
+  { attempt: 1, heartbeat: () => true },
+)
+const scopePromptText = existsSync(scopePrompt) ? readFileSync(scopePrompt, 'utf8') : ''
+
+await check('SG: the confirmed scope becomes a baseline block before the hierarchy', () => {
+  const start = scopePromptText.indexOf('【范围基线')
+  const end = scopePromptText.indexOf('【范围基线结束】')
+  const hierarchy = scopePromptText.indexOf('【指令层级】')
+  return start > 0
+    && end > start
+    && hierarchy > end
+    && scopePromptText.includes('- 清理 /var/log 下 7 天前的日志')
+    && scopePromptText.includes('- 保留最近一次错误现场')
+    && scopePromptText.includes('- 输出清理前后的磁盘占用')
+})
+
+await check('SG: an explore task is told to stay read-only and return a plan', () => {
+  const explore = scopePromptText.indexOf('【探索模式】')
+  return explore > 0
+    && scopePromptText.includes('只做只读诊断')
+    && scopePromptText.includes('等 owner 确认后再执行')
+    && explore < scopePromptText.indexOf('【指令层级】')
+})
+
+const plainPrompt = join(dir, 'plain-prompt.txt')
+const plainExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'need-input', STUB_OUTFILE: plainPrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: scopeStore,
+})
+const plainTask = scopeStore.createTask({ intent: '清理日志', riskLevel: 'R0' })
+await plainExec(
+  { id: plainTask.id, intent: plainTask.intent, scope: plainTask.scope, mode: plainTask.mode },
+  { attempt: 1, heartbeat: () => true },
+)
+const plainPromptText = existsSync(plainPrompt) ? readFileSync(plainPrompt, 'utf8') : ''
+
+await check('SG: an execute task has neither a baseline block nor the explore instruction', () => {
+  return !plainPromptText.includes('【范围基线')
+    && !plainPromptText.includes('【探索模式】')
+})
+
+await check('SG: an explore task runs its child read-only (task-layer gate)', async () => {
+  const gateExec = createDshExecutor({
+    dshBin: stubBin,
+    env: { STUB_MODE: 'env-echo' },
+    timeoutMs: 2_000,
+    heartbeatMs: 50,
+    checkpoints: scopeStore,
+  })
+  const outcome = await gateExec(
+    { id: scopeTask.id, intent: scopeTask.intent, mode: 'explore' },
+    { attempt: 1, heartbeat: () => true },
+  )
+  const executeOutcome = await gateExec(
+    { id: plainTask.id, intent: plainTask.intent, mode: 'execute' },
+    { attempt: 1, heartbeat: () => true },
+  )
+  return outcome.status === 'succeeded'
+    && outcome.summary.includes('perm=read-only')
+    && executeOutcome.status === 'succeeded'
+    && executeOutcome.summary.includes('perm=none')
+})
+
+scopeStore.close()
+
 // ---- 跨助手记忆（agent-rag 召回注入） ---------------------------------------
 
 const memoryStore = createTaskStore(join(dir, 'memory.sqlite'))
