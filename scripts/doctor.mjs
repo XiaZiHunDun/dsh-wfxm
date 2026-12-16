@@ -471,6 +471,8 @@ const MODEL_KEY_REFS = {
   deepseek: 'DEEPSEEK_API_KEY',
   openai: 'OPENAI_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
+  minimax: 'MINIMAX_API_KEY',
+  'minimax-cn': 'MINIMAX_CN_API_KEY',
 }
 const STRICT_MODEL_PROVIDERS = new Set(['deepseek-official', 'deepseek'])
 
@@ -517,7 +519,13 @@ function checkModelCredential(report, env) {
     refsNote = `凭据文件无法解析：${error instanceof Error ? error.message : String(error)}`
   }
 
-  const envKeys = ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']
+  const envKeys = [
+    'DEEPSEEK_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'MINIMAX_API_KEY',
+    'MINIMAX_CN_API_KEY',
+  ]
   const present = envKeys.filter((key) => Boolean(env[key]?.trim()))
   for (const key of envKeys) {
     if (refs.get(key)) present.push(key)

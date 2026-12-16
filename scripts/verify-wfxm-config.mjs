@@ -356,6 +356,9 @@ try {
     equal(result.status, 0, `render exit: ${result.stderr}`)
     assert(result.stdout.includes('DSH_WFXM_CHANNEL=loopback'), 'prints channel')
     assert(result.stdout.includes('DSH_WFXM_IMAGE_MODEL=image-01-live'), 'prints media model')
+    // The resident SDK runtime takes its route from serve.env, not the profile.
+    assert(result.stdout.includes('DSH_WFXM_MODEL_PROVIDER=p'), 'prints the front-desk provider')
+    assert(result.stdout.includes('DSH_WFXM_MODEL=m'), 'prints the front-desk model')
     assert(result.stdout.includes('MINIMAX_IMAGE_MODEL=') === false, 'no legacy media key')
     assert(result.stdout.includes('MINIMAX_API_KEY=') === false, 'no secret value')
     assert(!existsSync(join(home, 'config', 'dsh-wfxm', 'serve.env')), 'no file written')

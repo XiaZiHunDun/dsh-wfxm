@@ -404,6 +404,44 @@ exit 0
     assert(flat.remediation.includes('version: 1'), 'remediation names the missing header')
   })
 
+  check('doctor resolves minimax-cn against MINIMAX_CN_API_KEY', () => {
+    const home = temp('model-cred-minimax')
+    const dshHome = join(home, '.dsh')
+    mkdirSync(dshHome, { recursive: true })
+    const bin = join(temp('model-bin-minimax'), 'dsh')
+    mkdirSync(dirname(bin), { recursive: true })
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.2.1-rc.2"; exit 0; fi
+if [ "$1" = "--profile" ] && [ "$3" = "--dump-config" ]; then
+  cat <<'EOF'
+- id: agent-default-model
+  config:
+    provider: minimax-cn
+    model: DeepSeek-Flash
+- id: credentials
+  disabled: false
+EOF
+  exit 0
+fi
+exit 0
+`)
+    chmodSync(bin, 0o755)
+    const env = { HOME: home, DSH_HOME: dshHome, DSH_WFXM_DSH_BIN: bin }
+    writeFileSync(join(dshHome, '.credentials.yaml'),
+      'version: 1\nrefs:\n  DEEPSEEK_API_KEY: unrelated-key\n', { mode: 0o600 })
+    const missing = JSON.parse(runDoctor(['--json'], env).stdout).checks
+      .find((item) => item.id === 'model-credential')
+    assert(missing.detail.includes('MINIMAX_CN_API_KEY 未找到'),
+      'a DeepSeek ref must not satisfy a MiniMax CN route')
+    equal(missing.status, 'WARN', 'a third-party provider without its key only warns')
+
+    writeFileSync(join(dshHome, '.credentials.yaml'),
+      'version: 1\nrefs:\n  MINIMAX_CN_API_KEY: dummy-not-a-real-key\n', { mode: 0o600 })
+    const present = JSON.parse(runDoctor(['--json'], env).stdout).checks
+      .find((item) => item.id === 'model-credential')
+    equal(present.status, 'PASS', 'minimax-cn ref passes')
+  })
+
   check('install layout: doctor finds <app>/../config/serve.env without --env-file', () => {
     const prefix = temp('install-layout')
     const versionDir = join(prefix, 'app', 'dsh-wfxm-2026.12.14-22')

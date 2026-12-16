@@ -197,6 +197,11 @@ export function parseServeConfig(env = process.env, options = {}) {
     foreground: readEnum(env, 'DSH_WFXM_FOREGROUND', 'orchestrator', ['orchestrator', 'rule'], problems),
     decideRunner: readEnum(env, 'DSH_WFXM_DECIDE_RUNNER', 'sdk', ['sdk', 'headless'], problems),
     dshBin: readString(env, 'DSH_WFXM_DSH_BIN', 'dsh'),
+    // The resident front-desk SDK runtime passes the route on its handshake;
+    // without it `@deepseek-ai/dsh-sdk-client` defaults to deepseek-official and
+    // the profile's `agent-default-model` never reaches a decision turn.
+    modelProvider: readString(env, 'DSH_WFXM_MODEL_PROVIDER', null),
+    modelName: readString(env, 'DSH_WFXM_MODEL', null),
     // Credentials normally live under `$HOME/.dsh`; the unit sets ProtectHome=yes
     // (docs/16 §三), so production points these at /etc/dsh-wfxm/credentials.
     feishuConfigPath: readString(env, 'DSH_WFXM_FEISHU_CONFIG', null),

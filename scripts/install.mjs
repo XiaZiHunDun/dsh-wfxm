@@ -272,6 +272,8 @@ const MODEL_KEY_REFS = {
   deepseek: 'DEEPSEEK_API_KEY',
   openai: 'OPENAI_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
+  minimax: 'MINIMAX_API_KEY',
+  'minimax-cn': 'MINIMAX_CN_API_KEY',
 }
 
 function ensureDeployEnv(ctx, { createTemplate = true } = {}) {

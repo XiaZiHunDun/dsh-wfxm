@@ -242,6 +242,16 @@ await check('配置非法值拒绝启动（步 1），默认路径由 DATA_DIR �
   const config = parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x' })
   assert(config.dbPath === '/srv/x/ops.sqlite', `dbPath=${config.dbPath}`)
   assert(config.readinessPath === '/srv/x/readiness', `readiness=${config.readinessPath}`)
+  // The resident front-desk SDK runtime gets its route from these two fields.
+  assert(config.modelProvider === null && config.modelName === null,
+    'the front-desk route should be unset when serve.env names no model')
+  const routed = parseServeConfig({
+    DSH_WFXM_DATA_DIR: '/srv/x',
+    DSH_WFXM_MODEL_PROVIDER: 'minimax-cn',
+    DSH_WFXM_MODEL: 'DeepSeek-Flash',
+  })
+  assert(routed.modelProvider === 'minimax-cn' && routed.modelName === 'DeepSeek-Flash',
+    'the front-desk route must reach the SDK handshake')
   assert(config.semanticDigest === true, 'semantic digest should default to on')
   assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_SEMANTIC_DIGEST: '0' }).semanticDigest === false,
     'DSH_WFXM_SEMANTIC_DIGEST=0 did not disable it')

@@ -58,7 +58,12 @@ export class WfxmConfigError extends Error {
   }
 }
 
-/** Env → config precedence map. Model roles have no env; S3 writes a dsh patch. */
+/**
+ * Env → config precedence map. Task/vision roles have no env; `config apply`
+ * writes a dsh patch for them. The front-desk role is also rendered into
+ * `serve.env` because the resident SDK runtime needs the route on its
+ * handshake (the client otherwise falls back to deepseek-official).
+ */
 const ENV_MAP = [
   ['runtime.dataDir', 'DSH_WFXM_DATA_DIR'],
   ['runtime.dshHome', 'DSH_HOME'],
@@ -69,6 +74,8 @@ const ENV_MAP = [
   ['feishu.appId', 'DSH_WFXM_FEISHU_APP_ID'],
   ['feishu.configPath', 'DSH_WFXM_FEISHU_CONFIG'],
   ['feishu.credentialsPath', 'DSH_WFXM_CREDENTIALS'],
+  ['models.frontdesk.provider', 'DSH_WFXM_MODEL_PROVIDER'],
+  ['models.frontdesk.model', 'DSH_WFXM_MODEL'],
   ['media.provider', 'DSH_WFXM_IMAGE_PROVIDER'],
   ['media.baseUrl', 'DSH_WFXM_IMAGE_BASE_URL'],
   ['media.imageModel', 'DSH_WFXM_IMAGE_MODEL'],

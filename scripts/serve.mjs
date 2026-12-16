@@ -772,6 +772,11 @@ async function main() {
               // The bundle may stay mounted after a rollback: `none` keeps the
               // tool surface empty even then, so the flag alone reverts behavior.
               sdk: {
+                // Slice S-AE: the SDK client's own default is deepseek-official,
+                // so the resident front desk only leaves that route when the
+                // model role from wfxm.yaml is passed on the handshake.
+                ...config.modelProvider === null ? {} : { provider: config.modelProvider },
+                ...config.modelName === null ? {} : { model: config.modelName },
                 env: {
                   // Slice CB (P0-2): the front desk no longer creates tasks; that
                   // goes through the submit port. The model only reads status, and
