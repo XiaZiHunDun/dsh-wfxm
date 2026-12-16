@@ -258,6 +258,18 @@ export type ForegroundOutcome = (
       threadId: string
       note?: FrontDeskNote
     }
+  // Slice S-AA（`reminder.filter`）：按时段批量取消，保留句里那一条。
+  | {
+      action: 'reminder-cancel-filtered'
+      /** 时段词，如「明天上午」。 */
+      label: string
+      /** 保留项文字；没有「保留」从句时为 null。 */
+      keep: string | null
+      cancelled: number
+      kept: number
+      threadId: string
+      note?: FrontDeskNote
+    }
   // Slice BY (J5): 个人待办；宿主据此生成回执，前台不执行任何外部动作。
   // Slice S-O: 回执带上优先级与截止日。
   | {
@@ -1059,6 +1071,42 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         reminderId: cancelled.id,
         text: cancelled.text,
         when: cancelled.when,
+        threadId,
+        note,
+      }
+    }
+
+    if (match.kind === 'reminder-cancel-filter') {
+      if (reminders === null) {
+        return {
+          action: 'reply',
+          text: '提醒功能暂不可用，这次没有取消。',
+          threadId,
+          note: 'desk:reminder-cancel-filter-unavailable',
+        }
+      }
+      const from = new Date(match.fromAt).getTime()
+      const to = new Date(match.toAt).getTime()
+      // 保留项按「去空白 + 大小写不敏感」做包含匹配，与用户看到的文字同一口径。
+      const keep = match.keep === null ? null : match.keep.replace(/\s+/g, '').toLowerCase()
+      let cancelled = 0
+      let kept = 0
+      for (const item of reminders.listPending(threadId, 100)) {
+        const due = new Date(item.dueAt).getTime()
+        if (!Number.isFinite(due) || due < from || due >= to) continue
+        if (keep !== null && item.text.replace(/\s+/g, '').toLowerCase().includes(keep)) {
+          kept += 1
+          continue
+        }
+        if (reminders.cancel(item.id) !== null) cancelled += 1
+      }
+      // 0 条也回同一个 outcome：由宿主说清「没有待提醒的事项」，不谎报取消。
+      return {
+        action: 'reminder-cancel-filtered',
+        label: match.label,
+        keep: match.keep,
+        cancelled,
+        kept,
         threadId,
         note,
       }

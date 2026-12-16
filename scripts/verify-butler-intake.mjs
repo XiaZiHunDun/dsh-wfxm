@@ -112,8 +112,8 @@ check('L0: 每个 P 行都挂了已登记的能力 id', () => cases
   .filter((row) => row.tier === 'P')
   .every((row) => typeof row.capability === 'string' && CAPABILITIES.has(row.capability)))
 
-check('L0: 分布为 A=40 / T=80 / P=29 / X=1', () => tiers.A === 40
-  && tiers.T === 80 && tiers.P === 29 && tiers.X === 1)
+check('L0: 分布为 A=41 / T=81 / P=27 / X=1', () => tiers.A === 41
+  && tiers.T === 81 && tiers.P === 27 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 
@@ -138,8 +138,18 @@ function makeTaskPort() {
   }
 }
 
-function makeReminders() {
-  const items = []
+/**
+ * Slice S-AA: 时段批量取消需要窗口内有条目才能断言「取消几条、保留几条」。
+ * 这两条都落在 `NOW`（上海 2026-12-16 10:00）的「明天上午」，
+ * 一条含保留词「周会」、一条不含。
+ */
+const FILTER_SEED = [
+  { id: 'r_filter_1', text: '交周报', dueAt: '2026-12-16T22:00:00.000Z' },
+  { id: 'r_filter_2', text: '周会', dueAt: '2026-12-17T01:00:00.000Z' },
+]
+
+function makeReminders(seed = []) {
+  const items = seed.map((item) => ({ ...item, repeat: 'none', when: '明天 10:00', repeatLabel: '不重复' }))
   return {
     items,
     port: {
@@ -298,7 +308,8 @@ function canned(row) {
 async function run(row) {
   const tasks = makeTasks()
   const taskPort = makeTaskPort()
-  const reminders = makeReminders()
+  // S-AA：只有时段批量取消的用例需要预置窗口内的提醒。
+  const reminders = makeReminders(row.expect?.action === 'reminder-cancel-filtered' ? FILTER_SEED : [])
   const todos = makeTodos()
   const budgets = makeBudgets()
   const health = makeHealth()
@@ -343,6 +354,8 @@ const WRITE_ACTIONS = new Set([
   // Slice S-X: 邮件规则登记/确认同样是本地写。
   'mail-rule-created',
   'mail-rule-resolved',
+  // Slice S-AA: 时段批量取消同样是本地写（取消提醒）。
+  'reminder-cancel-filtered',
 ])
 
 for (const row of cases) {
@@ -392,6 +405,9 @@ for (const row of cases) {
     // S-O: 待办回执里的优先级/截止日必须与语料一致。
     if (row.expect?.priority !== undefined && outcome.priority !== row.expect.priority) return false
     if (row.expect?.dueAt !== undefined && outcome.dueAt !== row.expect.dueAt) return false
+    // S-AA: 预置两条落在「明天上午」，含保留词的那条留下 → 取消 1 条、保留 1 条。
+    if (row.expect?.action === 'reminder-cancel-filtered'
+      && (outcome.cancelled !== 1 || outcome.kept !== 1 || outcome.keep !== '周会')) return false
     if (expectedNote === undefined || note === expectedNote) return true
     if (row.knownGap !== undefined) {
       gaps.push(`${row.id} ${row.input}（期望 ${expectedNote}，当前 ${note ?? action}）`)

@@ -71,6 +71,9 @@ export const FRONT_DESK_REASONS = [
   'desk:mail-rule',
   'desk:mail-rule-unavailable',
   'desk:mail-rule-resolve',
+  // Slice S-AA: 时段批量取消时提醒端口缺失的降级 note（成功 note 走
+  // `desk:reminder-cancel-filter`，由 `DESK_KINDS` 统一生成）。
+  'desk:reminder-cancel-filter-unavailable',
   // Slice S-U: 第二跳（整理查询结果）失败。第一次查询本身成功，所以不是
   // 查询失败；它是「有数据但没能说清楚」，单独一个字面量便于对账。
   'frontdesk-query-second-hop-invalid',
@@ -88,6 +91,8 @@ function closedFamily<const T extends string>(members: Record<T, true>): readonl
 export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'reminder-list': true,
   'reminder-cancel': true,
+  // Slice S-AA: `reminder.filter`（取消一个时段，保留句里那一条）。
+  'reminder-cancel-filter': true,
   'reminder-create': true,
   'reminder-need-time': true,
   'todo-add': true,

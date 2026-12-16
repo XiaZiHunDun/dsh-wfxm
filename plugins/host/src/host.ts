@@ -159,6 +159,8 @@ const TURN_ROUTE_ACTION: Record<ForegroundOutcome['action'], RouteAction> = {
   'reminder-created': 'accept',
   'reminder-list': 'answer',
   'reminder-cancelled': 'accept',
+  // Slice S-AA: 时段批量取消同样算接受了请求。
+  'reminder-cancel-filtered': 'accept',
   // Slice BY (J5): 记/完成待办算接受了请求，列出待办是回答。
   'todo-added': 'accept',
   'todo-list': 'answer',
@@ -2814,6 +2816,28 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `reminder-cancel:${turn.reminderId}`,
+      })
+    }
+
+    // Slice S-AA: 时段批量取消。数字如实回，空结果也明说「没有待提醒的事项」。
+    if (turn.action === 'reminder-cancel-filtered') {
+      const { cancelled, kept, label } = turn
+      let text: string
+      if (cancelled > 0 && kept > 0 && turn.keep !== null) {
+        text = `已取消${label}的 ${cancelled} 个提醒；保留「${turn.keep}」${kept} 个。`
+      } else if (cancelled > 0) {
+        text = `已取消${label}的 ${cancelled} 个提醒。`
+      } else if (kept > 0 && turn.keep !== null) {
+        text = `${label}没有可取消的提醒；「${turn.keep}」保留。`
+      } else {
+        text = `${label}没有待提醒的事项。`
+      }
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `reminder-cancel-filter:${turn.threadId}:${turn.label}:${turn.cancelled}`,
       })
     }
 

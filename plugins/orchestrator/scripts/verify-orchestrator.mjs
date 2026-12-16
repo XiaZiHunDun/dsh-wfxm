@@ -1548,11 +1548,13 @@ await check('SA: the closed families mirror the unions they describe', () =>
   DECISION_ACTIONS.join(',') === 'answer,ack,ask,accept,attach,ignore,stop,query'
     && QUICK_ANSWER_KINDS.join(',') === 'resources,tasks,units,ports,logs'
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
-    // （`mail-rule-create` / `mail-rule-resolve`）。
-    && DESK_KINDS.length === 15
+    // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
+    // （`reminder-cancel-filter`）。
+    && DESK_KINDS.length === 16
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
+    && DESK_KINDS.includes('reminder-cancel-filter')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
     && BYPASS_TARGET_KINDS.includes('unsupported'))
 
@@ -2738,6 +2740,109 @@ await check('desk: out-of-range reminder cancel replies without touching a task'
     && result.foreground.text === '没有第 5 条待触发的提醒。'
     && texts.includes('没有第 5 条待触发的提醒。')
     && tasks.length === 0
+})
+
+// ---- 切片 S-AA：提醒时段取消过滤（`reminder.filter`） --------------------------------
+
+await check('S-AA: the cancel filter parses the period window', () => {
+  // 上海 2026-12-17 10:00；「明天上午」= 12-18 05:00–12:00（+08:00，左闭右开）。
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const match = matchDeskAction('取消明天上午的提醒，但保留周会。', at)
+  return match?.kind === 'reminder-cancel-filter'
+    && match.fromAt === '2026-12-18T05:00:00+08:00'
+    && match.toAt === '2026-12-18T12:00:00+08:00'
+    && match.label === '明天上午'
+    && match.keep === '周会'
+})
+
+await check('S-AA: the reversed keep clause and the evening boundary also match', () => {
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const inverted = matchDeskAction('取消明天上午的提醒，周会保留', at)
+  const evening = matchDeskAction('取消后天晚上的提醒，但保留交周报', at)
+  // 没有「保留」从句的取消仍交模型，本片不新增行为。
+  const plain = matchDeskAction('取消明天的提醒', at)
+  return inverted?.kind === 'reminder-cancel-filter'
+    && inverted.keep === '周会'
+    && evening?.kind === 'reminder-cancel-filter'
+    && evening.fromAt === '2026-12-19T18:00:00+08:00'
+    && evening.toAt === '2026-12-20T00:00:00+08:00'
+    && plain === null
+})
+
+await check('S-AA: the filter cancels the window and keeps the named reminder', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const threadId = result.result.thread?.id ?? null
+  decided = 0
+  // 宿主时钟是上海 2026-11-11 18:00：「明天上午」= 11-11T21:00Z..11-12T04:00Z。
+  const inside = [
+    reminders.create({ threadId, text: '交周报', dueAt: '2026-11-11T22:00:00Z', now: new Date('2026-11-11T09:00:00Z') }),
+    reminders.create({ threadId, text: '买早餐', dueAt: '2026-11-11T23:00:00Z', now: new Date('2026-11-11T09:00:00Z') }),
+  ]
+  const keep = reminders.create({
+    threadId,
+    text: '周会',
+    dueAt: '2026-11-12T02:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  // 窗口外的一条不能被误删（今天 19:00）。
+  const outside = reminders.create({
+    threadId,
+    text: '晚上吃药',
+    dueAt: '2026-11-11T11:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const filtered = await say(host, '取消明天上午的提醒，但保留周会。')
+  await host.pump()
+  const left = reminders.listPending(threadId)
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const statuses = [inside[0], inside[1]].map((item) => reminders.get(item.id)?.status)
+  host.close()
+  return decided === 0
+    && filtered.result.foreground?.action === 'reminder-cancel-filtered'
+    && filtered.result.foreground.note === 'desk:reminder-cancel-filter'
+    && filtered.result.foreground.cancelled === 2
+    && filtered.result.foreground.kept === 1
+    && statuses.every((status) => status === 'cancelled')
+    && left.length === 2
+    && left.some((item) => item.id === keep.id)
+    && left.some((item) => item.id === outside.id)
+    && texts.includes('已取消明天上午的 2 个提醒；保留「周会」1 个。')
+})
+
+await check('S-AA: an empty window still answers with the honest zero receipt', async () => {
+  const { host, transport } = makeHost({
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+  })
+  await pair(host)
+  const filtered = await say(host, '取消明天上午的提醒，但保留周会。')
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  host.close()
+  return filtered.result.foreground?.action === 'reminder-cancel-filtered'
+    && filtered.result.foreground.cancelled === 0
+    && filtered.result.foreground.kept === 0
+    && texts.includes('明天上午没有待提醒的事项。')
+})
+
+await check('S-AA: a missing reminder port degrades without cancelling anything', async () => {
+  const { host } = makeHost({
+    withReminders: false,
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+  })
+  await pair(host)
+  const { result } = await say(host, '取消明天上午的提醒，但保留周会。')
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.note === 'desk:reminder-cancel-filter-unavailable'
+    && result.foreground.text === '提醒功能暂不可用，这次没有取消。'
 })
 
 await check('desk: missing reminder port replies unavailable without the model', async () => {

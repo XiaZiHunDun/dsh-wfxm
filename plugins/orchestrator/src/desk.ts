@@ -14,6 +14,19 @@ export type DeskRepeat = 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
 export type DeskMatch =
   | { kind: 'reminder-list' }
   | { kind: 'reminder-cancel'; index: number }
+  /**
+   * `reminder.filter`（docs/34 §四 L08）：按上海时段批量取消，保留句里那一条。
+   * `fromAt` / `toAt` 带 `+08:00` 偏移，左闭右开；`label` 供宿主回执用。
+   */
+  | {
+      kind: 'reminder-cancel-filter'
+      fromAt: string
+      toAt: string
+      /** 时段词，如「明天上午」。 */
+      label: string
+      /** 要保留的提醒文字（去空白后 1..20 字）；没有「保留」从句时为 null。 */
+      keep: string | null
+    }
   | {
       kind: 'reminder-create'
       at: string
@@ -578,8 +591,55 @@ const REMINDER_CUE = /(提醒|记得|别忘了)/
 const REMINDER_LIST = /(我的提醒|提醒列表|提醒清单|有哪些提醒|提醒有哪些|看看提醒|查看提醒)/
 const REMINDER_CANCEL = /(取消|删除|删掉|清掉)/
 
+/**
+ * `reminder.filter`（docs/34 §四 L08）：「取消明天上午的提醒，但保留周会。」
+ *
+ * 时段与上海墙钟小时一一对应，右界 24:00 落到次日 00:00，区间左闭右开；
+ * 日期缺省「明天」。句子里**必须**有「保留」从句才进这条规则——没有保留要求的
+ * 「取消提醒」仍按原有逻辑（没序号就交模型），本片不扩行为。
+ */
+const REMINDER_FILTER_PERIOD: Record<string, readonly [number, number]> = {
+  上午: [5, 12],
+  早上: [5, 12],
+  下午: [12, 18],
+  晚上: [18, 24],
+}
+const REMINDER_FILTER_KEEP = /^取消\s*(今天|明天|后天)?\s*(上午|早上|下午|晚上)\s*的?提醒[，,]?\s*(?:但|只)?保留\s*(.+?)[。！!]?$/
+/** 倒装：「取消明天上午的提醒，周会保留。」 */
+const REMINDER_FILTER_KEEP_REVERSED = /^取消\s*(今天|明天|后天)?\s*(上午|早上|下午|晚上)\s*的?提醒[，,]\s*(.+?)\s*保留[。！!]?$/
+/** 保留项文字上限；越界不猜，交回模型。 */
+export const MAX_REMINDER_FILTER_KEEP = 20
+
+function matchReminderCancelFilter(text: string, wall: WallClock): DeskMatch | null {
+  const m = REMINDER_FILTER_KEEP.exec(text) ?? REMINDER_FILTER_KEEP_REVERSED.exec(text)
+  if (m === null) return null
+  const keep = (m[3] ?? '').trim()
+  if (keep === '' || keep.length > MAX_REMINDER_FILTER_KEEP) return null
+  const dayWord = m[1] ?? '明天'
+  const period = m[2]
+  const window = REMINDER_FILTER_PERIOD[period]
+  if (window === undefined) return null
+  const offset = dayWord === '今天' ? 0 : dayWord === '后天' ? 2 : 1
+  const day = shiftDay(wall, offset)
+  const from = { ...day, hour: window[0], minute: 0, second: 0 }
+  const to = window[1] === 24
+    ? { ...shiftDay(day, 1), hour: 0, minute: 0, second: 0 }
+    : { ...day, hour: window[1], minute: 0, second: 0 }
+  return {
+    kind: 'reminder-cancel-filter',
+    fromAt: wallToOffsetIso(from),
+    toAt: wallToOffsetIso(to),
+    label: `${dayWord}${period}`,
+    keep,
+  }
+}
+
 function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | null | undefined {
   if (REMINDER_LIST.test(text)) return { kind: 'reminder-list' }
+
+  // Slice S-AA: 带「保留」从句的时段取消排在数字取消之前（句子没有序号）。
+  const filter = matchReminderCancelFilter(text, wall)
+  if (filter !== null) return filter
 
   if (REMINDER_CANCEL.test(text) && /提醒/.test(text)) {
     const m = /(?:取消|删除|删掉|清掉)\s*(?:第\s*)?(\d+|[一二两三四五六七八九十]+)\s*(?:条|个)?\s*(?:提醒|提醒事项)/.exec(text)
@@ -1039,7 +1099,7 @@ function matchTodo(text: string, wall: WallClock): DeskMatch | null {
 /**
  * S1 匹配入口。返回 null 表示"这不是一个生活域原子动作，交给模型"。
  * 顺序：邮件规则 → 预算 → 组合（待办 + 提醒）→ 条件提醒 → 提醒 → 喝水 → 待办；
- * 提醒内部：列表 → 取消 → 新建 → 追问时间。
+ * 提醒内部：列表 → 时段过滤（S-AA）→ 取消 → 新建 → 追问时间。
  * 组合必须排在提醒之前：L67 的「周末」单独交给提醒只能得到 `reminder-need-time`。
  * 预算排在最前：L50 带着「超支时提醒」，先走提醒会落成 `reminder-need-time`。
  * 条件提醒排在提醒之前：L06 的「如果我在开会，就9:30再提醒」会干扰时间解析。

@@ -83,6 +83,16 @@ export type ForegroundOutcome = (
       threadId: string
       note?: string
     }
+  // Slice S-AA（`reminder.filter`）：按时段批量取消，保留句里那一条。
+  | {
+      action: 'reminder-cancel-filtered'
+      label: string
+      keep: string | null
+      cancelled: number
+      kept: number
+      threadId: string
+      note?: string
+    }
   // Slice BY (J5): 个人待办；宿主据此生成回执。
   // Slice S-O: 优先级 / 截止日随回执展示。
   | {
