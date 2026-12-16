@@ -397,3 +397,4 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 | 2026-12-16 | S-E 落地：ContextPack `facts` 块（≤5 条 / 1200 字 / 来源必填）、`TRIM_ORDER` facts 首位、`memory` 只读端口（每轮一次、抛错降级）、⑥ `recallFacts` 与 `serve.mjs` 注入；`verify-orchestrator` +5 用例 |
 | 2026-12-16 | S-F 落地：`scripts/verify-decision-golden.mjs` 30 条 golden（desk/quick/bypass/model/降级），注册为 `verify-all` 第 92 套件；表自检条数与分布 |
 | 2026-12-16 | 补 S-G 遗留：审批卡增 `plan` 段（`task.scope` ≤5 条、每条 ≤80 字、`explore` 标「确认前只读」），`RequestApprovalInput` 增 `plan`/`mode`；`verify-feishu` +1、`verify-host` 审批 1 扩充 |
+| 2026-12-16 | 管家层 CI 资产：新增 `scripts/verify-butler-prompt.mjs`（整包提示词契约：块序、各块上限、裁剪顺序、票据门控、前缀字节稳定），注册为 `verify-all` 第 93 套件；`verify-decision-golden` 支持 `--json`，CI 上传 `butler-decision-golden` 工件 |

@@ -1,0 +1,207 @@
+#!/usr/bin/env node
+/**
+ * Butler prompt contract (docs/33 §4.4 / §4.5, slices S-B / S-E).
+ *
+ * The orchestrator suites assert *parts* of the decision prompt (this label is
+ * present, this fact is clipped). None of them pins the assembled tail: block
+ * order, caps and the trim sequence can drift through a refactor while every
+ * substring assertion still passes. This suite renders the real prompt for a
+ * fixed matrix and checks the contract as a whole, so a silent reorder or a
+ * dropped budget shows up as a diff in the check name.
+ *
+ * Pure functions only: fixed clock, no store, no network.
+ */
+import { buildContextPack, buildDecisionPromptTrace } from '../plugins/orchestrator/lib/index.js'
+
+const NOW = new Date('2026-12-16T10:00:00.000Z')
+const BUDGET = 1_800
+
+let pass = 0
+let fail = 0
+function check(name, fn) {
+  try {
+    const ok = fn()
+    if (ok) {
+      pass += 1
+      console.log(`PASS  ${name}`)
+    } else {
+      fail += 1
+      console.log(`FAIL  ${name}`)
+    }
+  } catch (error) {
+    fail += 1
+    console.log(`FAIL  ${name} — ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+  }
+}
+
+const LABELS = {
+  project: '项目：',
+  liveTasks: '同线程进行中的任务：',
+  receipt: '最近任务回执：',
+  pending: '上一轮已答复待确认：',
+  facts: '记忆事实：',
+  clock: '当前时间：',
+  history: '最近对话（旧→新）：',
+  message: '消息：',
+  ticket: '本轮回合票据：',
+}
+
+function fact(index, text = `事实 ${index}`) {
+  return { text, source: `preference:fact${index}`, at: '2026-12-10' }
+}
+
+function history(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    text: `第 ${index} 轮：${index % 2 === 0 ? '用户问题' : '助手回答'} ${'补充说明'.repeat(10)}`,
+  }))
+}
+
+/** Position of every label that is present; `-1` means "not rendered". */
+function positions(prompt) {
+  const found = {}
+  for (const [key, label] of Object.entries(LABELS)) found[key] = prompt.indexOf(label)
+  return found
+}
+
+function ordered(found, keys) {
+  return keys.every((key, index) => found[key] > -1 && (index === 0 || found[key] > found[keys[index - 1]]))
+}
+
+function countPrefix(lines, prefix) {
+  return lines.filter((line) => line.startsWith(prefix)).length
+}
+
+// ---- 1) 空上下文：记忆必须显式为空，而不是整行消失 -----------------------------------
+check('prompt: 空上下文按 项目 → 任务 → 记忆 → 时间 → 消息 排列', () => {
+  const { prompt, trimmed } = buildDecisionPromptTrace({ text: '你好', now: NOW })
+  const at = positions(prompt)
+  return ordered(at, ['project', 'liveTasks', 'facts', 'clock', 'message'])
+    && at.receipt === -1 && at.pending === -1 && at.history === -1 && at.ticket === -1
+    && prompt.includes('记忆事实：（本次无长期记忆）')
+    && trimmed.length === 0
+})
+
+// ---- 2) 全量上下文：块顺序 + 每块上限 --------------------------------------------------
+check('prompt: 全量上下文块序为 项目/任务/回执/待确认/记忆/时间/历史/消息/票据', () => {
+  const { prompt, trimmed } = buildDecisionPromptTrace({
+    text: '那两个任务哪个好了',
+    projectName: '日报工具',
+    projectId: 'prj_0123456789',
+    liveTasks: [
+      { id: 't_1', status: 'running', intent: '整理邮件' },
+      { id: 't_2', status: 'waiting_input', intent: '生成日报' },
+      { id: 't_3', status: 'queued', intent: '归档附件' },
+    ],
+    receipt: { summary: '日报已生成', evidenceRefs: ['ref_1', 'ref_2', 'ref_3', 'ref_4'] },
+    pendingAck: '我先把日报跑起来？',
+    facts: [fact(1), fact(2), fact(3), fact(4), fact(5), fact(6)],
+    history: history(10),
+    writeToolsEnabled: true,
+    mediaToolsEnabled: true,
+    turnId: 'inb_turn_1',
+    now: NOW,
+  })
+  const at = positions(prompt)
+  return ordered(at, ['project', 'liveTasks', 'receipt', 'pending', 'facts', 'clock', 'history', 'message', 'ticket'])
+    && countPrefix(prompt.split('\n'), '- #') === 2
+    && countPrefix(prompt.split('\n'), '- 事实') === 5
+    && countPrefix(prompt.split('\n'), '用户：') + countPrefix(prompt.split('\n'), '助手：') === 8
+    && trimmed.includes('live-tasks') && trimmed.includes('receipt')
+    && trimmed.includes('facts') && trimmed.includes('history')
+    && !trimmed.includes('pending')
+})
+
+// ---- 3) 预算：先裁记忆，再裁历史；无论怎么裁都不超预算 --------------------------------
+check('prompt: 超预算时从记忆事实开始裁，且最终长度 ≤ 1800', () => {
+  const longText = (label) => `${label}：${'很长的偏好描述与背景说明'.repeat(30)}`
+  const input = {
+    projectName: '日报工具',
+    liveTasks: [
+      { id: 't_1', status: 'running', intent: '整理邮件' },
+      { id: 't_2', status: 'waiting_input', intent: '生成日报' },
+    ],
+    receipt: { summary: longText('回执'), evidenceRefs: ['ref_1', 'ref_2', 'ref_3'] },
+    pendingAck: longText('待确认'),
+    facts: [1, 2, 3, 4, 5].map((index) => ({ text: longText(`事实 ${index}`), source: `preference:fact${index}` })),
+    history: history(8).map((turn) => ({ ...turn, text: longText(turn.role) })),
+    timeLine: '当前时间：2026-12-16 18:00（Asia/Shanghai）',
+  }
+  const pack = buildContextPack(input)
+  const { trimmed } = buildDecisionPromptTrace({ ...input, text: '继续', now: NOW })
+  const order = ['facts', 'history', 'receipt', 'live-tasks', 'pending']
+  return pack.trimmed[0] === 'facts'
+    && pack.trimmed.every((block) => order.includes(block))
+    && pack.trimmed.every((block, index) => index === 0 || order.indexOf(block) >= order.indexOf(pack.trimmed[index - 1]))
+    && pack.lines.join('\n').length <= BUDGET
+    && pack.trimmed.join(',') === trimmed.join(',')
+})
+
+// ---- 4) 记忆块自身：5 条上限、来源与日期格式 ----------------------------------------
+check('prompt: 记忆事实最多 5 条，每行带来源与日期', () => {
+  const { prompt, trimmed } = buildDecisionPromptTrace({
+    text: '这个项目怎么构建',
+    facts: [fact(1), fact(2), fact(3), fact(4), fact(5), fact(6)],
+    now: NOW,
+  })
+  const lines = prompt.split('\n')
+  return countPrefix(lines, '- 事实') === 5
+    && lines.some((line) => line === '- 事实 1（来源：preference:fact1，2026-12-10）')
+    && !lines.some((line) => line.startsWith('- 事实 6'))
+    && trimmed.includes('facts')
+})
+
+// ---- 5) 票据：只有拿到本轮 turnId 才注入 ----------------------------------------------
+check('prompt: 票据只在有 turnId 时注入，且只含已挂载工具', () => {
+  const without = buildDecisionPromptTrace({
+    text: '帮我重启',
+    writeToolsEnabled: true,
+    mediaToolsEnabled: true,
+    now: NOW,
+  })
+  const withTicket = buildDecisionPromptTrace({
+    text: '帮我重启',
+    writeToolsEnabled: true,
+    mediaToolsEnabled: false,
+    turnId: 'inb_42',
+    now: NOW,
+  })
+  return without.trimmed.length === 0
+    && !without.prompt.includes('task_control(taskId')
+    && withTicket.prompt.includes(LABELS.ticket)
+    && withTicket.prompt.includes('taskId, action, turnId="inb_42"')
+    && withTicket.prompt.includes('task_control(taskId')
+    && !withTicket.prompt.includes('image_generate(')
+})
+
+// ---- 6) 稳定前缀：同一上下文换个 turnId，尾部之前必须逐字节一致 -----------------------
+check('prompt: 前缀不随 turnId / 消息变化（组合戳的字节前提）', () => {
+  const base = {
+    liveTasks: [{ id: 't_1', status: 'running', intent: '整理邮件' }],
+    facts: [fact(1)],
+    now: NOW,
+  }
+  const first = buildDecisionPromptTrace({ ...base, text: '第一条', turnId: 'inb_a' }).prompt
+  const second = buildDecisionPromptTrace({ ...base, text: '第二条消息更长一点', turnId: 'inb_b' }).prompt
+  const cut = (prompt) => prompt.slice(0, prompt.indexOf(LABELS.project))
+  return cut(first) === cut(second) && cut(first).length > 0
+})
+
+// ---- 7) 直接对 ContextPack 断言裁剪失败时的行为（不能死循环、不能超预算） -------------
+check('pack: 全部块都裁到空仍超预算时安全返回', () => {
+  const huge = '超长'.repeat(1_500)
+  const pack = buildContextPack({
+    projectName: huge,
+    liveTasks: [],
+    receipt: null,
+    pendingAck: null,
+    facts: [],
+    history: [],
+    timeLine: '',
+  })
+  // The project line is never trimmed; the pack must still return lines instead of looping.
+  return pack.lines.length > 0 && pack.lines[0].startsWith('项目：')
+})
+
+console.log(`\nbutler-prompt: ${pass} passed, ${fail} failed`)
+if (fail > 0) process.exit(1)

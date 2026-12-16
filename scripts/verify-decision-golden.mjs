@@ -13,12 +13,12 @@
  * Metrics this suite can see deterministically: degradation rate and
  * `unknown-action` rate. Latency (P95) needs a real model and stays out.
  *
- * Run: node scripts/verify-decision-golden.mjs
+ * Run: node scripts/verify-decision-golden.mjs [--json <path>]
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -47,9 +47,13 @@ const THREAD = { id: 'th_golden' }
 
 let pass = 0
 let fail = 0
+const rows = []
+const jsonFlag = process.argv.indexOf('--json')
+const jsonPath = jsonFlag === -1 ? null : process.argv[jsonFlag + 1]
 async function check(name, fn) {
   try {
     const ok = await fn()
+    rows.push({ name, ok })
     if (ok) {
       pass += 1
       console.log(`PASS  ${name}`)
@@ -59,6 +63,7 @@ async function check(name, fn) {
     }
   } catch (error) {
     fail += 1
+    rows.push({ name, ok: false, error: error instanceof Error ? error.message : String(error) })
     console.log(`FAIL  ${name} — ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
   }
 }
@@ -526,4 +531,16 @@ await check('golden: the table has 30 rows across five destinations', () => {
 })
 
 console.log(`\ndecision-golden: ${pass} passed, ${fail} failed`)
+if (jsonPath !== null) {
+  const target = resolve(jsonPath)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, `${JSON.stringify({
+    suite: 'decision-golden',
+    commit: process.env.GITHUB_SHA ?? null,
+    generatedAt: new Date().toISOString(),
+    passed: pass,
+    failed: fail,
+    rows,
+  }, null, 2)}\n`)
+}
 if (fail > 0) process.exit(1)

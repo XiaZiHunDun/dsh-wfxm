@@ -64,6 +64,21 @@ jobs:
       # Host-only suites (real credentials, live Feishu/ops DB) are skipped.
       - run: node scripts/verify-all.mjs --ci
 
+      # Butler-layer evidence: the 30-row golden table as a reviewable artifact.
+      # The suite already ran inside verify-all; this run exists only to emit the
+      # per-row result file, so a reviewer can see which destination regressed.
+      - name: Butler decision golden report
+        if: always()
+        shell: bash
+        run: node scripts/verify-decision-golden.mjs --json artifacts/butler/decision-golden.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: butler-decision-golden
+          path: artifacts/butler/decision-golden.json
+          retention-days: 14
+
   # A green unit suite does not prove the release can be deployed. This job
   # builds the same runtime archive the Release workflow publishes and installs
   # it into a throwaway HOME with a pinned dsh: setup → pair code → service

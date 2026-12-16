@@ -75,6 +75,7 @@ const SUITES = [
   { name: 'notify', file: 'plugins/notify/scripts/verify-notify.mjs', ci: true },
   { name: 'orchestrator', file: 'plugins/orchestrator/scripts/verify-orchestrator.mjs', ci: true },
   { name: 'decision-golden', file: 'scripts/verify-decision-golden.mjs', ci: true },
+  { name: 'butler-prompt', file: 'scripts/verify-butler-prompt.mjs', ci: true },
   { name: 'semantic', file: 'plugins/orchestrator/scripts/verify-semantic.mjs', ci: true },
   { name: 'redact', file: 'plugins/redact/scripts/verify-redact.mjs', ci: true },
   { name: 'reminder', file: 'plugins/reminder/scripts/verify-reminder.mjs', ci: true },
