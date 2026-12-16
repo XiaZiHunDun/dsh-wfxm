@@ -19,6 +19,13 @@ export interface ApprovalCardPayload {
   readonly summary: string
   readonly nonce: string
   readonly impact?: Json
+  /**
+   * Slice S-G: the `accept.scope` baseline of the task being approved. Shown as
+   * a numbered plan so the owner approves a range, not just an intent summary.
+   */
+  readonly plan?: readonly string[]
+  /** `explore` adds 「确认前只读」 to the plan heading. */
+  readonly mode?: string | null
   readonly expiresAt?: string | null
   readonly channelId?: string | null
   /** Fallback copy for channels that cannot render cards. */
@@ -187,9 +194,22 @@ function button(text: string, type: 'primary' | 'default' | 'danger', value: Jso
   }
 }
 
+const MAX_PLAN_LINES = 5
+const MAX_PLAN_CHARS = 80
+
+/** Numbered, bounded plan lines; model-supplied scope stays plain text. */
+function approvalPlanLines(plan: readonly string[] | undefined | null): string[] {
+  return (plan ?? [])
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter((line) => line !== '')
+    .slice(0, MAX_PLAN_LINES)
+    .map((line, index) => `${index + 1}. ${line.length <= MAX_PLAN_CHARS ? line : `${line.slice(0, MAX_PLAN_CHARS)}…`}`)
+}
+
 /** Build the "please confirm" card: title + summary + impact + validity + 2 buttons. */
 export function buildApprovalCard(payload: ApprovalCardPayload): Json {
   const impact = formatImpact(payload.impact)
+  const plan = approvalPlanLines(payload.plan)
   const expires = shortTime(payload.expiresAt)
   const meta = [`审批 ${payload.approvalId}`]
   if (expires !== null) meta.push(`有效期至 ${expires}`)
@@ -197,6 +217,13 @@ export function buildApprovalCard(payload: ApprovalCardPayload): Json {
   const elements: Json[] = [
     { tag: 'div', text: { tag: 'lark_md', content: `**要做什么**\n${payload.summary}` } },
   ]
+  if (plan.length > 0) {
+    const heading = payload.mode === 'explore' ? '计划（探索模式：确认前只读）' : '计划'
+    elements.push({
+      tag: 'div',
+      text: { tag: 'plain_text', content: `${heading}\n${plan.join('\n')}` },
+    })
+  }
   if (impact !== '') {
     elements.push({ tag: 'div', text: { tag: 'lark_md', content: `**影响**\n${impact}` } })
   }

@@ -1045,6 +1045,26 @@ await check('审批 1: requestApproval posts a card, and R3 needs two explicit c
   const stored = approvals.get(issued.approvalId)
   const cardRecorded = stored?.externalMsgId === card?.externalMsgId
 
+  // Slice S-G: a planned approval carries the accepted range baseline and the
+  // explore mode, so the card can show the plan instead of only the intent.
+  const planned = host.requestApproval({
+    level: 'R2',
+    summary: '做一个自动整理邮件的小工具',
+    impact: { taskId: 't_plan' },
+    plan: ['读取最近 7 天邮件', '按发件人归类', '输出待办清单'],
+    mode: 'explore',
+    threadId,
+    chatId: CHAT,
+    channelId: CHANNEL,
+  })
+  await host.pump()
+  const plannedCard = transport.sent.find(
+    (item) => item.topic === 'approval.card' && item.payload.approvalId === planned.approvalId,
+  )
+  const planRendered = plannedCard?.payload.plan?.length === 3
+    && plannedCard.payload.plan[1] === '按发件人归类'
+    && plannedCard.payload.mode === 'explore'
+
   // First click: recorded, not decided. No decision patch is sent.
   const first = await clickCard(host, {
     approvalId: issued.approvalId,
@@ -1101,6 +1121,7 @@ await check('审批 1: requestApproval posts a card, and R3 needs two explicit c
     && pending[0].payload.externalMsgId === card.externalMsgId
     && patched !== undefined
     && patched.externalMsgId === card.externalMsgId
+    && planRendered
 })
 
 await check('审批 2: a second click is refused and never issues a second patch', async () => {

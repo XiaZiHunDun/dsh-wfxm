@@ -422,6 +422,10 @@ export interface RequestApprovalInput {
   summary: string
   /** What the decision touches; rendered on the card (docs/14 §五). */
   impact?: Record<string, unknown>
+  /** Slice S-G: the accepted range baseline, rendered as a numbered plan. */
+  plan?: readonly string[]
+  /** Slice S-G: `explore` tells the owner the task is read-only until confirmed. */
+  mode?: string | null
   /** Thread the card is posted into — the card must be addressable. */
   threadId: string
   chatId?: string | null
@@ -2679,6 +2683,12 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
               level,
               summary: task.intent,
               impact: { taskId: task.id, taskRef: task.taskRef },
+              // Slice S-G: an R2/R3 task shows its accepted range baseline, and
+              // `explore` says out loud that nothing is written before approval.
+              ...task.scope === null || task.scope === undefined || task.scope.length === 0
+                ? {}
+                : { plan: task.scope },
+              ...task.mode === undefined ? {} : { mode: task.mode },
               threadId,
               chatId: result.thread?.chatId ?? null,
               channelId: result.thread?.channelId ?? null,
@@ -2819,6 +2829,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         nonce: ticket.nonce,
         ...channelId === null ? {} : { channelId },
         ...chatId === null ? {} : { chatId },
+        ...input.plan === undefined || input.plan.length === 0 ? {} : { plan: [...input.plan] },
+        ...input.mode === undefined || input.mode === null ? {} : { mode: input.mode },
         text: `需要确认 ${input.level}：${summary}`,
       },
       threadId: input.threadId,

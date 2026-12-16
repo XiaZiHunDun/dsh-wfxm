@@ -537,8 +537,27 @@ await check('card 3: the approval card carries title, summary, impact, expiry an
     && buildApprovalResultCard({ approvalId: 'ap_1', decision: 'expired' }).header.template === 'grey'
 })
 
-await check('card 4: approval_card is sent as an interactive message, not text', async () => {
-  const client = fakeClient()
+await check('card 3b: an approval card shows the accepted plan, explore says read-only', () => {
+  const card = buildApprovalCard(approvalCardPayload({
+    plan: ['读取最近 7 天邮件', '按发件人归类', '输出待办清单'],
+    mode: 'explore',
+  }))
+  const body = JSON.stringify(card.elements)
+  const bare = JSON.stringify(buildApprovalCard(approvalCardPayload()).elements)
+  const capped = JSON.stringify(buildApprovalCard(approvalCardPayload({
+    plan: ['a', 'b', 'c', 'd', 'x'.repeat(120), 'f'],
+  })).elements)
+  return body.includes('计划（探索模式：确认前只读）')
+    && body.includes('1. 读取最近 7 天邮件')
+    && body.includes('3. 输出待办清单')
+    && !bare.includes('计划')
+    && capped.includes('5. x')
+    && !capped.includes('6. ')
+    && !capped.includes('5. f')
+    && capped.includes('…')
+})
+
+await check('card 4: approval_card is sent as an interactive message, not text', async () => {  const client = fakeClient()
   const transport = createFeishuTransport({ client })
   const ack = await transport.send(delivery({
     topic: 'approval.card',

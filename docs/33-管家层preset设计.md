@@ -279,7 +279,8 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 
 **落地（2026-12-16，S-G）**：`scope` / `mode` 解析与上限、`tasks v21` 两列、执行器【范围基线】与
 【探索模式】块、`explore` 子进程强制 `DSH_PERMISSION_MODE=read-only` 均已完成；
-**审批卡仍只展示意图摘要**（计划展示需要审批记录带 `scope`，未在本片做，见 §七待办）。
+**审批卡已展示计划**（2026-12-16 追加）：R2/R3 挂起时把 `task.scope` 作为 `plan` 传给审批卡，
+`explore` 的标题写明「确认前只读」，见 §七。
 
 ---
 
@@ -350,7 +351,7 @@ note 守卫 / 裁剪留痕 e2e / 待确认 e2e）。
 验证：`verify-orchestrator` +3 用例（scope/mode 解析与默认、非法值降级、三类子型落到
 ack / explore+scope / explore 诊断）、`verify-tasks` +1（v21 回读与默认 execute）、
 `verify-executor` +4（范围块位置、explore 指令、execute 无块、只读闸 `perm=read-only`）。
-**未做**：审批卡展示计划（需审批记录带 scope，另起一片）。
+**未做**：审批卡展示计划（需审批记录带 scope，另起一片）→ **2026-12-16 已补**：审批卡 `plan` 段。
 
 **进度（2026-12-16）**：**S-E 已落地**。ContextPack 增 `facts` 块（≤5 条 / 1200 字 / 每条 160 字 /
 来源必填），块序为项目 → 活任务 → 回执 → 待确认 → 记忆事实 → 时间 → 历史，`TRIM_ORDER` 调整为
@@ -395,3 +396,4 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 | 2026-12-16 | S-G 落地：`accept.scope/mode`（3–5 条、`execute`/`explore`）、`tasks v21` 两列、执行器【范围基线】+【探索模式】、`explore` 子进程 `DSH_PERMISSION_MODE=read-only`、规则 18、`contract`/`rules` v2；审批卡计划展示未做 |
 | 2026-12-16 | S-E 落地：ContextPack `facts` 块（≤5 条 / 1200 字 / 来源必填）、`TRIM_ORDER` facts 首位、`memory` 只读端口（每轮一次、抛错降级）、⑥ `recallFacts` 与 `serve.mjs` 注入；`verify-orchestrator` +5 用例 |
 | 2026-12-16 | S-F 落地：`scripts/verify-decision-golden.mjs` 30 条 golden（desk/quick/bypass/model/降级），注册为 `verify-all` 第 92 套件；表自检条数与分布 |
+| 2026-12-16 | 补 S-G 遗留：审批卡增 `plan` 段（`task.scope` ≤5 条、每条 ≤80 字、`explore` 标「确认前只读」），`RequestApprovalInput` 增 `plan`/`mode`；`verify-feishu` +1、`verify-host` 审批 1 扩充 |
