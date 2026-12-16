@@ -9,32 +9,44 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import DatabaseConstructor from 'better-sqlite3'
 import {
   DEFAULT_ARCHIVE_FOLDER,
   DEFAULT_CREDENTIALS_PATH,
+  DEFAULT_MAIL_ATTACHMENTS_DIR,
+  DEFAULT_MAIL_ATTACHMENT_MAX_BYTES,
   MAIL_TOOL_RISK,
+  MAX_MAIL_ATTACHMENT_MAX_BYTES,
   MailError,
   archiveMail,
   buildMailDigest,
   buildTodoExtractionPrompt,
   countMailFolder,
   classifyMail,
+  createMailRulePatrol,
+  createMailRuleStore,
+  downloadMailAttachment,
+  formatRuleHitAsk,
   parseMailTodos,
   renderMailTodos,
   digestDue,
   isIsoDate,
   localDayMinutes,
+  lookupMail,
   parseDigestEnv,
   readArchiveFolder,
   readDigestState,
   readDraftFolderOverride,
   readMailAccount,
+  readMailAttachmentMaxBytes,
+  readMailAttachmentsDir,
   readMailSmtp,
   readSentFolderOverride,
   registerMailTools,
   renderDigest,
   searchMail,
   validateArchiveArgs,
+  validateAttachmentArgs,
   validateDigestArgs,
   validateOutgoingArgs,
   validateReadArgs,
@@ -140,11 +152,26 @@ await check('iso date helper is strict', () => {
 // ---- 查询：用 node 充当"解释器"，脚本从 stdin 读 JSON -------------------------------
 const fakeScript = join(dir, 'fake.mjs')
 writeFileSync(fakeScript, `
+import { join } from 'node:path'
 let input = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => { input += chunk })
 process.stdin.on('end', () => {
   const payload = JSON.parse(input)
+  if (payload.action === 'attachment') {
+    if (payload.request.uid === 404) {
+      console.log(JSON.stringify({ ok: false, code: 'protocol', message: 'attachment index 0 out of range' }))
+      return
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      uid: payload.request.uid,
+      name: 'a.txt',
+      path: join(payload.request.saveDir, 'a.txt'),
+      sizeBytes: 5,
+    }))
+    return
+  }
   if (payload.request.query === 'auth') {
     console.log(JSON.stringify({ ok: false, code: 'auth', message: 'login failed' }))
     return
@@ -213,6 +240,93 @@ await check('a missing interpreter is unavailable', async () => {
   }
 })
 
+// ---- S-Z 邮件只读查询（lookup：一次登录里搜索 + 读前 N 封） -------------------------
+const lookupScript = join(dir, 'lookup-fake.mjs')
+const lookupCapture = join(dir, 'lookup-request.json')
+writeFileSync(lookupScript, `
+import { writeFileSync } from 'node:fs'
+let input = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => { input += chunk })
+process.stdin.on('end', () => {
+  const payload = JSON.parse(input)
+  writeFileSync(${JSON.stringify(lookupCapture)}, JSON.stringify(payload))
+  console.log(JSON.stringify({
+    ok: true,
+    query: payload.request.query,
+    total: 31,
+    scanned: 10,
+    skipped: 1,
+    items: [
+      {
+        uid: 11,
+        date: 'Tue, 18 Nov 2026 10:00:00 +0800',
+        from: 'hr@example.com',
+        subject: '面试通知',
+        text: '明天下午三点，带上简历。',
+        truncated: false,
+        attachments: [{ name: 'a.pdf', sizeBytes: 123 }],
+      },
+      'not-an-object',
+    ],
+  }))
+})
+`)
+
+await check('lookup sends query/since/limit/maxChars to the interpreter', async () => {
+  await lookupMail(
+    { query: '面试', since: '2026-11-16', limit: 2, maxChars: 300 },
+    { ...queryOptions, scriptPath: lookupScript },
+  )
+  const sent = JSON.parse(readFileSync(lookupCapture, 'utf8'))
+  return sent.action === 'lookup'
+    && sent.request.query === '面试'
+    && sent.request.since === '2026-11-16'
+    && sent.request.limit === 2
+    && sent.request.maxChars === 300
+})
+
+await check('lookup normalizes items, attachments and bad entries', async () => {
+  const result = await lookupMail({ query: '面试' }, { ...queryOptions, scriptPath: lookupScript })
+  return result.query === '面试'
+    && result.total === 31 && result.scanned === 10 && result.skipped === 1
+    && result.items.length === 2
+    && result.items[0].uid === 11
+    && result.items[0].subject === '面试通知'
+    && result.items[0].text === '明天下午三点，带上简历。'
+    && result.items[0].truncated === false
+    && result.items[0].attachments[0].name === 'a.pdf'
+    && result.items[0].attachments[0].sizeBytes === 123
+    // 坏条目按安全默认值规整，不因一封数据废掉整次查询。
+    && result.items[1].uid === 0
+    && result.items[1].text === ''
+    && result.items[1].truncated === false
+    && result.items[1].attachments.length === 0
+})
+
+await check('lookup fills safe defaults when the script returns bare ok', async () => {
+  const script = join(dir, 'lookup-bare.mjs')
+  writeFileSync(script, `
+let input = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => { input += chunk })
+process.stdin.on('end', () => { console.log(JSON.stringify({ ok: true })) })
+`)
+  const result = await lookupMail({ query: '面试' }, { ...queryOptions, scriptPath: script })
+  return result.query === '面试'
+    && result.total === 0 && result.scanned === 0 && result.skipped === 0
+    && result.items.length === 0
+})
+
+await check('lookup errors stay classifiable', async () => {
+  try {
+    await lookupMail({ query: 'auth' }, queryOptions)
+    return false
+  } catch (error) {
+    return error instanceof MailError && error.code === 'auth' && error.message.includes('login failed')
+  }
+})
+
 // ---- 工具注册 -------------------------------------------------------------------
 function fakeContext() {
   const captured = []
@@ -223,22 +337,25 @@ function fakeContext() {
   }
 }
 
-await check('registers three read-only tools plus three approved write tools', () => {
+await check('registers four read-side tools plus three approved write tools', () => {
   const ctx = fakeContext()
   registerMailTools(ctx)
   const names = ctx.captured.map((tool) => tool.name).sort()
-  const readOnly = ctx.captured.filter((tool) => !['mail_archive', 'mail_draft', 'mail_send'].includes(tool.name))
+  const readOnly = ctx.captured.filter(
+    (tool) => !['mail_archive', 'mail_draft', 'mail_send', 'mail_attachment'].includes(tool.name),
+  )
   const archive = ctx.captured.find((tool) => tool.name === 'mail_archive')
   const draft = ctx.captured.find((tool) => tool.name === 'mail_draft')
   const send = ctx.captured.find((tool) => tool.name === 'mail_send')
-  return names.length === 6
-    && names.join(',') === 'mail_archive,mail_digest,mail_draft,mail_read,mail_search,mail_send'
+  return names.length === 7
+    && names.join(',') === 'mail_archive,mail_attachment,mail_digest,mail_draft,mail_read,mail_search,mail_send'
     && readOnly.every((tool) => String(tool.description).toLowerCase().includes('read-only'))
     && archive !== undefined && draft !== undefined && send !== undefined
     && [archive, draft, send].every((tool) => String(tool.description).toLowerCase().includes('approval'))
     && MAIL_TOOL_RISK.mail_search === 'R0' && MAIL_TOOL_RISK.mail_read === 'R0'
     && MAIL_TOOL_RISK.mail_digest === 'R0' && MAIL_TOOL_RISK.mail_archive === 'R2'
     && MAIL_TOOL_RISK.mail_draft === 'R2' && MAIL_TOOL_RISK.mail_send === 'R3'
+    && MAIL_TOOL_RISK.mail_attachment === 'R1'
 })
 
 await check('tools surface a readable error when mail is not configured', async () => {
@@ -766,6 +883,225 @@ await check('mail_draft writes once on approval and reports the folder', async (
   const value = await tool.execute({ to: 'a@example.com', subject: '草稿', body: '内容' }, { agent: {}, callId: 'd1' })
   return written === 1 && value.folder === 'Drafts' && value.subject === '草稿'
 })
+
+// ---- 附件下载（Slice S-M1，docs/34 §四 mail.attachments） --------------------------
+
+await check('mail_attachment is registered as a local-write R1 tool', () => {
+  const ctx = fakeContext()
+  registerMailTools(ctx)
+  const tool = ctx.captured.find((item) => item.name === 'mail_attachment')
+  const description = String(tool?.description ?? '').toLowerCase()
+  return tool !== undefined
+    && MAIL_TOOL_RISK.mail_attachment === 'R1'
+    && description.includes('download')
+    && description.includes('never sends')
+    && description.includes('does not extract')
+    && Object.keys(tool.parameters.properties).join(',') === 'uid,index,name,dir'
+    && tool.parameters.required.join(',') === 'uid'
+})
+
+await check('attachment bridge passes saveDir and parses the saved path', async () => {
+  const saveDir = join(dir, 'bridge')
+  const result = await downloadMailAttachment({ uid: 7, index: 0, saveDir }, queryOptions)
+  return result.uid === 7 && result.name === 'a.txt'
+    && result.path === join(saveDir, 'a.txt') && result.sizeBytes === 5
+})
+
+await check('mail_attachment downloads through the port and renders the receipt', async () => {
+  const saveDir = join(dir, 'tool-attachments')
+  let seen = null
+  const ctx = fakeContext()
+  registerMailTools(ctx, {
+    config: () => ({ ok: true, source: 'env', account }),
+    attachmentsDir: () => saveDir,
+    attachmentMaxBytes: () => 4096,
+    attachment: async (request) => {
+      seen = request
+      return { uid: request.uid, name: 'a.txt', path: join(request.saveDir, 'a.txt'), sizeBytes: 5 }
+    },
+  })
+  const tool = ctx.captured.find((item) => item.name === 'mail_attachment')
+  const value = await tool.execute({ uid: 7, name: 'a.txt' })
+  const text = tool.output.render({}, value).map((part) => part.text).join('\n')
+  return seen !== null && seen.uid === 7 && seen.name === 'a.txt' && seen.maxBytes === 4096
+    && existsSync(saveDir)
+    && value.path === join(saveDir, 'a.txt')
+    && text === `已下载附件「a.txt」到 ${join(saveDir, 'a.txt')}（5 字节）。`
+})
+
+await check('attachment dir and size cap follow the env chain', () => {
+  return DEFAULT_MAIL_ATTACHMENTS_DIR === '/var/lib/dsh-wfxm/mail-attachments'
+    && readMailAttachmentsDir({}) === DEFAULT_MAIL_ATTACHMENTS_DIR
+    && readMailAttachmentsDir({ DSH_WFXM_DATA_DIR: '/srv/wfxm' }) === '/srv/wfxm/mail-attachments'
+    && readMailAttachmentsDir({ DSH_WFXM_DATA_DIR: '/srv/wfxm', DSH_WFXM_MAIL_ATTACHMENTS_DIR: '/mnt/mail' }) === '/mnt/mail'
+    && readMailAttachmentMaxBytes({}) === DEFAULT_MAIL_ATTACHMENT_MAX_BYTES
+    && readMailAttachmentMaxBytes({ DSH_WFXM_MAIL_ATTACHMENT_MAX_BYTES: '2048' }) === 2048
+    && readMailAttachmentMaxBytes({ DSH_WFXM_MAIL_ATTACHMENT_MAX_BYTES: '999' }) === DEFAULT_MAIL_ATTACHMENT_MAX_BYTES
+    && readMailAttachmentMaxBytes({
+      DSH_WFXM_MAIL_ATTACHMENT_MAX_BYTES: String(MAX_MAIL_ATTACHMENT_MAX_BYTES + 1),
+    }) === DEFAULT_MAIL_ATTACHMENT_MAX_BYTES
+})
+
+await check('attachment args reject bad uid/index, relative dirs and name+index', () => {
+  const defaults = { dir: '/tmp/mail-attachments', maxBytes: 1024 }
+  const ok = validateAttachmentArgs({ uid: 12, index: 1 }, defaults)
+  return ok.uid === 12 && ok.index === 1
+    && ok.saveDir === defaults.dir && ok.maxBytes === 1024
+    && validateAttachmentArgs({ uid: '12', name: 'a.txt' }, defaults).name === 'a.txt'
+    && rejects(() => validateAttachmentArgs({ index: 0 }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 0 }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1.5 }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1, index: 100 }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1, index: -1 }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1, dir: 'relative/dir' }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1, dir: '/tmp/a\nb' }, defaults), 'protocol')
+    && rejects(() => validateAttachmentArgs({ uid: 1, index: 2, name: 'a.txt' }, defaults), 'protocol')
+})
+
+await check('attachment backend failures surface as MailError', async () => {
+  try {
+    await downloadMailAttachment({ uid: 404, saveDir: join(dir, 'missing') }, queryOptions)
+    return false
+  } catch (error) {
+    return error instanceof MailError && error.code === 'protocol'
+      && error.message.includes('out of range')
+  }
+})
+
+// ---- S-X 邮件规则订阅 -----------------------------------------------------------
+const ruleDb = join(dir, 'mail-rules.sqlite')
+const ruleStore = createMailRuleStore(ruleDb)
+
+await check('mail rules: migration creates both tables and the status index', () => {
+  const db = new DatabaseConstructor(ruleDb, { readonly: true })
+  const objects = db.prepare('SELECT name, type FROM sqlite_master').all()
+  db.close()
+  const names = objects.map((row) => row.name)
+  return names.includes('mail_rules')
+    && names.includes('mail_rule_hits')
+    && names.includes('ix_mail_hits_status')
+})
+
+const contractRule = ruleStore.createRule({ keyword: '合同', priority: 'high', confirm: true })
+
+await check('mail rules: the same keyword updates the existing rule instead of duplicating', () => {
+  const again = ruleStore.createRule({ keyword: '合同', priority: 'normal', confirm: false })
+  const restored = ruleStore.createRule({ keyword: '合同', priority: 'high', confirm: true })
+  return /^mrl_[0-9a-f]{20}$/.test(contractRule.id)
+    && again.id === contractRule.id
+    && again.priority === 'normal'
+    && again.confirm === false
+    && restored.id === contractRule.id
+    && restored.priority === 'high'
+    && ruleStore.listEnabledRules().length === 1
+})
+
+await check('mail rules: the same (rule, uid) is recorded once', () => {
+  const hit = ruleStore.recordHit({ ruleId: contractRule.id, uid: 42, subject: '合同待签', from: 'a@b.com' })
+  const again = ruleStore.recordHit({ ruleId: contractRule.id, uid: 42, subject: '合同待签', from: 'a@b.com' })
+  return hit !== null
+    && /^mrh_[0-9a-f]{20}$/.test(hit.id)
+    && hit.status === 'pending'
+    && again === null
+    && ruleStore.listPendingHits().length === 1
+})
+
+await check('mail rules: resolveHit only moves pending hits', () => {
+  const [hit] = ruleStore.listPendingHits()
+  const confirmed = ruleStore.resolveHit(hit.id, 'confirmed')
+  const twice = ruleStore.resolveHit(hit.id, 'ignored')
+  return confirmed?.status === 'confirmed'
+    && twice === null
+    && ruleStore.getHit(hit.id)?.status === 'confirmed'
+    && ruleStore.listPendingHits().length === 0
+})
+
+/** 巡检用假网关：`bindings` 为空即「没有 live binding」。 */
+function makeRuleGateway(bindings) {
+  const queued = []
+  return {
+    queued,
+    gateway: {
+      listBindings: () => bindings,
+      enqueueOutbox(input) {
+        queued.push(input)
+        return { id: `ob_${queued.length}` }
+      },
+    },
+  }
+}
+
+await check('mail rule patrol: a new hit queues exactly one ask and never twice', async () => {
+  const { queued, gateway } = makeRuleGateway([{ externalUserId: 'ou_owner' }])
+  const patrol = createMailRulePatrol({
+    store: ruleStore,
+    gateway,
+    intervalMs: 60_000,
+    search: async ({ keyword, hours, limit }) => (keyword === '合同' && hours === 24 && limit === 10
+      ? [{ uid: 77, subject: '合同待签', from: 'x@y.com' }]
+      : []),
+  })
+  const first = await patrol.runOnce()
+  const second = await patrol.runOnce()
+  patrol.stop()
+  const hit = ruleStore.listPendingHits().find((row) => row.messageUid === '77')
+  return first === 1
+    && second === 0
+    && queued.length === 1
+    && hit !== undefined
+    && queued[0].dedupeKey === `mail-rule:${hit.id}`
+    && queued[0].topic === 'say'
+    && queued[0].payload.openId === 'ou_owner'
+    && queued[0].payload.text.includes(`确认 ${hit.id}`)
+    && queued[0].payload.text.includes(`忽略 ${hit.id}`)
+})
+
+await check('mail rule patrol: without a live binding nothing is marked or queued', async () => {
+  const { queued, gateway } = makeRuleGateway([])
+  const patrol = createMailRulePatrol({
+    store: ruleStore,
+    gateway,
+    intervalMs: 60_000,
+    search: async () => [{ uid: 88, subject: '合同副本', from: 'x@y.com' }],
+  })
+  const before = ruleStore.listPendingHits().length
+  const sent = await patrol.runOnce()
+  patrol.stop()
+  return sent === 0
+    && queued.length === 0
+    && ruleStore.listPendingHits().length === before
+})
+
+await check('mail rule patrol: a failing search records nothing', async () => {
+  const { queued, gateway } = makeRuleGateway([{ externalUserId: 'ou_owner' }])
+  const warnings = []
+  const patrol = createMailRulePatrol({
+    store: ruleStore,
+    gateway,
+    intervalMs: 60_000,
+    logger: { warn: (message) => warnings.push(message) },
+    search: async () => { throw new Error('imap down') },
+  })
+  const before = ruleStore.listPendingHits().length
+  const sent = await patrol.runOnce()
+  patrol.stop()
+  return sent === 0
+    && queued.length === 0
+    && ruleStore.listPendingHits().length === before
+    && warnings.some((message) => message.includes('imap down'))
+})
+
+await check('mail rule ask text carries the hit id and both commands', () => {
+  const text = formatRuleHitAsk({
+    id: 'mrh_0123456789abcdef0123',
+    subject: '合同待签',
+    keyword: '合同',
+  })
+  return text === '邮件「合同待签」提到「合同」，要加一个高优先级待办吗？'
+    + '回复「确认 mrh_0123456789abcdef0123」或「忽略 mrh_0123456789abcdef0123」。'
+})
+
+ruleStore.close()
 
 // ---- Python 自测 ---------------------------------------------------------------
 await check('python backend self-test passes', () => {

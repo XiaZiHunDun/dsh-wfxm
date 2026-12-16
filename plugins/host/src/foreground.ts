@@ -24,16 +24,22 @@ export interface ForegroundReminder {
   id: string
   text: string
   dueAt: string
-  repeat: 'none' | 'daily' | 'weekly'
+  repeat: 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
   when: string
   repeatLabel: string
+  leads?: readonly { dueAt: string; when: string; label: string }[]
 }
 
-/** 体现前台的待办视图（Slice BY，结构同 orchestrator）。 */
+/** 体现前台的待办视图（Slice BY，结构同 orchestrator；Slice S-O 补元数据）。 */
 export interface ForegroundTodo {
   id: string
   text: string
   createdAt: string
+  /** 0 普通 / 1 高 / 2 紧急。 */
+  priority?: number
+  /** 截止日 `YYYY-MM-DD`。 */
+  dueAt?: string | null
+  note?: string | null
 }
 
 /**
@@ -54,9 +60,17 @@ export type ForegroundOutcome = (
       reminderId: string
       text: string
       dueAt: string
-      repeat: 'none' | 'daily' | 'weekly'
+      repeat: 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
       when: string
       repeatLabel: string
+      /** 提前量提醒（`reminder.lead`）；没有时省略。 */
+      leads?: readonly { when: string; label: string }[]
+      /** S-R：条件提醒（`reminder.conditional.calendar`）；没有条件时省略。 */
+      condition?: {
+        kind: 'calendar-busy'
+        fallbackAt: string
+        fallbackWhen: string
+      }
       threadId: string
       note?: string
     }
@@ -70,9 +84,91 @@ export type ForegroundOutcome = (
       note?: string
     }
   // Slice BY (J5): 个人待办；宿主据此生成回执。
-  | { action: 'todo-added'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
-  | { action: 'todo-list'; items: ForegroundTodo[]; threadId: string; note?: string }
+  // Slice S-O: 优先级 / 截止日随回执展示。
+  | {
+      action: 'todo-added'
+      todoId: string
+      text: string
+      openCount: number
+      threadId: string
+      priority?: number
+      dueAt?: string | null
+      note?: string
+    }
+  | {
+      action: 'todo-list'
+      items: ForegroundTodo[]
+      threadId: string
+      /** S-O：定制标题（例如「超过 30 天未完成」）；没有就用默认标题。 */
+      summary?: string
+      note?: string
+    }
   | { action: 'todo-done'; todoId: string; text: string; openCount: number; threadId: string; note?: string }
+  // Slice S-P: 一条消息同时写待办 + 提醒（`plan.compose`）。
+  | {
+      action: 'plan-composed'
+      todoId: string
+      todoText: string
+      reminderId: string
+      reminderText: string
+      when: string
+      openCount: number
+      threadId: string
+      note?: string
+    }
+  | {
+      action: 'todo-updated'
+      todoId: string
+      text: string
+      priority: number
+      dueAt: string | null
+      todoNote?: string | null
+      openCount: number
+      threadId: string
+      note?: string
+    }
+  // Slice S-Q: 月度预算；超支提醒由宿主巡逻另发，回执只说设置结果。
+  | {
+      action: 'budget-set'
+      budgetId: string
+      category: string
+      period: string
+      limitCents: number
+      spentCents: number
+      over: boolean
+      threadId: string
+      note?: string
+    }
+  // Slice S-V: 前台直接记饮水；回执按 `dayLabel` 生成。
+  | {
+      action: 'health-logged'
+      recordId: string
+      cups: number
+      occurredAt: string
+      /** 「今天」「昨天」「前天」或 `M月D日`。 */
+      dayLabel: string
+      threadId: string
+      note?: string
+    }
+  // Slice S-X: 邮件规则订阅；登记只落规则，命中后先问，确认才建高优先级待办。
+  | {
+      action: 'mail-rule-created'
+      ruleId: string
+      keyword: string
+      priority: 'normal' | 'high'
+      threadId: string
+      note?: string
+    }
+  | {
+      action: 'mail-rule-resolved'
+      hitId: string
+      decision: 'confirm' | 'ignore'
+      subject: string
+      /** 只有「确认」会建待办。 */
+      todoId?: string
+      threadId: string
+      note?: string
+    }
   | { action: 'none'; reason: string; note?: string }
 ) & PromptDecisionMeta
 

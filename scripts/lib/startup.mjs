@@ -229,6 +229,9 @@ export function parseServeConfig(env = process.env, options = {}) {
     // docs/25 H-5: mount image_understand / image_generate into the front desk.
     // Default off; requires FRONTDESK_TOOLS=1 and the media bundle in the sdk profile.
     frontdeskMediaTools: readFlag(env, 'DSH_WFXM_FRONTDESK_MEDIA_TOOLS', false),
+    // Slice S-U: 前台只读查询层（第 8 动作 `query`，5 个本地 R0 工具）。
+    // 默认开启；`0`/`off` 时白名单为空，`query` 解析为 unknown-action。
+    frontdeskQuery: readFlag(env, 'DSH_WFXM_FRONTDESK_QUERY', true),
     taskMilestonesMin: readMinuteList(env, 'DSH_WFXM_TASK_MILESTONES', [2, 10], problems),
     taskStallMinutes: readInt(env, 'DSH_WFXM_TASK_STALL_MINUTES', 15, problems, [0, 1440]),
     // Slice AO.1: identical plain-text message in one thread inside this window

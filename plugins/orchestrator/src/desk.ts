@@ -9,22 +9,81 @@
  * 由前台回一句"什么时候提醒？"；其余落模型（模型只能 ask/accept/ignore）。
  */
 
-export type DeskRepeat = 'none' | 'daily' | 'weekly'
+export type DeskRepeat = 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
 
 export type DeskMatch =
   | { kind: 'reminder-list' }
   | { kind: 'reminder-cancel'; index: number }
-  | { kind: 'reminder-create'; at: string; text: string; repeat: DeskRepeat }
+  | {
+      kind: 'reminder-create'
+      at: string
+      text: string
+      repeat: DeskRepeat
+      /** `reminder.lead`：提前量（分钟），只对一次性提醒生效。 */
+      leadMinutes?: number[]
+      /**
+       * `reminder.conditional.calendar`（docs/34 §四 L06）：到点若日历正忙，
+       * 顺延到 `fallbackAt` 再提醒一次；只顺延一次，由宿主点火时判定。
+       */
+      condition?: { kind: 'calendar-busy'; fallbackAt: string }
+    }
   /** 含「提醒」但没有可解析的时间：前台追问具体时间。 */
   | { kind: 'reminder-need-time' }
-  | { kind: 'todo-add'; text: string }
+  | {
+      kind: 'todo-add'
+      text: string
+      /** `todo.meta`：0 普通 / 1 高 / 2 紧急；没写就不带。 */
+      priority?: number
+      /** `todo.meta`：截止日 `YYYY-MM-DD`（上海墙钟）。 */
+      dueAt?: string
+    }
   | { kind: 'todo-list' }
   | { kind: 'todo-done'; index: number }
+  /** `todo.match`：按文字匹配未完成待办（「把买牛奶标记完成」）。 */
+  | { kind: 'todo-done-text'; query: string }
+  /** `todo.update`：按文字找到待办后改截止/备注/优先级。 */
+  | {
+      kind: 'todo-update'
+      query: string
+      dueAt?: string
+      note?: string
+      priority?: number
+    }
+  /** `todo.query`：列出超过 N 天未完成的待办（只列不删）。 */
+  | { kind: 'todo-query-old'; days: number }
+  /**
+   * `plan.compose`：一条消息同时写待办 + 提醒（docs/34 §四 L67）。
+   * 时间原样取自提醒解析结果，L67「周末」归一成周六 09:00。
+   */
+  | {
+      kind: 'plan-compose'
+      todo: string
+      reminder: { text: string; at: string; repeat: DeskRepeat; leadMinutes?: number[] }
+    }
+  /** `finance.budget`（docs/34 L50）：本月/下月的分类预算；超支由宿主巡逻提醒。 */
+  | { kind: 'budget-set'; category: string; period: string; limitCents: number }
+  /**
+   * `health.log`（docs/34 §四 L53）：前台直接记饮水。
+   * `occurredAt` 是带 `+08:00` 偏移的本地 ISO，`dayLabel` 供宿主回执展示。
+   */
+  | { kind: 'health-water'; cups: number; occurredAt: string; dayLabel: string }
+  /**
+   * `mail.rule`（docs/34 §四 L30）：邮件规则订阅。
+   * 只登记「关键词 → 高优先级待办 + 先问我」，不做任意动作 DSL；
+   * 命中后由宿主巡检入队询问，本规则不直接建待办。
+   */
+  | { kind: 'mail-rule-create'; keyword: string; priority: 'high'; confirm: true }
+  /** `mail.rule` 的确认闭环：owner 回「确认 <hitId>」/「忽略 <hitId>」。 */
+  | { kind: 'mail-rule-resolve'; hitId: string; decision: 'confirm' | 'ignore' }
 
 /** 提醒语/待办条目上限；与 reminder 端口保持一致。 */
 export const MAX_DESK_TEXT = 200
 /** 序号上限：越界仍交给前台回"没有第 N 条"。 */
 export const MAX_DESK_INDEX = 999
+/** 「倒推提醒」没给数量时的默认提前量（docs/34 L07）。 */
+export const DEFAULT_DESK_LEAD_MINUTES = 30
+/** 一句话最多挂 3 个提前量，与 reminder 端口的上限一致。 */
+export const MAX_DESK_LEADS = 3
 
 const TIME_ZONE = 'Asia/Shanghai'
 
@@ -34,6 +93,8 @@ interface WallClock {
   day: number
   hour: number
   minute: number
+  /** 健康记录要带秒；提醒只到分钟，不看这一位。 */
+  second: number
 }
 
 interface ParsedTime {
@@ -64,6 +125,7 @@ function shanghaiWall(now: Date): WallClock {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23',
   }).formatToParts(now)
   const get = (type: Intl.DateTimeFormatPartTypes): number => Number(
@@ -75,6 +137,7 @@ function shanghaiWall(now: Date): WallClock {
     day: get('day'),
     hour: get('hour'),
     minute: get('minute'),
+    second: get('second'),
   }
 }
 
@@ -82,6 +145,12 @@ function shanghaiWall(now: Date): WallClock {
 function wallToIso(wall: WallClock): string {
   const text = `${pad(wall.year, 4)}-${pad(wall.month)}-${pad(wall.day)}T${pad(wall.hour)}:${pad(wall.minute)}:00+08:00`
   return new Date(text).toISOString()
+}
+
+/** 上海墙钟 → 带 `+08:00` 偏移的本地 ISO（健康记录的 `occurredAt`）。 */
+function wallToOffsetIso(wall: WallClock): string {
+  return `${pad(wall.year, 4)}-${pad(wall.month)}-${pad(wall.day)}`
+    + `T${pad(wall.hour)}:${pad(wall.minute)}:${pad(wall.second)}+08:00`
 }
 
 function shiftDay(wall: WallClock, delta: number): WallClock {
@@ -92,6 +161,7 @@ function shiftDay(wall: WallClock, delta: number): WallClock {
     day: at.getUTCDate(),
     hour: wall.hour,
     minute: wall.minute,
+    second: wall.second,
   }
 }
 
@@ -177,7 +247,7 @@ function matchDateTime(text: string, now: Date): ParsedTime | null {
   const day = Number(m[3])
   const clock = clockParts(m[4], m[5])
   if (clock === null || !validDate(year, month, day)) return null
-  const at = wallToIso({ year, month, day, hour: clock.hour, minute: clock.minute })
+  const at = wallToIso({ year, month, day, hour: clock.hour, minute: clock.minute, second: 0 })
   // 过去的时间不会触发；落回 `reminder-need-time` 让前台追问，而不是存一条哑提醒。
   if (new Date(at).getTime() <= now.getTime()) return null
   return {
@@ -229,14 +299,173 @@ function matchWeekly(text: string, wall: WallClock, now: Date): ParsedTime | nul
   }
 }
 
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+/** 下一个工作日（周一至周五），时间不变。 */
+function nextWeekday(from: WallClock): WallClock {
+  let candidate = shiftDay(from, 1)
+  while (dayOfWeek(candidate) === 0 || dayOfWeek(candidate) === 6) candidate = shiftDay(candidate, 1)
+  return candidate
+}
+
+function isWeekend(wall: WallClock): boolean {
+  const dow = dayOfWeek(wall)
+  return dow === 0 || dow === 6
+}
+
+/** 某月某日，短月夹取到月末（「每月 31 号」在 2 月落到 28/29 号）。 */
+function monthDayWall(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+): WallClock {
+  return { year, month, day: Math.min(day, daysInMonth(year, month)), hour, minute, second: 0 }
+}
+
+/** 「每个工作日早上 8 点」：重复类型 weekday，周末不触发。 */
+function matchWeekdayRepeat(text: string, wall: WallClock, now: Date): ParsedTime | null {
+  const m = /每(?:个)?工作日\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  if (m === null) return null
+  const clock = clockParts(m[2], m[3])
+  if (clock === null) return null
+  const hour = applyPeriod(clock.hour, m[1])
+  if (hour > 23) return null
+  let target: WallClock = { ...wall, hour, minute: clock.minute }
+  if (isWeekend(target) || new Date(wallToIso(target)).getTime() <= now.getTime()) {
+    target = nextWeekday(target)
+  }
+  return {
+    at: wallToIso(target),
+    repeat: 'weekday',
+    start: m.index,
+    end: m.index + m[0].length,
+  }
+}
+
+/** 「每月 5 号（还信用卡）」：没写时间默认 09:00；本月已过则落到下月。 */
+function matchMonthly(text: string, wall: WallClock, now: Date): ParsedTime | null {
+  const withClock = /每(?:个)?月\s*(\d{1,2})\s*[日号]\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  const dayOnly = /每(?:个)?月\s*(\d{1,2})\s*[日号]/.exec(text)
+  const source = withClock ?? dayOnly
+  if (source === null) return null
+  const day = Number(source[1])
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null
+  let hour = 9
+  let minute = 0
+  if (withClock !== null) {
+    const clock = clockParts(withClock[3], withClock[4])
+    if (clock === null) return null
+    hour = applyPeriod(clock.hour, withClock[2])
+    minute = clock.minute
+    if (hour > 23) return null
+  }
+  let year = wall.year
+  let month = wall.month
+  let target = monthDayWall(year, month, day, hour, minute)
+  if (new Date(wallToIso(target)).getTime() <= now.getTime()) {
+    if (month === 12) {
+      year += 1
+      month = 1
+    } else {
+      month += 1
+    }
+    target = monthDayWall(year, month, day, hour, minute)
+  }
+  return {
+    at: wallToIso(target),
+    repeat: 'monthly',
+    start: source.index,
+    end: source.index + source[0].length,
+  }
+}
+
+/** 「下个月 15 号（截止日）」：一次性；不给时间默认 09:00，本月已过不猜下月。 */
+function matchMonthDay(text: string, wall: WallClock, now: Date): ParsedTime | null {
+  const withClock = /(下个?月|本月|这个月)\s*(\d{1,2})\s*[日号]\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  const dayOnly = /(下个?月|本月|这个月)\s*(\d{1,2})\s*[日号]/.exec(text)
+  const source = withClock ?? dayOnly
+  if (source === null) return null
+  const day = Number(source[2])
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null
+  let hour = 9
+  let minute = 0
+  if (withClock !== null) {
+    const clock = clockParts(withClock[4], withClock[5])
+    if (clock === null) return null
+    hour = applyPeriod(clock.hour, withClock[3])
+    minute = clock.minute
+    if (hour > 23) return null
+  }
+  let year = wall.year
+  let month = wall.month
+  if (source[1].startsWith('下')) {
+    if (month === 12) {
+      year += 1
+      month = 1
+    } else {
+      month += 1
+    }
+  }
+  const target = monthDayWall(year, month, day, hour, minute)
+  if (new Date(wallToIso(target)).getTime() <= now.getTime()) return null
+  return {
+    at: wallToIso(target),
+    repeat: 'none',
+    start: source.index,
+    end: source.index + source[0].length,
+  }
+}
+
+/**
+ * 「下周三下午 3 点」「周五 9 点」：带「周 X」的一次性时间。
+ * 无前缀取最近的未来那天；「下周」取下一个自然周的周 X。
+ */
+function matchWeekdayWord(text: string, wall: WallClock, now: Date): ParsedTime | null {
+  const m = /(下下|下|本|这)?\s*(?:周|星期|礼拜)\s*([一二三四五六日天1-7])\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  if (m === null) return null
+  const targetDow = /^[1-7]$/.test(m[2]) ? Number(m[2]) % 7 : CN_WEEKDAY[m[2]]
+  if (targetDow === undefined) return null
+  const clock = clockParts(m[4], m[5])
+  if (clock === null) return null
+  const hour = applyPeriod(clock.hour, m[3])
+  if (hour > 23) return null
+  const today = dayOfWeek(wall)
+  const prefix = m[1] ?? ''
+  let delta: number
+  if (prefix === '下下') {
+    delta = ((targetDow - today + 7) % 7) + 14
+  } else if (prefix === '下') {
+    const sinceMonday = (today + 6) % 7
+    delta = 7 - sinceMonday + ((targetDow + 6) % 7)
+  } else {
+    delta = (targetDow - today + 7) % 7
+  }
+  let target = shiftDay({ ...wall, hour, minute: clock.minute }, delta)
+  if (new Date(wallToIso(target)).getTime() <= now.getTime()) target = shiftDay(target, 7)
+  return {
+    at: wallToIso(target),
+    repeat: 'none',
+    start: m.index,
+    end: m.index + m[0].length,
+  }
+}
+
 function matchDayWord(text: string, wall: WallClock, now: Date): ParsedTime | null {
-  const m = /(今天|今日|明天|明日|后天)\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  const m = /(今天|今日|明天|明日|后天|今晚|明晚)\s*(早上|上午|中午|下午|晚上)?\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
   if (m === null) return null
   const clock = clockParts(m[3], m[4])
   if (clock === null) return null
-  const hour = applyPeriod(clock.hour, m[2])
+  // 「今晚 9 点」的「晚」本身就是时段词（docs/34 L06）。
+  const period = m[2] ?? (/晚$/.test(m[1]) ? '晚上' : undefined)
+  const hour = applyPeriod(clock.hour, period)
   if (hour > 23) return null
-  const offset = m[1] === '今天' || m[1] === '今日' ? 0 : m[1] === '明天' || m[1] === '明日' ? 1 : 2
+  const offset = m[1] === '今天' || m[1] === '今日' || m[1] === '今晚'
+    ? 0
+    : m[1] === '后天' ? 2 : 1
   const at = wallToIso(shiftDay({ ...wall, hour, minute: clock.minute }, offset))
   // 「今天 8 点」在 9 点说出来已经过去了：不猜成明天，交给前台追问。
   if (new Date(at).getTime() <= now.getTime()) return null
@@ -248,24 +477,101 @@ function matchDayWord(text: string, wall: WallClock, now: Date): ParsedTime | nu
   }
 }
 
-/** 提醒/待办里的时间词；顺序决定优先级（精确日期 > 相对时间 > 每天 > 每周 > 今天/明天）。 */
+/**
+ * 「下午3点」「晚上8点」：只有时段没有日子。今天已过则落到明天，
+ * 与 `matchDayWord` 的「不猜过去」保持一致（docs/34 L58）。
+ */
+function matchPeriodClock(text: string, wall: WallClock, now: Date): ParsedTime | null {
+  const m = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上)\s*(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?/.exec(text)
+  if (m === null) return null
+  const clock = clockParts(m[2], m[3])
+  if (clock === null) return null
+  const hour = applyPeriod(clock.hour, m[1] === '傍晚' ? '晚上' : m[1])
+  if (hour > 23) return null
+  let target: WallClock = { ...wall, hour, minute: clock.minute }
+  if (new Date(wallToIso(target)).getTime() <= now.getTime()) target = shiftDay(target, 1)
+  return {
+    at: wallToIso(target),
+    repeat: 'none',
+    start: m.index,
+    end: m.index + m[0].length,
+  }
+}
+
+/**
+ * 提醒/待办里的时间词；顺序决定优先级
+ * （精确日期 > 相对时间 > 工作日 > 每月 > 每天 > 每周 > 下月某日 > 周X > 今天/明天 > 时段）。
+ */
 function parseTime(text: string, wall: WallClock, now: Date): ParsedTime | null {
   return matchDateTime(text, now)
     ?? matchRelative(text, now)
+    ?? matchWeekdayRepeat(text, wall, now)
+    ?? matchMonthly(text, wall, now)
     ?? matchDaily(text, wall, now)
     ?? matchWeekly(text, wall, now)
+    ?? matchMonthDay(text, wall, now)
+    ?? matchWeekdayWord(text, wall, now)
     ?? matchDayWord(text, wall, now)
+    ?? matchPeriodClock(text, wall, now)
 }
 
-function cleanReminderText(text: string, time: ParsedTime): string {
-  const rest = `${text.slice(0, time.start)} ${text.slice(time.end)}`
-  const cleaned = rest
+interface Span {
+  start: number
+  end: number
+}
+
+/** 等长空格覆盖若干区间，保证同时抹掉时间词与提前量词后坐标仍然对齐。 */
+function maskSpans(text: string, spans: readonly Span[]): string {
+  let masked = text
+  for (const span of [...spans].sort((left, right) => right.start - left.start)) {
+    masked = `${masked.slice(0, span.start)}${' '.repeat(Math.max(0, span.end - span.start))}${masked.slice(span.end)}`
+  }
+  return masked
+}
+
+function cleanReminderText(text: string, time: ParsedTime, extraSpans: readonly Span[] = []): string {
+  const masked = maskSpans(text, [{ start: time.start, end: time.end }, ...extraSpans])
+  const cleaned = masked
+    // 「倒推提醒行程」里的「提醒行程」整体去掉，避免只剩一个没有宾语的「行程」。
+    .replace(/(?:提醒|记得)\s*行程/g, ' ')
     .replace(/(?:提醒我一下|提醒我|提醒一下|提醒|记得|别忘了)/g, ' ')
-    .replace(/^[\s,，。；;、:：!！?？]*(?:帮我|请|麻烦|记一下|记下|记个|加个|添加|新增)?[\s,，。；;、:：!！?？]*/, '')
-    .replace(/[\s,，。；;、:：!！?？]+$/g, '')
+    .replace(/(?:帮我|麻烦)/g, ' ')
+    .replace(/并|且|倒推/g, ' ')
+    .replace(/^[\s,，。；;、:：!！?？我]*(?:记一下|记下|记个|加个|添加|新增|请|请你)?[\s,，。；;、:：!！?？]*/, '')
+    .replace(/[\s,，。；;、:：!！?？和与]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
   return cleaned
+}
+
+/** 提前量（`reminder.lead`）：扫描「提前 N 天/小时/分钟」「前 N 天」；「倒推」用默认值。 */
+interface LeadPlan {
+  minutes: number[]
+  spans: Span[]
+}
+
+function matchLeads(text: string): LeadPlan {
+  const minutes: number[] = []
+  const spans: Span[] = []
+  const pattern = /(?:提前|前)\s*(\d{1,3}|半|[一二两三四五六七八九十]+)\s*(天|日|个小时|小时|钟头|分钟|分)/g
+  let m: RegExpExecArray | null
+  while ((m = pattern.exec(text)) !== null && minutes.length < MAX_DESK_LEADS) {
+    const count = m[1] === '半' ? 0.5 : parseCount(m[1])
+    if (count === null) continue
+    const unit = /天|日/.test(m[2]) ? 1440 : /小时|钟头/.test(m[2]) ? 60 : 1
+    const value = Math.round(count * unit)
+    if (value <= 0) continue
+    spans.push({ start: m.index, end: m.index + m[0].length })
+    if (!minutes.includes(value)) minutes.push(value)
+  }
+  if (minutes.length === 0) {
+    const fallback = /倒推/.exec(text)
+    if (fallback !== null) {
+      minutes.push(DEFAULT_DESK_LEAD_MINUTES)
+      spans.push({ start: fallback.index, end: fallback.index + 2 })
+    }
+  }
+  return { minutes, spans }
 }
 
 const REMINDER_CUE = /(提醒|记得|别忘了)/
@@ -289,10 +595,197 @@ function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | nu
   const time = parseTime(text, wall, now)
   if (time === null) return { kind: 'reminder-need-time' }
 
-  const body = cleanReminderText(text, time)
+  const leads = matchLeads(text)
+  const body = cleanReminderText(text, time, leads.spans)
   // 没有「提醒什么」：交给模型追问，不落一条空提醒。
   if (body === '' || body.length > MAX_DESK_TEXT) return null
-  return { kind: 'reminder-create', at: time.at, text: body, repeat: time.repeat }
+  return {
+    kind: 'reminder-create',
+    at: time.at,
+    text: body,
+    repeat: time.repeat,
+    ...(leads.minutes.length === 0 ? {} : { leadMinutes: leads.minutes }),
+  }
+}
+
+/**
+ * `reminder.conditional.calendar`（docs/34 §四 L06）：
+ * 「<时间>提醒我 X；如果我在开会，就 9:30 再提醒」。
+ *
+ * 条件从句只认「如果在开会 → 就 HH:MM 再提醒」这一种说法；前半句必须能解析成
+ * `reminder-create`（解析成列表/取消/追问都不算），否则交回模型。顺延时刻按
+ * 前半句 `at` 的上海日期取 `HH:MM`；「9:30」「9点30」「9点半」等价。
+ */
+const CONDITION_REMINDER = /^(.*?)[；;]\s*如果(?:我)?在开会[，,]\s*(?:就|则)\s*(\d{1,2})\s*(?:[:：点]\s*(半|\d{1,2})?\s*分?)?\s*再?提醒/
+
+/** 顺延时刻：与 `dueAt` 同一上海日期；必须晚于 `dueAt`，否则返回 null。 */
+function fallbackIso(hourRaw: string, minuteRaw: string | undefined, dueAt: string): string | null {
+  const clock = clockParts(hourRaw, minuteRaw)
+  if (clock === null) return null
+  const due = new Date(dueAt)
+  if (Number.isNaN(due.getTime())) return null
+  const wall = shanghaiWall(due)
+  // 「今晚9点…就9:30」：顺延时刻沿用前半句的时段（下午/晚上），小时 +12。
+  const hour = clock.hour < 12 && wall.hour >= 12 ? clock.hour + 12 : clock.hour
+  if (hour > 23) return null
+  const at = wallToIso({ ...wall, hour, minute: clock.minute })
+  return new Date(at).getTime() > due.getTime() ? at : null
+}
+
+function matchConditionalReminder(
+  text: string,
+  wall: WallClock,
+  now: Date,
+): DeskMatch | null {
+  const m = CONDITION_REMINDER.exec(text)
+  if (m === null) return null
+  const head = m[1].trim()
+  if (head === '') return null
+  const base = matchReminder(head, wall, now)
+  if (base === null || base === undefined || base.kind !== 'reminder-create') return null
+  const fallbackAt = fallbackIso(m[2], m[3], base.at)
+  if (fallbackAt === null) return null
+  return { ...base, condition: { kind: 'calendar-busy', fallbackAt } }
+}
+
+/**
+ * `plan.compose`（docs/34 §四 L67）：「把 X 加入家务清单，周末提醒」——
+ * 一条消息两个写动作。句式固定（动词 + 清单词 + 逗号 + 时间尾巴），
+ * 时间解析复用 `matchReminder`；解析不出提醒就交回模型，不猜。
+ */
+const COMPOSE_PUT = /^(?:帮我\s*)?把\s*(?:[“"「]([^”"」]{1,200})[”"」]|([^，,。；;：:]{1,200}?))\s*(?:加入|加到|加进|放进|放到|记到|列入)\s*(?:我的)?\s*(?:家务清单|待办事项|待办清单|待办列表|待办|清单)\s*[，,]\s*(.+)$/
+/** 时间尾巴必须以「提醒 / 提醒我」收口；没有提醒词的仍是普通待办（语料 L12）。 */
+const COMPOSE_TAIL = /^(.+?)\s*(?:提醒我|提醒)\s*[。！!.]?$/
+
+function matchCompose(text: string, wall: WallClock, now: Date): DeskMatch | null {
+  const put = COMPOSE_PUT.exec(text)
+  if (put === null) return null
+  const todo = cleanTodoText(put[1] ?? put[2] ?? '')
+  if (todo === '' || todo.length > MAX_DESK_TEXT) return null
+  const tail = COMPOSE_TAIL.exec((put[3] ?? '').trim())
+  if (tail === null) return null
+  // 「周末」归一到周六；时间表达里没有具体钟点时补上午 9 点（L67 的口径）。
+  let timeExpr = tail[1].trim().replace(/周末/g, '周六')
+  if (timeExpr === '') return null
+  if (!/\d{1,2}\s*[:：点]/.test(timeExpr)) timeExpr = `${timeExpr}上午9点`
+  const parsed = matchReminder(`${timeExpr}提醒我${todo}`, wall, now)
+  if (parsed === null || parsed === undefined || parsed.kind !== 'reminder-create') return null
+  return {
+    kind: 'plan-compose',
+    todo,
+    reminder: {
+      text: todo,
+      at: parsed.at,
+      repeat: parsed.repeat,
+      ...(parsed.leadMinutes === undefined ? {} : { leadMinutes: parsed.leadMinutes }),
+    },
+  }
+}
+
+/**
+ * `finance.budget`（docs/34 §四 L50）：「设置本月娱乐预算800元，超支时提醒」。
+ *
+ * 句式：`[帮我] 设置/设/定 [本月|这个月|当月|下个月] <分类> 预算 <金额> 元`，
+ * 或没有动词的 `本月/这个月/当月 <分类> 预算 <金额> 元`。分类是 1..16 个非空白、
+ * 非标点字符，且必须在「预算」前面 —— L47「我预算3000元买电脑…」没有分类词，
+ * 因此不会命中（继续交模型）。月份缺省为本月；金额最多两位小数。
+ */
+const BUDGET_SET = /^(?:帮我\s*)?(?:请\s*)?(?:设置|设|定)\s*(?:(本月|这个月|当月|下个月)\s*)?([^\s，,。；;：:！!？?、]{1,16})\s*预算\s*(\d{1,7}(?:\.\d{1,2})?)\s*元/
+const BUDGET_SET_NO_VERB = /^(?:本月|这个月|当月)\s*([^\s，,。；;：:！!？?、]{1,16})\s*预算\s*(\d{1,7}(?:\.\d{1,2})?)\s*元/
+
+/** 上海墙钟的月偏移 → `YYYY-MM`。 */
+function monthOf(wall: WallClock, delta: number): string {
+  const index = wall.year * 12 + (wall.month - 1) + delta
+  return `${pad(Math.floor(index / 12), 4)}-${pad((index % 12) + 1)}`
+}
+
+function matchBudget(text: string, wall: WallClock): DeskMatch | null {
+  const verb = BUDGET_SET.exec(text)
+  const noVerb = verb === null ? BUDGET_SET_NO_VERB.exec(text) : null
+  const source = verb ?? noVerb
+  if (source === null) return null
+  const monthWord = verb === null ? null : source[1]
+  const category = verb === null ? source[1] : source[2]
+  const amount = verb === null ? source[2] : source[3]
+  const limitCents = Math.round(Number(amount) * 100)
+  if (limitCents <= 0) return null
+  return {
+    kind: 'budget-set',
+    category,
+    period: monthOf(wall, monthWord === '下个月' ? 1 : 0),
+    limitCents,
+  }
+}
+
+/**
+ * `health.log`（docs/34 §四 L53）：「记一下今天喝水8杯」「昨天喝了6杯水」。
+ *
+ * 两种句式都必须整句说完（尾部只允许标点）：余下内容（例如
+ * 「，顺便提醒我…」）先不猜，交回模型；杯数必须是 1..30 的整数，越界同样
+ * 不匹配。时刻取当前上海时分秒，日期按「今天/昨天/前天」，缺省今天。
+ */
+const HEALTH_WATER_LOG =
+  /^(?:帮我)?记(?:一下|下|录一下)?[，,]?\s*(今天|昨天|前天)?\s*喝水\s*(\d{1,2})\s*杯[。！!？?.\s]*$/
+const HEALTH_WATER_DRANK = /^(今天|昨天|前天)?\s*喝了?\s*(\d{1,2})\s*杯水[。！!？?.\s]*$/
+/** 单次饮水杯数上限，与 health 模块的 `MAX_WATER_CUPS` 一致。 */
+const MAX_HEALTH_WATER_CUPS = 30
+
+/**
+ * 日期词 → 回执用词。明确说了「今天/昨天/前天」就照说；没说时用
+ * `M月D日`，免得回执替用户补一个他没讲的「今天」。
+ */
+function healthWaterDayLabel(word: string | undefined, wall: WallClock): string {
+  return word ?? `${wall.month}月${wall.day}日`
+}
+
+function matchHealthWater(text: string, wall: WallClock): DeskMatch | null {
+  const verb = HEALTH_WATER_LOG.exec(text)
+  const drank = verb === null ? HEALTH_WATER_DRANK.exec(text) : null
+  const source = verb ?? drank
+  if (source === null) return null
+  const cups = Number(source[2])
+  if (!Number.isInteger(cups) || cups < 1 || cups > MAX_HEALTH_WATER_CUPS) return null
+  const offset = source[1] === '昨天' ? -1 : source[1] === '前天' ? -2 : 0
+  const day = shiftDay(wall, offset)
+  return {
+    kind: 'health-water',
+    cups,
+    occurredAt: wallToOffsetIso(day),
+    dayLabel: healthWaterDayLabel(source[1], day),
+  }
+}
+
+/**
+ * `mail.rule`（docs/34 §四 L30）：邮件规则订阅。
+ *
+ * 只认两种整句：登记规则（「如果邮件提到“合同”，自动加高优先级待办，但先问我。」，
+ * 也接受「邮件提到“X”就加高优先级待办，先问我」）与确认闭环（「确认 <hitId>」/
+ * 「忽略 <hitId>」）。关键词去空白后 1..20 字；登记出来的规则一律
+ * `priority:'high'` + `confirm:true` —— 先问是产品边界，不给任意动作留口子。
+ */
+const MAIL_RULE_CREATE =
+  /^如果邮件(?:里)?提到[「“"](?<kw>[^」”"]{1,20})[」”"]，?\s*自动加(?:一个)?高优先级待办，?\s*但?先问我[。！!]?$/
+const MAIL_RULE_CREATE_SHORT =
+  /^邮件(?:里)?提到[「“"](?<kw>[^」”"]{1,20})[」”"]，?\s*(?:就|都)加(?:一个)?高优先级待办，?\s*但?先问我[。！!]?$/
+/** 命中 ID 由 `plugins/mail` 生成（`mrh_` + 20 hex），大小写严格。 */
+const MAIL_RULE_RESOLVE = /^(确认|忽略)\s*(mrh_[0-9a-f]{20})$/
+/** 关键词长度上限，与正则里的 `{1,20}` 一致。 */
+export const MAX_MAIL_RULE_KEYWORD = 20
+
+function matchMailRule(text: string): DeskMatch | null {
+  const resolve = MAIL_RULE_RESOLVE.exec(text)
+  if (resolve !== null) {
+    return {
+      kind: 'mail-rule-resolve',
+      hitId: resolve[2],
+      decision: resolve[1] === '忽略' ? 'ignore' : 'confirm',
+    }
+  }
+  const created = MAIL_RULE_CREATE.exec(text) ?? MAIL_RULE_CREATE_SHORT.exec(text)
+  if (created === null) return null
+  const keyword = (created.groups?.kw ?? '').trim()
+  if (keyword === '' || keyword.length > MAX_MAIL_RULE_KEYWORD) return null
+  return { kind: 'mail-rule-create', keyword, priority: 'high', confirm: true }
 }
 
 const TODO_LIST = /(我的待办|待办清单|待办列表|有哪些待办|待办有哪些|看看待办|查看待办|还有哪些待办|未完成的待办)/
@@ -301,6 +794,20 @@ const TODO_DONE_REVERSED = /(?:待办|待办事项)\s*(?:第\s*)?(\d+|[一二两
 const TODO_DONE_VERB = /(?:完成|做完|搞定|勾掉)\s*(?:待办|待办事项)\s*(?:第\s*)?(\d+|[一二两三四五六七八九十]+)/
 const TODO_ADD = /^(?:帮我\s*)?(?:记一下|记下|记个|记住|记着|加个待办|加待办|加一条待办|添加待办|新增待办|待办里加|待办加)\s*[:：]?\s*(.+)$/
 const TODO_ADD_SHORT = /^待办\s*[:：]\s*(.+)$/
+/** 「把“写季度总结”加入待办」：待办名在引号里或动词前。 */
+const TODO_ADD_PUT = /^把\s*(?:[“"「]([^”"」]{1,200})[”"」]|([^，,。；;：:]{1,200}?))\s*(?:加入|加到|加进|添加到|放到|放进|记到|记入|列入)\s*(?:我的)?(?:待办事项|待办清单|待办列表|待办|清单)/
+/** `todo.match`：「把买牛奶标记完成」；编号形式由上面的三条先处理。 */
+const TODO_DONE_TEXT_PUT = /^把\s*(?:[“"「]([^”"」]{1,80})[”"」]|([^，,。；;：:]{1,80}?))\s*(?:标记为?|标记成|标成|设为|勾成)?\s*(?:已完成|完成|做完|搞定|勾掉)/
+/** 「买牛奶完成了」：整句只剩「对象 + 完成」。 */
+const TODO_DONE_TEXT_SUFFIX = /^([^，,。；;：:]{1,30}?)\s*(?:已经|已)?\s*(?:完成|做完|搞定|勾掉)了?[。！!]?\s*$/
+/** 命中这些词的句子属于提醒/日程/邮件/任务，不按待办处理。 */
+const TODO_DONE_TEXT_BLOCK = /(任务|提醒|日程|会议|邮件|项目)/
+/** `todo.update`：「把“预约体检”改到下周」。 */
+const TODO_UPDATE_PUT = /^把\s*(?:[“"「]([^”"」]{1,80})[”"」]|([^，,。；;：:]{1,80}?))\s*(?:改到|改成|改为|换到|挪到|推迟到|延后到|延到|调整到|提前到|改|挪|延后|调整)/
+/** `todo.query`：「超过 30 天未完成」。 */
+const TODO_QUERY_OLD = /(?:超过|多于|大于|超)\s*(\d{1,4}|[一二两三四五六七八九十]+)\s*天/
+/** 「超过 N 天未完成」的天数上限；越界不猜。 */
+export const MAX_TODO_OLD_DAYS = 3650
 
 function cleanTodoText(raw: string): string {
   return raw
@@ -310,7 +817,208 @@ function cleanTodoText(raw: string): string {
     .trim()
 }
 
-function matchTodo(text: string): DeskMatch | null {
+/** 上海墙钟 → `YYYY-MM-DD`（待办截止日只到天）。 */
+function wallDate(wall: WallClock): string {
+  return `${pad(wall.year, 4)}-${pad(wall.month)}-${pad(wall.day)}`
+}
+
+const PRIORITY_WORDS: Record<string, number> = {
+  紧急: 2, 最高: 2, 高: 1, 重要: 1, 普通: 0, 低: 0,
+}
+
+/** 「优先级高」「高优先级」「，紧急，」→ 0..2；没写就不带。 */
+function matchPriority(text: string): { value: number; span: Span } | null {
+  const patterns = [
+    /(?:优先级|优先程度)\s*(?:为|是|设成|设为)?\s*[:：]?\s*(紧急|最高|高|重要|普通|低)/,
+    /(紧急|最高|高|重要|普通|低)\s*优先级/,
+    // 单独成句的优先级词：「…加入待办，紧急，周五截止」。
+    /(?:^|[，,；;。])\s*(紧急|最高|重要|普通|低)\s*(?:[，,；;。]|$)/,
+  ]
+  for (const pattern of patterns) {
+    const m = pattern.exec(text)
+    if (m === null) continue
+    const value = PRIORITY_WORDS[m[1]]
+    if (value === undefined) continue
+    return { value, span: { start: m.index, end: m.index + m[0].length } }
+  }
+  return null
+}
+
+/** 把「截止到 / 周五截止 / 12月18日前」里的提示词并入日期区间。 */
+function expandDueSpan(text: string, span: Span): Span {
+  let { start, end } = span
+  const before = /(?:截止|到期|最晚)\s*(?:到|于|是|为)?\s*$/.exec(text.slice(0, start))
+  if (before !== null) start -= before[0].length
+  const after = /^\s*(?:截止|之前|以前|前)/.exec(text.slice(end))
+  if (after !== null) end += after[0].length
+  return { start, end }
+}
+
+/**
+ * 待办截止日：`YYYY-MM-DD` / `M月D日` / `(这|本|下)?周X` / `下周` / `今天·明天·后天`。
+ * 只到天、按 `Asia/Shanghai` 墙钟换算；说不清就不带截止。
+ */
+function matchDueDate(text: string, wall: WallClock): { value: string; span: Span } | null {
+  const iso = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text)
+  if (iso !== null) {
+    const year = Number(iso[1])
+    const month = Number(iso[2])
+    const day = Number(iso[3])
+    if (validDate(year, month, day)) {
+      const span = { start: iso.index, end: iso.index + iso[0].length }
+      return { value: `${pad(year, 4)}-${pad(month)}-${pad(day)}`, span: expandDueSpan(text, span) }
+    }
+  }
+
+  const monthDay = /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/.exec(text)
+  if (monthDay !== null) {
+    const month = Number(monthDay[1])
+    const day = Number(monthDay[2])
+    if (validDate(wall.year, month, day)) {
+      // 截止日不猜过去：今年这天已过就顺延到明年。
+      const passed = month < wall.month || (month === wall.month && day < wall.day)
+      const year = passed ? wall.year + 1 : wall.year
+      const span = { start: monthDay.index, end: monthDay.index + monthDay[0].length }
+      return {
+        value: `${pad(year, 4)}-${pad(month)}-${pad(day)}`,
+        span: expandDueSpan(text, span),
+      }
+    }
+  }
+
+  const dayWord = /(今天|今日|明天|明日|后天)/.exec(text)
+  if (dayWord !== null) {
+    const offset = dayWord[1] === '今天' || dayWord[1] === '今日'
+      ? 0
+      : dayWord[1] === '明天' || dayWord[1] === '明日' ? 1 : 2
+    const span = { start: dayWord.index, end: dayWord.index + dayWord[0].length }
+    return { value: wallDate(shiftDay(wall, offset)), span: expandDueSpan(text, span) }
+  }
+
+  const today = dayOfWeek(wall)
+  const weekday = /(下下|下|本|这)?\s*(?:周|星期|礼拜)\s*([一二三四五六日天])/.exec(text)
+  if (weekday !== null) {
+    const targetDow = CN_WEEKDAY[weekday[2]]
+    if (targetDow === undefined) return null
+    const prefix = weekday[1] ?? ''
+    let delta: number
+    if (prefix === '下下') {
+      delta = ((targetDow - today + 7) % 7) + 14
+    } else if (prefix === '下') {
+      const sinceMonday = (today + 6) % 7
+      delta = 7 - sinceMonday + ((targetDow + 6) % 7)
+    } else {
+      delta = (targetDow - today + 7) % 7
+    }
+    const span = { start: weekday.index, end: weekday.index + weekday[0].length }
+    return { value: wallDate(shiftDay(wall, delta)), span: expandDueSpan(text, span) }
+  }
+
+  // 「下周」没给具体日：按下一个自然周的周一算（2026-12-16 → 12-21）。
+  const nextWeek = /下\s*(?:周|星期|礼拜)(?!\s*[一二三四五六日天1-7])/.exec(text)
+  if (nextWeek !== null) {
+    const delta = 7 - ((today + 6) % 7)
+    const span = { start: nextWeek.index, end: nextWeek.index + nextWeek[0].length }
+    return { value: wallDate(shiftDay(wall, delta)), span: expandDueSpan(text, span) }
+  }
+
+  return null
+}
+
+/** 「并加备注“空腹”」：备注文在引号里或到下一个标点为止。 */
+function matchNote(text: string): { value: string; span: Span } | null {
+  const m = /(?:加上?|添加|补上?|附上?|并加)?\s*备注\s*[:：]?\s*(?:[“"「]([^”"」]{1,80})[”"」]|([^，,。；;]{1,80}))/.exec(text)
+  if (m === null) return null
+  const value = (m[1] ?? m[2] ?? '').trim()
+  if (value === '') return null
+  return { value, span: { start: m.index, end: m.index + m[0].length } }
+}
+
+/** `todo.add`：正文 + 可选元数据（优先级 / 截止），元数据从正文里剔除。 */
+function matchTodoAdd(text: string, wall: WallClock): DeskMatch | null {
+  const priority = matchPriority(text)
+  const due = matchDueDate(text, wall)
+  const spans: Span[] = []
+  if (priority !== null) spans.push(priority.span)
+  if (due !== null) spans.push(due.span)
+  // 等长空格遮蔽：日期被抹掉后坐标仍对齐，`^` 锚定的旧句式照样能用。
+  const masked = maskSpans(text, spans)
+
+  const put = TODO_ADD_PUT.exec(masked)
+  const legacy = put === null ? TODO_ADD.exec(masked) ?? TODO_ADD_SHORT.exec(masked) : null
+  if (put === null && legacy === null) return null
+  const raw = put === null ? legacy?.[1] ?? '' : put[1] ?? put[2] ?? ''
+  const body = cleanTodoText(raw)
+  if (body === '' || body.length > MAX_DESK_TEXT) return null
+  // 「记一下明天 9 点提醒我开会」是提醒，不是待办。
+  if (/提醒|记得|别忘了/.test(body)) return null
+  return {
+    kind: 'todo-add',
+    text: body,
+    ...priority === null ? {} : { priority: priority.value },
+    ...due === null ? {} : { dueAt: due.value },
+  }
+}
+
+/** `todo.match`：按文字完成。编号形式在上游已处理，这里只认「把 X 完成」「X 完成了」。 */
+function matchTodoDoneText(text: string): DeskMatch | null {
+  if (TODO_DONE_TEXT_BLOCK.test(text)) return null
+  const put = TODO_DONE_TEXT_PUT.exec(text)
+  if (put !== null) {
+    const query = cleanTodoText(put[1] ?? put[2] ?? '')
+    return query === '' ? null : { kind: 'todo-done-text', query }
+  }
+  const suffix = TODO_DONE_TEXT_SUFFIX.exec(text)
+  if (suffix === null) return null
+  const query = cleanTodoText(suffix[1])
+  return query === '' ? null : { kind: 'todo-done-text', query }
+}
+
+/**
+ * `todo.update`：改截止/备注/优先级。
+ * 只认「把“X”改到…」或句子里提到待办的形式——否则「把周会改到周四」会被误劫持，
+ * 没有可解析字段时返回 null，交回模型。
+ */
+function matchTodoUpdate(text: string, wall: WallClock): DeskMatch | null {
+  const put = TODO_UPDATE_PUT.exec(text)
+  if (put === null) return null
+  const query = cleanTodoText(put[1] ?? put[2] ?? '')
+  if (query === '') return null
+  const quoted = put[1] !== undefined
+  if (!quoted && !/待办/.test(text)) return null
+
+  const priority = matchPriority(text)
+  const due = matchDueDate(text, wall)
+  const note = matchNote(text)
+  if (priority === null && due === null && note === null) return null
+  return {
+    kind: 'todo-update',
+    query,
+    ...priority === null ? {} : { priority: priority.value },
+    ...due === null ? {} : { dueAt: due.value },
+    ...note === null ? {} : { note: note.value },
+  }
+}
+
+/** `todo.query`：「列出超过 30 天未完成的待办」，天数越界返回 null。 */
+function matchTodoQueryOld(text: string): DeskMatch | null {
+  if (!/待办/.test(text)) return null
+  if (!/(未完成|没完成|没做完|未做完|还没)/.test(text)) return null
+  const m = TODO_QUERY_OLD.exec(text)
+  if (m === null) return null
+  const days = /^\d+$/.test(m[1]) ? Number(m[1]) : parseIndex(m[1])
+  if (days === null || days < 1 || days > MAX_TODO_OLD_DAYS) return null
+  return { kind: 'todo-query-old', days }
+}
+
+/**
+ * 待办规则：超期查询 → 列表 → 编号完成 → 按文完成 → 改期 → 新建。
+ * 编号完成必须排在按文匹配之前：两种写法共用「完成」二字，顺序错了会互相抢。
+ */
+function matchTodo(text: string, wall: WallClock): DeskMatch | null {
+  const old = matchTodoQueryOld(text)
+  if (old !== null) return old
+
   if (TODO_LIST.test(text)) return { kind: 'todo-list' }
 
   const done = TODO_DONE.exec(text) ?? TODO_DONE_REVERSED.exec(text) ?? TODO_DONE_VERB.exec(text)
@@ -319,24 +1027,50 @@ function matchTodo(text: string): DeskMatch | null {
     return index === null ? null : { kind: 'todo-done', index }
   }
 
-  const add = TODO_ADD.exec(text) ?? TODO_ADD_SHORT.exec(text)
-  if (add === null) return null
-  const body = cleanTodoText(add[1])
-  if (body === '' || body.length > MAX_DESK_TEXT) return null
-  // 「记一下明天 9 点提醒我开会」是提醒，不是待办。
-  if (/提醒|记得|别忘了/.test(body)) return null
-  return { kind: 'todo-add', text: body }
+  const doneText = matchTodoDoneText(text)
+  if (doneText !== null) return doneText
+
+  const update = matchTodoUpdate(text, wall)
+  if (update !== null) return update
+
+  return matchTodoAdd(text, wall)
 }
 
 /**
  * S1 匹配入口。返回 null 表示"这不是一个生活域原子动作，交给模型"。
- * 顺序：提醒 → 待办；提醒内部：列表 → 取消 → 新建 → 追问时间。
+ * 顺序：邮件规则 → 预算 → 组合（待办 + 提醒）→ 条件提醒 → 提醒 → 喝水 → 待办；
+ * 提醒内部：列表 → 取消 → 新建 → 追问时间。
+ * 组合必须排在提醒之前：L67 的「周末」单独交给提醒只能得到 `reminder-need-time`。
+ * 预算排在最前：L50 带着「超支时提醒」，先走提醒会落成 `reminder-need-time`。
+ * 条件提醒排在提醒之前：L06 的「如果我在开会，就9:30再提醒」会干扰时间解析。
+ * 喝水排在待办之前：L53「记一下今天喝水8杯」会被 `todo-add` 的「记一下」抢先。
+ * 最前面还有 S-W/S-Y 的记忆守卫：显式「记住 X」且句子里没有具体时间的直接返回 null，
+ * 由模型 `accept` 交给任务层写 `mem_remember`（L74 的生日类事实也走这条，日期缺失由
+ * 任务层 `needs_input` 追问）；带具体时间的仍留给下面的提醒/待办规则。
+ * S-X 的邮件规则排在预算之前：登记规则时句子里带「待办」「提醒」，被任何一条提醒/
+ * 待办规则抢先都会写错东西；「确认/忽略 <hitId>」也必须先于待办序号解析。
  */
 export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   const trimmed = text.trim()
   if (trimmed === '') return null
+  // S-W/S-Y: 显式“记住 X”是记忆写入，不是待办；交给模型建任务走 mem_remember。
+  // 「提前3天」不是可落表的时间，只有具体时间才留给提醒/待办规则，否则延长追问链。
+  const remember = /^(?:帮我)?记住/.test(trimmed)
+  // 具体时间：今天/明天/后天/今晚/明早/上午/下午/晚上、周X、每天/每周/每月、N点/N:MM、N月N日。
+  const concreteTime = /(今天|明天|后天|今晚|明早|上午|下午|晚上|周[一二三四五六日天]|每(?:天|周|月)|\d{1,2}[点:：]\d{0,2}|\d{1,2}月\d{1,2}日)/
+  if (remember && !concreteTime.test(trimmed)) return null
   const wall = shanghaiWall(now)
+  const mailRule = matchMailRule(trimmed)
+  if (mailRule !== null) return mailRule
+  const budget = matchBudget(trimmed, wall)
+  if (budget !== null) return budget
+  const compose = matchCompose(trimmed, wall, now)
+  if (compose !== null) return compose
+  const conditional = matchConditionalReminder(trimmed, wall, now)
+  if (conditional !== null) return conditional
   const reminder = matchReminder(trimmed, wall, now)
   if (reminder !== undefined) return reminder
-  return matchTodo(trimmed)
+  const water = matchHealthWater(trimmed, wall)
+  if (water !== null) return water
+  return matchTodo(trimmed, wall)
 }

@@ -7,9 +7,11 @@
 
 输入：
   {"action":"search","account":{host,port,secure,user,password},"request":{...}}
+  {"action":"lookup","account":{...},"request":{"query":"面试","since":"2026-11-16","limit":3,"maxChars":1200}}
   {"action":"read","account":{...},"request":{"uid":123,"maxChars":4000}}
   {"action":"archive","account":{...},"request":{"uids":[1,2],"folder":"Archive"}}
   {"action":"count","account":{...},"request":{"folder":"Archive"}}
+  {"action":"attachment","account":{...},"request":{"uid":123,"index":0,"saveDir":"/abs/dir"}}
   {"action":"self-test"}
 """
 
@@ -20,11 +22,14 @@ import email
 import email.policy
 import imaplib
 import json
+import os
 import re
+import shutil
 import smtplib
 import socket
 import ssl
 import sys
+import tempfile
 import time
 from datetime import datetime
 from email.header import decode_header
@@ -38,14 +43,26 @@ DEFAULT_LIMIT = 20
 MAX_SCAN = 200
 MAX_BODY_CAP = 20000
 DEFAULT_BODY = 4000
+MAX_LOOKUP_QUERY = 60
+MAX_LOOKUP_LIMIT = 3
+DEFAULT_LOOKUP_LIMIT = 3
+LOOKUP_CANDIDATES = 10
+DEFAULT_LOOKUP_CHARS = 1200
+MAX_LOOKUP_CHARS = 2000
 DEFAULT_ARCHIVE_FOLDER = "Archive"
 DEFAULT_DRAFT_FOLDER = "Drafts"
 DEFAULT_SENT_FOLDER = "Sent"
 MAX_SUBJECT = 200
 MAX_OUTGOING_BODY = 4000
+DEFAULT_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_ATTACHMENT_CAP = 25 * 1024 * 1024
+MAX_FILENAME = 120
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ADDRESS_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# lookup 的正文清洗：保留 \n（\x0a）与 \t（\x09），其余控制字符去掉。
+LOOKUP_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+FILE_SEPARATORS = re.compile(r"[\\/]")
 SENT_FOLDER_CANDIDATES = ("Sent", "已发送", "Sent Items", "Sent Messages")
 DRAFT_FOLDER_CANDIDATES = ("Drafts", "草稿", "草稿箱")
 
@@ -131,6 +148,12 @@ def part_text(part) -> str:
         return payload.decode("latin-1", errors="replace")
 
 
+def is_attachment(part) -> bool:
+    """有文件名或声明 `Content-Disposition: attachment` 的叶子分片算附件。"""
+    return (part.get_filename() is not None
+            or "attachment" in (part.get("Content-Disposition") or "").lower())
+
+
 def extract_body(msg, max_chars: int):
     """返回 (正文, 是否截断, 附件清单)；优先 text/plain，回退 HTML。"""
     plains: list[str] = []
@@ -139,12 +162,10 @@ def extract_body(msg, max_chars: int):
     for part in msg.walk():
         if part.is_multipart():
             continue
-        filename = part.get_filename()
-        disposition = (part.get("Content-Disposition") or "").lower()
-        if filename is not None or "attachment" in disposition:
+        if is_attachment(part):
             payload = part.get_payload(decode=True) or b""
             attachments.append({
-                "name": decode_header_value(filename) or "attachment",
+                "name": decode_header_value(part.get_filename()) or "attachment",
                 "sizeBytes": len(payload),
             })
             continue
@@ -372,6 +393,185 @@ def read_mail(imap, request: dict) -> dict:
             "truncated": truncated,
             "attachments": attachments,
         }
+    raise MailError("protocol", f"uid {uid} not found in INBOX")
+
+
+def clean_lookup_text(text: str) -> str:
+    """去掉 NUL 与其它控制字符（保留 `\\n` / `\\t`），连续空行压成一个。"""
+    cleaned = LOOKUP_CONTROL_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def lookup_mail(imap, request: dict) -> dict:
+    """一次登录里「搜索 + 读前 N 封」：单跳查询拿不到第二次登录的机会。
+
+    候选由 `search_mail` 给出（中文本地过滤已内置），再逐封 `read_mail`；
+    单封读失败只跳过并计数，不整体失败——一封坏邮件不该让整个查询空手而归。
+    """
+    raw_query = request.get("query")
+    query = raw_query.strip() if isinstance(raw_query, str) else ""
+    if query == "" or len(query) > MAX_LOOKUP_QUERY:
+        raise MailError("protocol", f"query must be 1..{MAX_LOOKUP_QUERY} characters")
+
+    limit = request.get("limit", DEFAULT_LOOKUP_LIMIT)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_LOOKUP_LIMIT:
+        raise MailError("protocol", f"limit must be an integer 1..{MAX_LOOKUP_LIMIT}")
+
+    max_chars = request.get("maxChars", DEFAULT_LOOKUP_CHARS)
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
+        raise MailError("protocol", "maxChars must be a positive integer")
+    max_chars = min(max_chars, MAX_LOOKUP_CHARS)
+
+    search_request = {"query": query, "limit": LOOKUP_CANDIDATES}
+    if request.get("since"):
+        search_request["since"] = request["since"]
+    found = search_mail(imap, search_request)
+
+    items: list[dict] = []
+    skipped = 0
+    for message in found["messages"][:limit]:
+        try:
+            body = read_mail(imap, {"uid": message["uid"], "maxChars": max_chars})
+        except Exception:  # 单封失败（被删 / 取信失败）只跳过，不废掉整次查询
+            skipped += 1
+            continue
+        items.append({
+            "uid": body["uid"],
+            "date": body["date"] or message["date"],
+            "from": body["from"] or message["from"],
+            "subject": body["subject"] or message["subject"],
+            "text": clean_lookup_text(body["text"]),
+            "truncated": body["truncated"],
+            "attachments": body["attachments"],
+        })
+    return {
+        "query": query,
+        "total": found["total"],
+        "scanned": found["scanned"],
+        "skipped": skipped,
+        "items": items,
+    }
+
+
+def clamp_filename(name: str) -> str:
+    """总长压到 MAX_FILENAME 以内，尽量保留扩展名。"""
+    if len(name) <= MAX_FILENAME:
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(ext) >= MAX_FILENAME:
+        return name[:MAX_FILENAME]
+    return stem[:MAX_FILENAME - len(ext)] + ext
+
+
+def safe_filename(raw) -> str:
+    """只留 basename：去掉目录、控制字符与开头点，空名回落 `attachment`。"""
+    name = FILE_SEPARATORS.sub("/", decode_header_value(raw).strip())
+    name = name.rsplit("/", 1)[-1]
+    name = CONTROL_RE.sub("_", name).strip().lstrip(".").strip()
+    return clamp_filename(name) if name != "" else "attachment"
+
+
+def extract_attachment_part(message, index: int, name: str | None):
+    """按 0 基序号或文件名（大小写不敏感精确匹配）取一个附件分片。"""
+    parts = [part for part in message.walk() if not part.is_multipart() and is_attachment(part)]
+    if name is not None:
+        wanted = name.strip().lower()
+        matched = [part for part in parts if decode_header_value(part.get_filename()).strip().lower() == wanted]
+        if not matched:
+            raise MailError("protocol", f"attachment {name!r} not found in this message")
+        if len(matched) > 1:
+            raise MailError(
+                "protocol",
+                f"attachment {name!r} matches {len(matched)} parts; pass index instead",
+            )
+        return matched[0]
+    if index < 0 or index >= len(parts):
+        raise MailError("protocol", f"attachment index {index} out of range (message has {len(parts)})")
+    return parts[index]
+
+
+def candidate_names(name: str) -> list[str]:
+    """`name` + `name-1.ext` … `name-99.ext`。"""
+    stem, ext = os.path.splitext(name)
+    return [name] + [f"{stem}-{index}{ext}" for index in range(1, 100)]
+
+
+def unique_path(directory: str, name: str) -> str:
+    """目录下第一个还没被占用的文件名。"""
+    for candidate in candidate_names(name):
+        path = os.path.join(directory, candidate)
+        if not os.path.exists(path):
+            return path
+    raise MailError("protocol", f"no free file name for {name!r} in {directory}")
+
+
+def write_attachment(directory: str, name: str, payload: bytes) -> str:
+    """以 O_EXCL 落盘（0o600）；撞名顺延，不用覆盖已有文件。"""
+    for candidate in candidate_names(name):
+        path = os.path.join(directory, candidate)
+        try:
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        except OSError as error:
+            raise MailError("protocol", f"cannot write {path}: {error}") from error
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(payload)
+        return path
+    raise MailError("protocol", f"no free file name for {name!r} in {directory}")
+
+
+def download_attachment(imap, request: dict) -> dict:
+    """把一个附件写到本地目录；只读邮箱，不发送/移动/删除，也不抽取文本。"""
+    uid = request.get("uid")
+    if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0:
+        raise MailError("protocol", "uid must be a positive integer")
+    index = request.get("index", 0)
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise MailError("protocol", "index must be a non-negative integer")
+    raw_name = request.get("name")
+    name = str(raw_name).strip() if raw_name is not None else ""
+    if name != "" and index != 0:
+        raise MailError("protocol", "name and index are mutually exclusive")
+
+    save_dir = request.get("saveDir")
+    if not isinstance(save_dir, str) or save_dir.strip() == "":
+        raise MailError("protocol", "saveDir must be an absolute path")
+    save_dir = save_dir.strip()
+    if not os.path.isabs(save_dir):
+        raise MailError("protocol", "saveDir must be an absolute path")
+    if CONTROL_RE.search(save_dir):
+        raise MailError("protocol", "saveDir must not contain control characters")
+
+    max_bytes = request.get("maxBytes", DEFAULT_ATTACHMENT_BYTES)
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise MailError("protocol", "maxBytes must be a positive integer")
+    if max_bytes > MAX_ATTACHMENT_CAP:
+        raise MailError("protocol", f"maxBytes must be at most {MAX_ATTACHMENT_CAP}")
+
+    typ, data = imap.uid("FETCH", str(uid), "(BODY.PEEK[])")
+    if typ != "OK":
+        raise MailError("protocol", f"FETCH failed: {data!r}")
+    for item in data:
+        if not isinstance(item, tuple):
+            continue
+        message = BytesParser(policy=email.policy.default).parsebytes(item[1])
+        part = extract_attachment_part(message, index, name or None)
+        payload = part.get_payload(decode=True)
+        if not payload:
+            raise MailError("protocol", "attachment payload is empty")
+        if len(payload) > max_bytes:
+            raise MailError(
+                "protocol",
+                f"attachment is {len(payload)} bytes, over the {max_bytes} byte limit",
+            )
+        filename = safe_filename(part.get_filename())
+        try:
+            os.makedirs(save_dir, exist_ok=True)
+        except OSError as error:
+            raise MailError("config", f"cannot create saveDir {save_dir}: {error}") from error
+        path = write_attachment(save_dir, filename, payload)
+        return {"uid": uid, "name": os.path.basename(path), "path": path, "sizeBytes": len(payload)}
     raise MailError("protocol", f"uid {uid} not found in INBOX")
 
 
@@ -653,6 +853,13 @@ def self_test() -> int:
             raise MailError("protocol", f"self-test failed: {name}")
         checks.append(name)
 
+    def expect_error(call) -> bool:
+        try:
+            call()
+        except MailError:
+            return True
+        return False
+
     check("decode header", decode_header_value("=?UTF-8?B?5L2g5aW9?=") == "你好")
     check("imap date", imap_date("2026-11-18") == "18-Nov-2026")
     check("html text", html_to_text("<p>hi<br>there</p>").replace("\n\n", "\n") == "hi\nthere")
@@ -731,6 +938,35 @@ def self_test() -> int:
     check("subject decoded", decode_header_value(message.get("Subject")) == "你好")
     check("local filter", matches_local({"from": "张三 <a@example.com>", "subject": "你好", "to": ""}, {"subject": "你好"}))
     check("non-ascii detection", has_non_ascii("你好") and not has_non_ascii("hello"))
+    check("lookup text keeps newlines and tabs",
+          clean_lookup_text("a\nb\tc") == "a\nb\tc")
+    check("lookup text drops control chars and extra blank lines",
+          clean_lookup_text("a\x00b\x07c\n\n\n\nd") == "abc\n\nd")
+    check("lookup rejects an empty query", expect_error(lambda: lookup_mail(None, {"query": "  "})))
+    check("lookup rejects an oversized limit", expect_error(lambda: lookup_mail(None, {"query": "x", "limit": 4})))
+
+    part = extract_attachment_part(message, 0, None)
+    check("attachment part payload", (part.get_payload(decode=True) or b"").strip() == b"attached")
+    check("attachment part by name", extract_attachment_part(message, 0, "A.TXT") is part)
+    long_name = safe_filename("a" * 200 + ".txt")
+    check("attachment safe name", safe_filename("../../evil.txt") == "evil.txt"
+          and "/" not in safe_filename("..\\..\\evil.txt") and "\\" not in safe_filename("..\\..\\evil.txt")
+          and safe_filename(None) == "attachment"
+          and len(long_name) <= MAX_FILENAME and long_name.endswith(".txt"))
+    check("attachment index out of range", expect_error(lambda: extract_attachment_part(message, 99, None)))
+    scratch = tempfile.mkdtemp(prefix="dsh-mail-attachment-")
+    try:
+        taken = os.path.join(scratch, "a.txt")
+        with open(taken, "wb") as stream:
+            stream.write(b"x")
+        check("attachment unique path", unique_path(scratch, "a.txt") == os.path.join(scratch, "a-1.txt"))
+        with open(os.path.join(scratch, "a-1.txt"), "wb") as stream:
+            stream.write(b"y")
+        written = write_attachment(scratch, "a.txt", b"payload")
+        check("attachment never overwrites", written == os.path.join(scratch, "a-2.txt")
+              and os.path.getsize(taken) == 1)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
     print(json.dumps({"ok": True, "checks": len(checks)}, ensure_ascii=False))
     return 0
@@ -751,7 +987,7 @@ def main() -> int:
     action = payload.get("action")
     if action == "self-test":
         return self_test()
-    if action not in ("search", "read", "archive", "count", "draft", "send"):
+    if action not in ("search", "lookup", "read", "archive", "count", "draft", "send", "attachment"):
         return emit_error("protocol", f"unknown action {action!r}")
 
     imap = None
@@ -761,8 +997,12 @@ def main() -> int:
         imap = connect(account)
         if action == "search":
             result = search_mail(imap, request)
+        elif action == "lookup":
+            result = lookup_mail(imap, request)
         elif action == "read":
             result = read_mail(imap, request)
+        elif action == "attachment":
+            result = download_attachment(imap, request)
         elif action == "count":
             result = count_mail(imap, request)
         elif action == "draft":

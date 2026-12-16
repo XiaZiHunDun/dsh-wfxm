@@ -169,6 +169,7 @@ export function apply(ctx: ContextLike): void {
       'mail_send',
       'calendar_create',
       'calendar_update',
+      'calendar_shift',
     ])
     ctx.on(
       'approval/request',

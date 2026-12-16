@@ -108,7 +108,7 @@ import {
   searchMail,
   writeDigestState,
 } from '@dsh-wfxm/mail'
-import { nextDueAt as advanceReminder, type ReminderStore } from '@dsh-wfxm/reminder'
+import { deferFallback, nextDueAt as advanceReminder, type ReminderStore } from '@dsh-wfxm/reminder'
 import {
   createAgentRagReporter,
   createTaskStore,
@@ -163,7 +163,37 @@ const TURN_ROUTE_ACTION: Record<ForegroundOutcome['action'], RouteAction> = {
   'todo-added': 'accept',
   'todo-list': 'answer',
   'todo-done': 'accept',
+  // Slice S-O: 改期/备注同样是接受请求。
+  'todo-updated': 'accept',
+  // Slice S-P: 一条消息写待办 + 提醒，同样算接受了请求。
+  'plan-composed': 'accept',
+  // Slice S-Q: 设置月度预算同样算接受了请求。
+  'budget-set': 'accept',
+  // Slice S-V: 记饮水同样是接受请求（只写本地健康表）。
+  'health-logged': 'accept',
+  // Slice S-X: 登记邮件规则、答复一条命中都算接受了请求。
+  'mail-rule-created': 'accept',
+  'mail-rule-resolved': 'accept',
   none: 'ignore',
+}
+
+/** S-O: 待办元数据的展示标签；没有优先级/截止/备注就返回空串。 */
+function todoMetaLabel(
+  priority: number | undefined,
+  dueAt: string | null | undefined,
+  note?: string | null,
+): string {
+  const parts: string[] = []
+  if (priority === 2) parts.push('紧急')
+  else if (priority === 1) parts.push('高优先级')
+  if (dueAt !== undefined && dueAt !== null && dueAt !== '') parts.push(`截止 ${dueAt}`)
+  if (note !== undefined && note !== null && note !== '') parts.push(`备注「${note}」`)
+  return parts.length === 0 ? '' : `（${parts.join('，')}）`
+}
+
+/** S-Q: 金额（分）→「800.00」，与 finance 回执文案保持同一格式。 */
+function yuanOf(cents: number): string {
+  return (cents / 100).toFixed(2)
 }
 
 /** L4: user-facing words for ⑤'s lifecycle statuses (never raw enums). */
@@ -519,6 +549,11 @@ export interface WfxmHostOptions {
   approvalEffect?: HostPortDeps['approvalEffect']
   /** Slice AT (J5): reminders store; absent means the front desk cannot set reminders. */
   reminders?: ReminderStore | null
+  /**
+   * Slice S-R: 某个时刻是否日历正忙（条件提醒用）。省略/null 视为永远不忙 ——
+   * 与「没有日历」时的行为一致，提醒按原时刻发出。
+   */
+  calendarBusyAt?: ((ms: number) => boolean) | null
   /** Slice BD (J2): 每日摘要；null/省略 = 不调度。 */
   mailDigest?: HostMailDigestOptions | null
   /**
@@ -851,6 +886,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   const stopAgentRagReporter = agentRagReporter?.start() ?? null
   const approvals = options.approvals ?? null
   const reminders = options.reminders ?? null
+  // Slice S-R: 没有日历（或没接线）时永远不忙，提醒按原时刻发。
+  const calendarBusyAt = options.calendarBusyAt ?? null
   const changes = options.changes ?? null
   const restoreWorkspace = options.restoreWorkspace ?? null
   const haltFile = options.haltFile ?? null
@@ -1343,6 +1380,14 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       if (gateway.getThread(item.threadId) === null) {
         reminders.markFired(item.id, { nextDueAt: null, now: at })
         logger?.warn?.(`reminder ${item.id}: thread ${item.threadId} is gone; dropped`)
+        continue
+      }
+      // Slice S-R：条件提醒「只顺延一次」。到点日历正忙就挪到创建时约定的
+      // fallbackAt，这一轮不发；顺延后再到点不再看日历，按普通提醒发出。
+      const fallbackAt = deferFallback(item, at.getTime(), calendarBusyAt ?? (() => false))
+      if (fallbackAt !== null) {
+        reminders.defer(item.id, fallbackAt, at)
+        logger?.info?.(`reminder ${item.id}: deferred to ${fallbackAt} (calendar busy)`)
         continue
       }
       try {
@@ -2728,10 +2773,19 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
 
     // Slice AT (J5): 确认文案由宿主生成（时间已格式化），模型只负责决定。
     if (turn.action === 'reminder-created') {
+      // S-I: 提前量提醒单独成行，避免和主提醒的时间混在一起。
+      const leads = turn.leads ?? []
+      const leadLine = leads.length === 0
+        ? ''
+        : `\n另外会在 ${leads.map((lead) => `${lead.when}（提前 ${lead.label}）`).join('、')} 再提醒你。`
+      // S-R: 条件提醒同样单独成行，明说「只有那时在开会才顺延，且只顺延一次」。
+      const conditionLine = turn.condition === undefined
+        ? ''
+        : `\n如果那时在开会，会顺延到 ${turn.condition.fallbackWhen} 再提醒你。`
       gateway.enqueueOutbox({
         topic: 'say',
         payload: {
-          text: `已设提醒：${turn.when}「${turn.text}」${turn.repeatLabel}。到点会在这里提醒你。`,
+          text: `已设提醒：${turn.when}「${turn.text}」${turn.repeatLabel}。到点会在这里提醒你。${leadLine}${conditionLine}`,
         },
         threadId: turn.threadId,
         replyToMsgId,
@@ -2765,9 +2819,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
 
     // Slice BY (J5): 待办回执同样由宿主生成，前台只登记、不执行。
     if (turn.action === 'todo-added') {
+      const meta = todoMetaLabel(turn.priority, turn.dueAt)
       gateway.enqueueOutbox({
         topic: 'say',
-        payload: { text: `已记下待办：「${turn.text}」（当前 ${turn.openCount} 条未完成）。` },
+        payload: { text: `已记下待办：「${turn.text}」${meta}（当前 ${turn.openCount} 条未完成）。` },
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `todo-ack:${turn.todoId}`,
@@ -2775,11 +2830,17 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     }
 
     if (turn.action === 'todo-list') {
-      const lines = turn.items.map((item, index) => `${index + 1}. ${item.text}`)
+      // S-O: 超期查询自带标题；每行带上优先级/截止，列表才有排序意义。
+      const lines = turn.items.map(
+        (item, index) => `${index + 1}. ${item.text}${todoMetaLabel(item.priority, item.dueAt)}`,
+      )
+      const title = turn.summary ?? '当前待办：'
       gateway.enqueueOutbox({
         topic: 'say',
         payload: {
-          text: lines.length === 0 ? '当前没有未完成的待办。' : `当前待办：\n${lines.join('\n')}`,
+          text: lines.length === 0
+            ? turn.summary ?? '当前没有未完成的待办。'
+            : `${title}\n${lines.join('\n')}`,
         },
         threadId: turn.threadId,
         replyToMsgId,
@@ -2793,6 +2854,85 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `todo-done-ack:${turn.todoId}`,
+      })
+    }
+
+    // Slice S-O: 改期/备注后把改后的值回给 owner，避免"改了但看不到"。
+    if (turn.action === 'todo-updated') {
+      const meta = todoMetaLabel(turn.priority, turn.dueAt, turn.todoNote)
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `已更新待办：「${turn.text}」${meta}。` },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `todo-update-ack:${turn.todoId}`,
+      })
+    }
+
+    // Slice S-P: 两个写动作各回一句，回执里同时给出待办名与提醒时间。
+    if (turn.action === 'plan-composed') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `已加入待办「${turn.todoText}」，并会在 ${turn.when} 提醒你。` },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `plan-composed-ack:${turn.todoId}`,
+      })
+    }
+
+    // Slice S-Q: 预算回执；已经超支就把超出多少一起说清。
+    if (turn.action === 'budget-set') {
+      const base = `已设置 ${turn.period} 的「${turn.category}」预算 ${yuanOf(turn.limitCents)} 元，`
+        + `本月已花 ${yuanOf(turn.spentCents)} 元；超出时会提醒你。`
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: turn.over
+            ? `${base}目前已超出 ${yuanOf(turn.spentCents - turn.limitCents)} 元，我会提醒你。`
+            : base,
+        },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `budget-ack:${turn.budgetId}`,
+      })
+    }
+
+    // Slice S-V: 饮水回执；只说到「哪天 + 几杯」，时刻不必展开。
+    if (turn.action === 'health-logged') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `已记录：${turn.dayLabel}喝水 ${turn.cups} 杯。` },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `health-ack:${turn.recordId}`,
+      })
+    }
+
+    // Slice S-X: 邮件规则回执。登记只说「以后先问你」；确认才说「已加待办」，
+    // 忽略只回一句，避免 owner 以为待办已经建了。
+    if (turn.action === 'mail-rule-created') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: `已记下规则：邮件提到「${turn.keyword}」时先问你，确认后再加高优先级待办。`,
+        },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `mail-rule-ack:${turn.ruleId}`,
+      })
+    }
+
+    if (turn.action === 'mail-rule-resolved') {
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: {
+          text: turn.decision === 'confirm'
+            ? `已加高优先级待办：处理邮件「${turn.subject}」。`
+            : '已忽略这条邮件。',
+        },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `mail-rule-ack:${turn.hitId}`,
       })
     }
 

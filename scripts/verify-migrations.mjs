@@ -30,6 +30,10 @@ const { createTaskStore } = await import('../plugins/tasks/lib/index.js')
 const { createGatewayStore } = await import('../plugins/gateway/lib/index.js')
 const { createMemoryStore } = await import('../plugins/knowledge/lib/index.js')
 const { createCalendarStore } = await import('../plugins/calendar/lib/index.js')
+const { createFinanceStore } = await import('../plugins/finance/lib/index.js')
+const { createHealthStore } = await import('../plugins/health/lib/index.js')
+const { createHomeStore } = await import('../plugins/home/lib/index.js')
+const { createMailRuleStore } = await import('../plugins/mail/lib/index.js')
 const { createChangeStore } = await import('../plugins/changes/lib/index.js')
 const { createReminderStore } = await import('../plugins/reminder/lib/index.js')
 const { createTelemetryStore } = await import('../plugins/telemetry/lib/index.js')
@@ -64,6 +68,30 @@ const MODULES = [
     dir: join(root, 'plugins/calendar/migrations'),
     source: 'plugins/calendar/src/store.ts',
     open: createCalendarStore,
+  },
+  {
+    module: 'finance',
+    dir: join(root, 'plugins/finance/migrations'),
+    source: 'plugins/finance/src/store.ts',
+    open: createFinanceStore,
+  },
+  {
+    module: 'health',
+    dir: join(root, 'plugins/health/migrations'),
+    source: 'plugins/health/src/store.ts',
+    open: createHealthStore,
+  },
+  {
+    module: 'home',
+    dir: join(root, 'plugins/home/migrations'),
+    source: 'plugins/home/src/store.ts',
+    open: createHomeStore,
+  },
+  {
+    module: 'mail',
+    dir: join(root, 'plugins/mail/migrations'),
+    source: 'plugins/mail/src/rule-store.ts',
+    open: createMailRuleStore,
   },
   {
     module: 'changes',

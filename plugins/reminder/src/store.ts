@@ -11,13 +11,16 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import DatabaseConstructor, { type Database } from 'better-sqlite3'
 import { runMigrations } from '@dsh-wfxm/sql-migrate'
-import { nextDueAt, type ReminderRepeat } from './time.js'
+import { isReminderRepeat, nextDueAt, type ReminderRepeat } from './time.js'
 
 const MIGRATION_MODULE = 'reminder'
 /** docs/15 §七: SQL files sit next to the package, outside the compiled `lib/`. */
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
 
 export type ReminderStatus = 'pending' | 'done' | 'cancelled'
+
+/** S-R：条件类型。当前只有「那时日历正忙」一种，判断在宿主点火时做一次。 */
+export type ReminderConditionKind = 'calendar-busy'
 
 export interface Reminder {
   id: string
@@ -30,6 +33,12 @@ export interface Reminder {
   sourceMsgId: string | null
   createdAt: string
   firedAt: string | null
+  /** S-R：条件类型；没有条件为 `null`。 */
+  conditionKind: ReminderConditionKind | null
+  /** S-R：条件成真时的顺延时刻；没有条件为 `null`。 */
+  fallbackAt: string | null
+  /** S-R：是否已经顺延过一次（「只顺延一次」）。 */
+  fallbackUsed: boolean
 }
 
 export interface CreateReminderInput {
@@ -40,6 +49,8 @@ export interface CreateReminderInput {
   repeat?: ReminderRepeat
   sourceMsgId?: string | null
   now?: Date
+  /** S-R：条件提醒；`fallbackAt` 必须带时区偏移且晚于 `dueAt`。 */
+  condition?: { kind: ReminderConditionKind; fallbackAt: string }
 }
 
 export interface MarkReminderFiredInput {
@@ -57,6 +68,11 @@ export interface ReminderStore {
   listDue(now: Date, limit?: number): Reminder[]
   /** 记录一次触发：一次性转 `done`，周期转下一次 `pending`。 */
   markFired(id: string, input?: MarkReminderFiredInput): Reminder | null
+  /**
+   * S-R：把一条未触发的条件提醒顺延到 `fallbackAt` 并置 `fallback_used = 1`。
+   * 只对 `pending` 且从未顺延过的行生效；不满足或 `fallbackAt` 已过返回 `null`。
+   */
+  defer(id: string, fallbackAt: string, now?: Date): Reminder | null
   /** 只能取消 `pending`；不存在或已结束返回 `null`。 */
   cancel(id: string): Reminder | null
   close(): void
@@ -80,6 +96,9 @@ interface ReminderRow {
   source_msg_id: string | null
   created_at: string
   fired_at: string | null
+  condition_kind: ReminderConditionKind | null
+  fallback_at: string | null
+  fallback_used: number
 }
 
 function toReminder(row: ReminderRow): Reminder {
@@ -93,6 +112,9 @@ function toReminder(row: ReminderRow): Reminder {
     sourceMsgId: row.source_msg_id,
     createdAt: row.created_at,
     firedAt: row.fired_at,
+    conditionKind: row.condition_kind,
+    fallbackAt: row.fallback_at,
+    fallbackUsed: row.fallback_used === 1,
   }
 }
 
@@ -108,6 +130,18 @@ function requiredText(value: unknown, field: string, max: number): string {
   return trimmed
 }
 
+/** 带时区偏移的 ISO 时间（`Z` 或 `+08:00`）；不带偏移会被按进程时区解释，一律拒绝。 */
+const ISO_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/
+
+function offsetIso(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !ISO_WITH_OFFSET.test(value)) {
+    throw new ReminderError(`${field} must be an ISO timestamp with an offset`)
+  }
+  const ms = Date.parse(value)
+  if (Number.isNaN(ms)) throw new ReminderError(`${field} is not a valid date`)
+  return new Date(ms).toISOString()
+}
+
 export function createReminderStore(dbPath: string): ReminderStore {
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseConstructor(dbPath)
@@ -117,8 +151,9 @@ export function createReminderStore(dbPath: string): ReminderStore {
 
   const insert = db.prepare(`
     INSERT INTO reminders(
-      id, thread_id, text, due_at, repeat, status, source_msg_id, created_at, fired_at
-    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL)
+      id, thread_id, text, due_at, repeat, status, source_msg_id, created_at, fired_at,
+      condition_kind, fallback_at, fallback_used
+    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, 0)
   `)
   const select = db.prepare('SELECT * FROM reminders WHERE id = ?')
   const listPending = db.prepare(`
@@ -147,17 +182,37 @@ export function createReminderStore(dbPath: string): ReminderStore {
     UPDATE reminders SET status = 'cancelled'
      WHERE id = ? AND status = 'pending'
   `)
+  const deferStmt = db.prepare(`
+    UPDATE reminders
+       SET due_at = ?, fallback_used = 1
+     WHERE id = ? AND status = 'pending' AND fallback_used = 0
+  `)
 
   return {
     create(input) {
       const threadId = requiredText(input.threadId, 'threadId', 200)
       const text = requiredText(input.text, 'text', 200)
       const repeat = input.repeat ?? 'none'
-      if (repeat !== 'none' && repeat !== 'daily' && repeat !== 'weekly') {
-        throw new ReminderError(`repeat must be none|daily|weekly, got ${String(repeat)}`)
+      if (!isReminderRepeat(repeat)) {
+        throw new ReminderError(`repeat must be none|daily|weekly|weekday|monthly, got ${String(repeat)}`)
       }
       const due = input.dueAt instanceof Date ? input.dueAt : new Date(input.dueAt)
       if (Number.isNaN(due.getTime())) throw new ReminderError('dueAt is not a valid date')
+
+      // S-R：条件与顺延时刻一起落库；顺延时刻必须严格晚于到点时刻。
+      let conditionKind: ReminderConditionKind | null = null
+      let fallbackAt: string | null = null
+      if (input.condition !== undefined) {
+        if (input.condition.kind !== 'calendar-busy') {
+          throw new ReminderError(`condition.kind must be calendar-busy, got ${String(input.condition.kind)}`)
+        }
+        const fallback = offsetIso(input.condition.fallbackAt, 'condition.fallbackAt')
+        if (Date.parse(fallback) <= due.getTime()) {
+          throw new ReminderError('condition.fallbackAt must be later than dueAt')
+        }
+        conditionKind = 'calendar-busy'
+        fallbackAt = fallback
+      }
 
       const now = input.now ?? new Date()
       const row: ReminderRow = {
@@ -170,6 +225,9 @@ export function createReminderStore(dbPath: string): ReminderStore {
         source_msg_id: input.sourceMsgId ?? null,
         created_at: now.toISOString(),
         fired_at: null,
+        condition_kind: conditionKind,
+        fallback_at: fallbackAt,
+        fallback_used: 0,
       }
       insert.run(
         row.id,
@@ -179,6 +237,8 @@ export function createReminderStore(dbPath: string): ReminderStore {
         row.repeat,
         row.source_msg_id,
         row.created_at,
+        row.condition_kind,
+        row.fallback_at,
       )
       return toReminder(row)
     },
@@ -211,6 +271,16 @@ export function createReminderStore(dbPath: string): ReminderStore {
 
     cancel(id) {
       const changed = cancelStmt.run(id).changes
+      if (changed === 0) return null
+      const row = select.get(id) as ReminderRow | undefined
+      return row === undefined ? null : toReminder(row)
+    },
+
+    defer(id, fallbackAt, now = new Date()) {
+      const target = offsetIso(fallbackAt, 'fallbackAt')
+      // 已经过去的顺延时刻没有意义（下一次 pump 会立刻发出来），当成无条件可用。
+      if (Date.parse(target) <= now.getTime()) return null
+      const changed = deferStmt.run(target, id).changes
       if (changed === 0) return null
       const row = select.get(id) as ReminderRow | undefined
       return row === undefined ? null : toReminder(row)

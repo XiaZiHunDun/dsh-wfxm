@@ -7,12 +7,16 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import DatabaseConstructor from 'better-sqlite3'
 import {
   MAX_TODO_TEXT,
   ReminderError,
+  createReminderPort,
   createReminderStore,
   createTodoStore,
+  deferFallback,
   formatReminderDue,
+  leadLabel,
   nextDueAt,
   repeatSuffix,
 } from '../lib/index.js'
@@ -93,7 +97,7 @@ await check('invalid inputs are rejected', () => {
   return throwsReminder(() => store.create({ threadId: 't', text: '  ', dueAt: base }))
     && throwsReminder(() => store.create({ threadId: '', text: 'x', dueAt: base }))
     && throwsReminder(() => store.create({ threadId: 't', text: 'x', dueAt: 'not-a-date' }))
-    && throwsReminder(() => store.create({ threadId: 't', text: 'x', dueAt: base, repeat: 'monthly' }))
+    && throwsReminder(() => store.create({ threadId: 't', text: 'x', dueAt: base, repeat: 'yearly' }))
     && throwsReminder(() => store.create({ threadId: 't', text: 'x'.repeat(201), dueAt: base }))
 })
 
@@ -130,6 +134,47 @@ await check('weekly reminder advances by seven days', () => {
   return next === '2026-11-23T01:00:00.000Z'
 })
 
+await check('weekday reminder skips the weekend', () => {
+  // 周五 09:00 触发后下一次是周一 09:00。
+  const next = nextDueAt('2026-11-20T01:00:00.000Z', 'weekday', at('2026-11-20T02:00:00.000Z'))
+  return next === '2026-11-23T01:00:00.000Z'
+})
+
+await check('monthly reminder clamps to the end of a short month', () => {
+  const next = nextDueAt('2027-01-31T01:00:00.000Z', 'monthly', at('2027-02-01T00:00:00.000Z'))
+  return next === '2027-02-28T01:00:00.000Z'
+})
+
+await check('monthly reminder rolls over the year and jumps missed cycles', () => {
+  const next = nextDueAt('2026-12-05T01:00:00.000Z', 'monthly', at('2026-12-06T00:00:00.000Z'))
+  const missed = nextDueAt('2026-11-05T01:00:00.000Z', 'monthly', at('2027-02-06T00:00:00.000Z'))
+  return next === '2027-01-05T01:00:00.000Z' && missed === '2027-03-05T01:00:00.000Z'
+})
+
+await check('weekday / monthly rows are stored and survive a reopen', () => {
+  const weekday = store.create({
+    threadId: 'thread-1',
+    text: '看日报',
+    dueAt: '2026-11-23T01:00:00.000Z',
+    repeat: 'weekday',
+    now: base,
+  })
+  const monthly = store.create({
+    threadId: 'thread-1',
+    text: '还信用卡',
+    dueAt: '2026-12-05T01:00:00.000Z',
+    repeat: 'monthly',
+    now: base,
+  })
+  const again = createReminderStore(dbPath)
+  const texts = again.listPending('thread-1', 50).map((item) => item.text)
+  again.close()
+  return weekday.repeat === 'weekday'
+    && monthly.repeat === 'monthly'
+    && texts.includes('看日报')
+    && texts.includes('还信用卡')
+})
+
 await check('one-off has no next due time', () => {
   return nextDueAt('2026-11-18T01:00:00.000Z', 'none', base) === null
 })
@@ -151,7 +196,17 @@ await check('formatReminderDue uses Asia/Shanghai', () => {
 })
 
 await check('repeat suffix is explicit', () => {
-  return repeatSuffix('none') === '' && repeatSuffix('daily') === '（每天）' && repeatSuffix('weekly') === '（每周）'
+  return repeatSuffix('none') === ''
+    && repeatSuffix('daily') === '（每天）'
+    && repeatSuffix('weekly') === '（每周）'
+    && repeatSuffix('weekday') === '（工作日）'
+    && repeatSuffix('monthly') === '（每月）'
+})
+
+await check('lead labels are explicit', () => {
+  return leadLabel(1440) === '1 天'
+    && leadLabel(120) === '2 小时'
+    && leadLabel(30) === '30 分钟'
 })
 
 // ---- J5 个人待办清单（Slice BY） ---------------------------------------------------
@@ -219,6 +274,265 @@ await check('todo database reopens without losing state', () => {
       && again.countOpen('actor-1') === 1
   } finally {
     again.close()
+  }
+})
+
+await check('lead minutes create earlier one-off rows and are skipped for repeats', () => {
+  const port = createReminderPort(store, () => base)
+  const view = port.create({
+    threadId: 'thread-1',
+    text: '约牙医',
+    dueAt: '2026-11-23T01:00:00.000Z',
+    repeat: 'none',
+    sourceMsgId: 'om_lead',
+    leadMinutes: [1440, 4320],
+  })
+  const pending = port.listPending('thread-1', 50).filter((item) => item.text === '约牙医')
+  const repeated = port.create({
+    threadId: 'thread-1',
+    text: '每天提醒',
+    dueAt: '2026-11-19T01:00:00.000Z',
+    repeat: 'daily',
+    sourceMsgId: 'om_lead2',
+    leadMinutes: [30],
+  })
+  const repeatedRows = port.listPending('thread-1', 50).filter((item) => item.text === '每天提醒')
+  return view.leads?.length === 2
+    && view.leads[0].when === '11-22 09:00'
+    && view.leads[0].label === '1 天'
+    && view.leads[1].when === '11-20 09:00'
+    && pending.length === 3
+    && repeated.leads === undefined
+    && repeatedRows.length === 1
+})
+
+// ---- S-R 条件提醒（docs/34 §四 `reminder.conditional.calendar`）----------------------
+
+await check('reminder migration v5 adds condition_kind / fallback_at / fallback_used', () => {
+  const db = new DatabaseConstructor(dbPath, { readonly: true })
+  try {
+    const columns = db.prepare('PRAGMA table_info(reminders)').all().map((row) => row.name)
+    const version = db
+      .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
+      .get().version
+    return version === 5
+      && ['condition_kind', 'fallback_at', 'fallback_used'].every((name) => columns.includes(name))
+  } finally {
+    db.close()
+  }
+})
+
+await check('a conditional reminder stores its fallback and echoes it in the view', () => {
+  const port = createReminderPort(store, () => base)
+  const view = port.create({
+    threadId: 'thread-cond',
+    text: '给妈妈打电话',
+    dueAt: '2026-11-19T01:00:00.000Z',
+    repeat: 'none',
+    sourceMsgId: 'om_cond',
+    // 带偏移的写法同样接受，落库统一 UTC。
+    condition: { kind: 'calendar-busy', fallbackAt: '2026-11-19T09:30:00+08:00' },
+  })
+  const item = store.get(view.id)
+  return view.condition?.kind === 'calendar-busy'
+    && view.condition.fallbackAt === '2026-11-19T01:30:00.000Z'
+    && view.condition.fallbackWhen === '明天 09:30'
+    && item?.conditionKind === 'calendar-busy'
+    && item.fallbackAt === '2026-11-19T01:30:00.000Z'
+    && item.fallbackUsed === false
+})
+
+await check('defer moves due_at once and cannot be applied twice', () => {
+  const created = store.create({
+    threadId: 'thread-cond',
+    text: '给妈妈打电话',
+    dueAt: '2026-11-19T01:00:00.000Z',
+    condition: { kind: 'calendar-busy', fallbackAt: '2026-11-19T01:30:00.000Z' },
+    now: base,
+  })
+  const moved = store.defer(created.id, '2026-11-19T01:30:00.000Z', at('2026-11-19T01:00:00.000Z'))
+  return moved?.dueAt === '2026-11-19T01:30:00.000Z'
+    && moved.fallbackUsed === true
+    && moved.status === 'pending'
+    && store.defer(created.id, '2026-11-19T02:00:00.000Z', at('2026-11-19T01:00:00.000Z')) === null
+    && store.get(created.id)?.dueAt === '2026-11-19T01:30:00.000Z'
+})
+
+await check('deferFallback only defers a busy, not-yet-deferred calendar condition', () => {
+  const due = '2026-11-19T01:00:00.000Z'
+  const item = (overrides) => ({
+    id: 'r_cond',
+    threadId: 'thread-cond',
+    text: '给妈妈打电话',
+    dueAt: due,
+    repeat: 'none',
+    status: 'pending',
+    sourceMsgId: null,
+    createdAt: base.toISOString(),
+    firedAt: null,
+    conditionKind: 'calendar-busy',
+    fallbackAt: '2026-11-19T01:30:00.000Z',
+    fallbackUsed: false,
+    ...overrides,
+  })
+  const nowMs = Date.parse(due)
+  const busy = () => true
+  return deferFallback(item({}), nowMs, busy) === '2026-11-19T01:30:00.000Z'
+    && deferFallback(item({}), nowMs, () => false) === null
+    && deferFallback(item({ fallbackUsed: true }), nowMs, busy) === null
+    && deferFallback(item({ fallbackAt: '2026-11-19T00:30:00.000Z' }), nowMs, busy) === null
+    && deferFallback(item({ fallbackAt: 'not-a-date' }), nowMs, busy) === null
+    && deferFallback(item({ conditionKind: null, fallbackAt: null }), nowMs, busy) === null
+})
+
+await check('invalid conditions are rejected', () => {
+  const dueAt = '2026-11-19T01:00:00.000Z'
+  return throwsReminder(() => store.create({
+    threadId: 't',
+    text: 'x',
+    dueAt,
+    condition: { kind: 'calendar-busy', fallbackAt: '2026-11-19T00:30:00.000Z' },
+  }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      // 不带时区偏移：会被按进程时区解释，拒绝。
+      condition: { kind: 'calendar-busy', fallbackAt: '2026-11-19 09:30' },
+    }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      condition: { kind: 'weather', fallbackAt: '2026-11-19T01:30:00.000Z' },
+    }))
+})
+
+// ---- S-O 待办元数据与按文操作（docs/34 §四 todo.meta / match / update / query）--------
+
+await check('todo migration v4 adds priority / due_at / note / updated_at (module head v5)', () => {
+  const db = new DatabaseConstructor(todoPath, { readonly: true })
+  try {
+    const columns = db.prepare('PRAGMA table_info(todos)').all().map((row) => row.name)
+    const version = db
+      .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
+      .get().version
+    const index = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_todos_owner_due'")
+      .get()
+    return version === 5
+      && ['priority', 'due_at', 'note', 'updated_at'].every((name) => columns.includes(name))
+      && index !== undefined
+  } finally {
+    db.close()
+  }
+})
+
+await check('todo list orders by priority, then due date, then creation', () => {
+  const path = join(dir, 'todos-order.sqlite')
+  const store = createTodoStore(path)
+  try {
+    const owner = 'actor-order'
+    store.create({ ownerId: owner, threadId: 't', text: '普通无截止', now: base })
+    store.create({ ownerId: owner, threadId: 't', text: '普通晚截止', dueAt: '2026-12-20', now: base })
+    store.create({ ownerId: owner, threadId: 't', text: '普通早截止', dueAt: '2026-12-18', now: base })
+    store.create({ ownerId: owner, threadId: 't', text: '高优先级', priority: 1, now: base })
+    store.create({ ownerId: owner, threadId: 't', text: '紧急', priority: 2, now: base })
+    const texts = store.listOpen(owner).map((item) => item.text)
+    return texts.join('|') === '紧急|高优先级|普通早截止|普通晚截止|普通无截止'
+  } finally {
+    store.close()
+  }
+})
+
+await check('todo create stamps updated_at and rejects out-of-range metadata', () => {
+  const path = join(dir, 'todos-meta.sqlite')
+  const store = createTodoStore(path)
+  try {
+    const item = store.create({
+      ownerId: 'actor-meta',
+      threadId: 't',
+      text: '预约体检',
+      priority: 2,
+      dueAt: '2026-12-18',
+      note: '空腹',
+      now: base,
+    })
+    return item.priority === 2
+      && item.dueAt === '2026-12-18'
+      && item.note === '空腹'
+      && item.updatedAt === item.createdAt
+      && throwsReminder(() => store.create({ ownerId: 'a', threadId: 't', text: 'x', priority: 3 }))
+      && throwsReminder(() => store.create({ ownerId: 'a', threadId: 't', text: 'x', priority: 1.5 }))
+      && throwsReminder(() => store.create({ ownerId: 'a', threadId: 't', text: 'x', dueAt: '2026/12/18' }))
+      && throwsReminder(() => store.create({ ownerId: 'a', threadId: 't', text: 'x', dueAt: '明天' }))
+  } finally {
+    store.close()
+  }
+})
+
+await check('todo update writes only the given fields and touches updated_at', () => {
+  const path = join(dir, 'todos-patch.sqlite')
+  const store = createTodoStore(path)
+  try {
+    const item = store.create({
+      ownerId: 'actor-patch',
+      threadId: 't',
+      text: '预约体检',
+      priority: 0,
+      dueAt: '2026-12-18',
+      note: '旧备注',
+      now: base,
+    })
+    const later = at('2026-11-18T05:00:00.000Z')
+    const dueOnly = store.update(item.id, { dueAt: '2026-12-21' }, later)
+    const cleared = store.update(item.id, { note: null }, later)
+    return dueOnly?.dueAt === '2026-12-21'
+      && dueOnly.priority === 0
+      && dueOnly.note === '旧备注'
+      && dueOnly.updatedAt === later.toISOString()
+      && cleared?.note === null
+      && cleared.dueAt === '2026-12-21'
+      && store.update('missing-id', { note: 'x' }, later) === null
+      && throwsReminder(() => store.update(item.id, { priority: 9 }, later))
+  } finally {
+    store.close()
+  }
+})
+
+await check('todo findOpenByText / listOlderThan respect status, owner and day cutoff', () => {
+  const path = join(dir, 'todos-match.sqlite')
+  const store = createTodoStore(path)
+  try {
+    const now = at('2026-12-16T02:00:00.000Z')
+    const first = store.create({ ownerId: 'o1', threadId: 't', text: '买牛奶', now: at('2026-10-01T00:00:00.000Z') })
+    store.create({ ownerId: 'o1', threadId: 't', text: '买牛奶回家', now: at('2026-10-02T00:00:00.000Z') })
+    store.create({ ownerId: 'o1', threadId: 't', text: '刚记的事', now: at('2026-12-10T00:00:00.000Z') })
+    store.create({ ownerId: 'o2', threadId: 't', text: '别人的买牛奶', now: at('2026-10-01T00:00:00.000Z') })
+    const percent = store.create({ ownerId: 'o1', threadId: 't', text: '进度 100% 了', now: at('2026-12-11T00:00:00.000Z') })
+
+    const oldest = store.findOpenByText('o1', '买牛奶')
+    const wildcard = store.findOpenByText('o1', '100%')
+    const underscore = store.findOpenByText('o1', '100_')
+    // 完成后再查同字，落到下一条未完成。
+    store.markDone(first.id, now)
+    const next = store.findOpenByText('o1', '买牛奶')
+
+    const older = store.listOlderThan('o1', 30, now)
+    const narrow = store.listOlderThan('o1', 1, now)
+    return oldest?.id === first.id
+      && wildcard?.id === percent.id
+      && underscore === null
+      && next?.text === '买牛奶回家'
+      && store.findOpenByText('o2', '买牛奶')?.text === '别人的买牛奶'
+      && older.map((item) => item.text).join('|') === '买牛奶回家'
+      // 窗口越窄，命中的行越多：1 天窗口把最近两条也算进来。
+      && narrow.map((item) => item.text).join('|') === '买牛奶回家|刚记的事|进度 100% 了'
+      && store.listOlderThan('o2', 30, now).length === 1
+      && throwsReminder(() => store.listOlderThan('o1', 0, now))
+      && throwsReminder(() => store.listOlderThan('o1', 3651, now))
+  } finally {
+    store.close()
   }
 })
 

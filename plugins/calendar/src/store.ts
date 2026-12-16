@@ -56,6 +56,8 @@ export interface CalendarStore {
   getEvent(eventId: string): StoredCalendarEvent | null
   createEvent(input: CalendarEventWrite): StoredCalendarEvent
   updateEvent(eventId: string, input: CalendarEventPatch): StoredCalendarEvent | null
+  /** 整批平移（分钟，可为负）：事务内全部更新并重置 `reminded_at`。 */
+  shiftEvents(eventIds: string[], deltaMinutes: number): StoredCalendarEvent[]
   /** 标记已提醒；已提醒过或未知 id 返回 false。 */
   markReminded(eventId: string, at?: string): boolean
   close(): void
@@ -213,6 +215,41 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         eventId,
       )
       return toEvent(updated)
+    },
+
+    shiftEvents(eventIds, deltaMinutes) {
+      const deltaMs = deltaMinutes * 60_000
+      const select = db.prepare('SELECT * FROM calendar_events WHERE id = ?')
+      const update = db.prepare(`
+        UPDATE calendar_events
+        SET start_at = ?, end_at = ?, start_ms = ?, end_ms = ?, updated_at = ?, reminded_at = NULL
+        WHERE id = ?
+      `)
+      // 整批一个事务：要么全平移，要么一行都不动。
+      const run = db.transaction((ids: string[]) => {
+        const stamp = new Date().toISOString()
+        const shifted: StoredCalendarEvent[] = []
+        for (const eventId of ids) {
+          const row = select.get(eventId) as Row | undefined
+          if (row === undefined) continue
+          const startMs = row.start_ms + deltaMs
+          const endMs = row.end_ms + deltaMs
+          const startAt = new Date(startMs).toISOString()
+          const endAt = new Date(endMs).toISOString()
+          update.run(startAt, endAt, startMs, endMs, stamp, eventId)
+          shifted.push(toEvent({
+            ...row,
+            start_at: startAt,
+            end_at: endAt,
+            start_ms: startMs,
+            end_ms: endMs,
+            updated_at: stamp,
+            reminded_at: null,
+          }))
+        }
+        return shifted
+      })
+      return run(eventIds)
     },
 
     markReminded(eventId, at) {

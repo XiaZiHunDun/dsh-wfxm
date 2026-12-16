@@ -249,6 +249,37 @@ function errorCodeOf(error: unknown): string | null {
   return typeof code === 'string' && code !== '' ? code : null
 }
 
+/** Slice S-S: owner 看的是中文，失败类型不能只给端口枚举。 */
+const FAILURE_KIND_LABELS: Record<string, string> = {
+  transient: '临时故障/超时',
+  permission_denied: '权限不足',
+  not_found: '资源不存在',
+  invalid_input: '输入不合法',
+  conflict: '资源冲突',
+  budget_exceeded: '预算超限',
+  unknown: '未知错误',
+}
+
+const RETRY_ASK_SUMMARY_CHARS = 200
+const RETRY_ASK_QUESTION_CHARS = 500
+
+/**
+ * Slice S-S（docs/34 §四 `task.retry-ask`）：重试预算耗尽后问 owner 还要不要继续。
+ * 文案必须同时给出「继续 / 停止」两条路，并说清「已产生的改动保留、这不算完成」——
+ * 一次失败不能看上去像成功。
+ */
+function retryAskQuestion(task: Task, outcome: ExecFailure): string {
+  const flattened = outcome.summary.replace(/\s+/g, ' ').trim()
+  const summary = flattened.length <= RETRY_ASK_SUMMARY_CHARS
+    ? flattened
+    : `${flattened.slice(0, RETRY_ASK_SUMMARY_CHARS)}…`
+  const label = FAILURE_KIND_LABELS[outcome.failure] ?? outcome.failure
+  const question = `工具调用连续失败（${label}，已尝试 ${task.attempt}/${task.maxAttempts} 次）：${summary}。`
+    + '回复「继续」会再试一轮（重置重试预算）；回复「停止」结束任务。'
+    + '已产生的改动先保留，这不算完成。'
+  return question.slice(0, RETRY_ASK_QUESTION_CHARS)
+}
+
 function idle(): TaskRunReport {
   return { taskId: null, outcome: 'skipped', failure: null, skipped: 'idle', attempt: null, wakeAt: null }
 }
@@ -779,6 +810,34 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         skipped: null,
         attempt: requeued.attempt,
         wakeAt: wakeAt ?? new Date(now().getTime() + delayMs).toISOString(),
+      }
+    }
+
+    // Slice S-S（docs/34 §四 `task.retry-ask`）：可重试失败但预算耗尽，不再直接判死，
+    // 而是停在 `waiting_input` 把「继续 / 停止」交给 owner —— 换一次决策，而不是把
+    // 一次超时当终态回执；owner 回「继续」由 `steerTask` 重置 attempt 预算。
+    // park 失败（任务已取消 / 已被别的 worker 接管）落到下面的 terminal failed 兜底。
+    if (retryable) {
+      try {
+        store.parkForInput({ taskId: task.id, question: retryAskQuestion(task, outcome) })
+        finishAttemptTracking(task, {
+          outcome: 'failed',
+          failureKind: 'retry_exhausted',
+          errorCode: outcome.errorCode ?? outcome.failure,
+          summary: outcome.summary,
+          usage: outcome.usage,
+          terminalStatus: 'waiting_input',
+        })
+        return {
+          taskId: task.id,
+          outcome: 'needs-input',
+          failure: null,
+          skipped: null,
+          attempt: task.attempt,
+          wakeAt: null,
+        }
+      } catch (parkError) {
+        options.onError?.(parkError)
       }
     }
 

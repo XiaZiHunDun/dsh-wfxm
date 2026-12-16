@@ -65,7 +65,7 @@ check('every literal-named tool has a risk baseline', () => {
 })
 check('every risk map is well-formed', () => risks.every((entry) => /^(R[0-3])$/.test(entry.risk)))
 check('the domain plugins still expose a tool face', () => {
-  const required = ['gateway', 'knowledge', 'tasks', 'calendar', 'mail', 'svcops']
+  const required = ['gateway', 'knowledge', 'tasks', 'calendar', 'finance', 'health', 'home', 'mail', 'svcops']
   const present = new Set(named.map((tool) => tool.plugin))
   return required.every((plugin) => present.has(plugin))
 })

@@ -2003,6 +2003,67 @@ await check('pump fires due reminders once and advances a daily one', async () =
   return ok
 })
 
+await check('S-R: a conditional reminder defers once when the calendar is busy', async () => {
+  const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  let clockMs = Date.parse('2026-11-10T13:00:00.000Z')
+  // 只有到点那一刻「在开会」；顺延之后不再忙。
+  const busy = new Set([clockMs])
+  const { host, transport } = makeHost({
+    options: { reminders, now: () => new Date(clockMs), calendarBusyAt: (ms) => busy.has(ms) },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const item = reminders.create({
+    threadId: result.result.thread?.id ?? null,
+    text: '给妈妈打电话',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'calendar-busy', fallbackAt: '2026-11-10T13:30:00.000Z' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const deferredPump = await host.pump()
+  const deferred = reminders.get(item.id)
+  clockMs = Date.parse('2026-11-10T13:30:00.000Z')
+  const laterPump = await host.pump()
+  const after = reminders.get(item.id)
+  const texts = transport.sent.map((entry) => entry.payload?.text ?? '')
+  host.close()
+  reminders.close()
+  return deferredPump.reminders === 0
+    && deferred?.status === 'pending'
+    && deferred.dueAt === '2026-11-10T13:30:00.000Z'
+    && deferred.fallbackUsed === true
+    && laterPump.reminders === 1
+    && after?.status === 'done'
+    && texts.filter((text) => text === '提醒：给妈妈打电话').length === 1
+})
+
+await check('S-R: a conditional reminder fires on time when the calendar is free', async () => {
+  const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  const clockMs = Date.parse('2026-11-10T13:00:00.000Z')
+  const { host, transport } = makeHost({
+    options: { reminders, now: () => new Date(clockMs), calendarBusyAt: () => false },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const item = reminders.create({
+    threadId: result.result.thread?.id ?? null,
+    text: '给妈妈打电话',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'calendar-busy', fallbackAt: '2026-11-10T13:30:00.000Z' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const pump = await host.pump()
+  const after = reminders.get(item.id)
+  const texts = transport.sent.map((entry) => entry.payload?.text ?? '')
+  host.close()
+  reminders.close()
+  return pump.reminders === 1
+    && after?.status === 'done'
+    && after.dueAt === '2026-11-10T13:00:00.000Z'
+    && after.fallbackUsed === false
+    && texts.filter((text) => text === '提醒：给妈妈打电话').length === 1
+})
+
 await check('a reminder for a missing thread is dropped without guessing a chat', async () => {
   const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
   const { host, transport } = makeHost({ options: { reminders } })

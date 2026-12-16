@@ -11,6 +11,13 @@
  * ignore / stop`. The old life-domain actions (`remind`, `todo_*`, `mail_todos`,
  * `calendar_view`) and the old routing names (`reply`, `task`, `queue`) are all
  * `unknown-action` now — they are S1 rule atoms (`desk.ts`), not model choices.
+ *
+ * Slice S-U (docs/34 §四 `frontdesk.query-tier`): one optional 8th action
+ * `query` — a single-hop read-only lookup against a closed tool whitelist
+ * (`query-tools.ts`). It never creates a task, never asks for approval and
+ * never takes a second action: the follow-up turn may only `answer` / `ask`
+ * (`secondHop`). Without a whitelist the action stays `unknown-action`, so a
+ * deployment that has not mounted queries cannot be talked into one.
  */
 
 export type DecisionRisk = 'R0' | 'R1'
@@ -23,7 +30,7 @@ export type DecisionRisk = 'R0' | 'R1'
 export type DecisionMode = 'execute' | 'explore'
 
 /** 提醒的重复类型（与 `@dsh-wfxm/reminder` 一致，但本包不 import 它）。 */
-export type DecisionRepeat = 'none' | 'daily' | 'weekly'
+export type DecisionRepeat = 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
 
 export type Decision =
   | { action: 'answer'; text: string; evidenceRefs?: string[] }
@@ -33,6 +40,8 @@ export type Decision =
   | { action: 'attach'; text: string }
   | { action: 'ignore'; reason?: string }
   | { action: 'stop' }
+  // Slice S-U: 单跳只读查询。`purpose` 只进审计，不展示给用户。
+  | { action: 'query'; tool: string; args: Record<string, unknown>; purpose: string }
 
 export type DecisionParse =
   | { ok: true; decision: Decision }
@@ -45,6 +54,17 @@ export interface ParseDecisionOptions {
   maxReplyChars?: number
   /** Intents longer than this are rejected. */
   maxIntentChars?: number
+  /**
+   * Slice S-U: the only tools a `query` may name. Absent / empty means the
+   * deployment has no read-only query layer, so `query` is `unknown-action`
+   * (same degradation as a retired action, never a guessed tool).
+   */
+  queryTools?: readonly string[]
+  /**
+   * Slice S-U: the second turn of a query. Only `answer` / `ask` are legal
+   * there — the data is already in hand, so nothing may be dispatched.
+   */
+  secondHop?: boolean
 }
 
 export const DEFAULT_MAX_REPLY_CHARS = 4_000
@@ -74,6 +94,12 @@ export const MAX_TODO_HOURS = 168
 /** 日程查看窗口：今天=1，本周=7，最多 31 天（S1 规则使用）。 */
 export const DEFAULT_CALENDAR_DAYS = 7
 export const MAX_CALENDAR_DAYS = 31
+/** Slice S-U: `query.args` 序列化后 ≤1 KiB；再大就是提示漂移，不是查询。 */
+export const MAX_QUERY_ARGS_BYTES = 1_024
+/** Slice S-U: `purpose` 只是审计说明，1..60 字。 */
+export const MAX_QUERY_PURPOSE_CHARS = 60
+/** Slice S-U: `query` 只接受这四个字段，多余字段一律拒绝（便于发现提示漂移）。 */
+export const QUERY_FIELDS: readonly string[] = ['action', 'tool', 'args', 'purpose']
 
 /** Strip fences / prose and return the outermost JSON object, or null. */
 export function extractJsonObject(raw: string): string | null {
@@ -154,6 +180,19 @@ function parseEvidenceRefs(raw: unknown): string[] | undefined {
   return refs.length === 0 ? undefined : refs
 }
 
+/**
+ * Slice S-U: `args` 必须是普通对象且序列化后 ≤1 KiB。缺省视为 `{}`（
+ * `pantry_list` 这类全部可省的工具），但数组 / 标量 / 超大都拒绝——参数形状
+ * 由白名单再校验一次（`query-tools.ts`），这里只管外层契约。
+ */
+function parseQueryArgs(raw: unknown): Record<string, unknown> | 'query-args-invalid' | 'query-args-too-large' {
+  if (raw === undefined || raw === null) return {}
+  const args = asRecord(raw)
+  if (args === null) return 'query-args-invalid'
+  if (Buffer.byteLength(JSON.stringify(args), 'utf8') > MAX_QUERY_ARGS_BYTES) return 'query-args-too-large'
+  return args
+}
+
 export function parseDecision(raw: string, options: ParseDecisionOptions = {}): DecisionParse {
   const maxReply = options.maxReplyChars ?? DEFAULT_MAX_REPLY_CHARS
   const maxIntent = options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS
@@ -173,6 +212,11 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
   const action = nonEmpty(record.action)
   if (action === null) return { ok: false, reason: 'missing-action' }
 
+  // Slice S-U: 数据已经拿到，第二跳只允许把结果说清楚，不允许再派活。
+  if (options.secondHop === true && action !== 'answer' && action !== 'ask') {
+    return { ok: false, reason: 'query-second-hop-action' }
+  }
+
   if (action === 'answer' || action === 'ack' || action === 'ask') {
     const text = nonEmpty(record.text)
     if (text === null) return { ok: false, reason: `${action}-empty` }
@@ -182,6 +226,33 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
       ok: true,
       decision: { action, text, ...(evidenceRefs === undefined ? {} : { evidenceRefs }) },
     }
+  }
+
+  if (action === 'query') {
+    // 没有白名单 = 这个部署没有只读查询层：与退役动作同样处理，不让模型
+    // 用 `query` 探出未挂载的能力（S-U）。
+    const queryTools = options.queryTools ?? []
+    if (queryTools.length === 0) return { ok: false, reason: 'unknown-action' }
+
+    const tool = nonEmpty(record.tool)
+    if (tool === null || !queryTools.includes(tool)) return { ok: false, reason: 'query-tool-not-allowed' }
+
+    const args = parseQueryArgs(record.args)
+    if (args === 'query-args-invalid') return { ok: false, reason: args }
+    if (args === 'query-args-too-large') return { ok: false, reason: args }
+
+    const purpose = nonEmpty(record.purpose)
+    if (purpose === null || purpose.length > MAX_QUERY_PURPOSE_CHARS) {
+      return { ok: false, reason: 'query-purpose-invalid' }
+    }
+
+    // 多余字段（text / risk / mode / taskId …）一律拒绝：这既是提示漂移的
+    // 信号，也能挡住「query + accept 混写」这种越权形状。
+    for (const key of Object.keys(record)) {
+      if (!QUERY_FIELDS.includes(key)) return { ok: false, reason: 'query-extra-field' }
+    }
+
+    return { ok: true, decision: { action: 'query', tool, args, purpose } }
   }
 
   if (action === 'accept') {

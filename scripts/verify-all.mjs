@@ -38,6 +38,9 @@ const SUITES = [
   { name: 'migrations', file: 'scripts/verify-migrations.mjs', ci: true },
   { name: 'changes', file: 'plugins/changes/scripts/verify-changes.mjs', ci: true },
   { name: 'calendar', file: 'plugins/calendar/scripts/verify-calendar.mjs', ci: true },
+  { name: 'finance', file: 'plugins/finance/scripts/verify-finance.mjs', ci: true },
+  { name: 'health', file: 'plugins/health/scripts/verify-health.mjs', ci: true },
+  { name: 'home', file: 'plugins/home/scripts/verify-home.mjs', ci: true },
   // Host-profile check: needs an installed dsh and its headless profile.
   { name: 'search', file: 'scripts/verify-search.mjs', ci: false },
   { name: 'project-tools', file: 'plugins/governance/scripts/verify-project-tools.mjs', ci: true },
@@ -76,6 +79,7 @@ const SUITES = [
   { name: 'orchestrator', file: 'plugins/orchestrator/scripts/verify-orchestrator.mjs', ci: true },
   { name: 'decision-golden', file: 'scripts/verify-decision-golden.mjs', ci: true },
   { name: 'butler-prompt', file: 'scripts/verify-butler-prompt.mjs', ci: true },
+  { name: 'butler-intake', file: 'scripts/verify-butler-intake.mjs', ci: true },
   { name: 'semantic', file: 'plugins/orchestrator/scripts/verify-semantic.mjs', ci: true },
   { name: 'redact', file: 'plugins/redact/scripts/verify-redact.mjs', ci: true },
   { name: 'reminder', file: 'plugins/reminder/scripts/verify-reminder.mjs', ci: true },

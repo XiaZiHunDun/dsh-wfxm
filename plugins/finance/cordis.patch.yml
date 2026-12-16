@@ -1,0 +1,5 @@
+# dsh-wfxm finance bundle layer (S-L: local ledger, no external account).
+# Inserted into a profile by `dsh plugin --profile <name> add ./plugins/finance`.
+- insert:
+    - id: dsh-wfxm-finance
+      name: '@dsh-wfxm/finance'

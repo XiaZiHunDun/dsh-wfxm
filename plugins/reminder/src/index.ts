@@ -2,19 +2,49 @@ export type {
   CreateReminderInput,
   MarkReminderFiredInput,
   Reminder,
+  ReminderConditionKind,
   ReminderStatus,
   ReminderStore,
 } from './store.js'
 export { ReminderError, createReminderStore } from './store.js'
+export { deferFallback } from './condition.js'
 export type { ReminderRepeat } from './time.js'
 export {
   REMINDER_TIME_ZONE,
   formatReminderDue,
   isReminderRepeat,
+  leadLabel,
   nextDueAt,
   repeatSuffix,
 } from './time.js'
-export type { CreateTodoInput, Todo, TodoStatus, TodoStore } from './todos.js'
-export { MAX_TODO_LIST, MAX_TODO_TEXT, createTodoStore } from './todos.js'
-export type { ReminderPort, ReminderView, TodoPort, TodoView } from './view.js'
-export { createReminderPort, createTodoPort, toReminderView, toTodoView } from './view.js'
+export type {
+  CreateTodoInput,
+  Todo,
+  TodoPatch,
+  TodoStatus,
+  TodoStore,
+} from './todos.js'
+export {
+  MAX_TODO_AGE_DAYS,
+  MAX_TODO_LIST,
+  MAX_TODO_TEXT,
+  TODO_PRIORITY_MAX,
+  createTodoStore,
+} from './todos.js'
+export type {
+  ReminderConditionView,
+  ReminderCreateRequest,
+  ReminderLeadView,
+  ReminderPort,
+  ReminderView,
+  TodoPort,
+  TodoUpdatePatch,
+  TodoView,
+} from './view.js'
+export {
+  MAX_REMINDER_LEADS,
+  createReminderPort,
+  createTodoPort,
+  toReminderView,
+  toTodoView,
+} from './view.js'

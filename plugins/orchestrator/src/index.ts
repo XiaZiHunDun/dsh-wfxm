@@ -6,6 +6,9 @@ export {
   DEFAULT_MAX_REPLY_CHARS,
   DEFAULT_CALENDAR_DAYS,
   MAX_CALENDAR_DAYS,
+  MAX_QUERY_ARGS_BYTES,
+  MAX_QUERY_PURPOSE_CHARS,
+  QUERY_FIELDS,
   MAX_SCOPE_ITEM_CHARS,
   MAX_SCOPE_ITEMS,
   MIN_SCOPE_ITEMS,
@@ -14,8 +17,21 @@ export {
   extractJsonObject,
   parseDecision,
 } from './decision.js'
+export type { FrontDeskQueryTool, QueryArgRule, QueryArgsCheck, QueryToolSpec } from './query-tools.js'
+export {
+  DEFAULT_QUERY_TIMEOUT_MS,
+  FRONT_DESK_QUERY_TOOLS,
+  MAX_QUERY_TOOLS,
+  QUERY_TOOL_SPECS,
+  isQueryTool,
+  queryToolLabel,
+  queryToolNames,
+  queryToolRegistryProblems,
+  queryToolTimeout,
+  validateQueryArgs,
+} from './query-tools.js'
 export type { DeskMatch, DeskRepeat } from './desk.js'
-export { MAX_DESK_INDEX, MAX_DESK_TEXT, matchDeskAction } from './desk.js'
+export { DEFAULT_DESK_LEAD_MINUTES, MAX_DESK_INDEX, MAX_DESK_LEADS, MAX_DESK_TEXT, matchDeskAction } from './desk.js'
 export type { FrontDeskNote, FrontDeskReason, ContextTrimmedReason } from './reason.js'
 export {
   BYPASS_TARGET_KINDS,
@@ -33,6 +49,10 @@ export {
   ignoredReason,
   isFrontDeskNote,
   isFrontDeskReason,
+  queryEmptyReason,
+  queryFailedReason,
+  queryReason,
+  queryUnavailableReason,
   quickAnswerReason,
   targetReason,
   withContextTrim,
@@ -46,12 +66,19 @@ export type {
 } from './context-pack.js'
 export { buildContextPack } from './context-pack.js'
 export type {
+  BudgetPort,
+  BudgetView,
   CalendarViewRequest,
   ForegroundHandler,
   ForegroundInput,
   ForegroundOutcome,
+  FrontDeskQueryPort,
+  FrontDeskQueryResult,
+  HealthPort,
+  HealthWaterView,
   MailTodoRequest,
   OrchestratorForegroundOptions,
+  ReminderConditionView,
   ReminderPort,
   ReminderView,
 } from './foreground.js'
@@ -59,9 +86,15 @@ export {
   DEFAULT_LIVE_STATUSES,
   DEGRADED_REPLY,
   NON_TEXT_REPLY,
+  QUERY_RESULT_MAX_BYTES,
+  QUERY_SECOND_HOP_REPLY,
+  QUERY_TIMEOUT_MS,
+  buildQuerySecondHopPrompt,
   createOrchestratorForeground,
   matchCalendarViewRequest,
   matchMailTodoRequest,
+  queryFailedReply,
+  queryUnavailableReply,
 } from './foreground.js'
 export type { ConversationTurn, DecisionContextInput, DecisionPromptTrace, ReminderPromptItem } from './prompt.js'
 export { buildDecisionPrompt, buildDecisionPromptTrace } from './prompt.js'
@@ -90,6 +123,7 @@ export {
   personaPatchPath,
   promptAssetStamp,
   promptBlockText,
+  queryToolLines,
 } from './prompt-assets.js'
 export type {
   QuickAnswer,

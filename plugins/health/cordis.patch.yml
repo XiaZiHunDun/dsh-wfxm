@@ -1,0 +1,5 @@
+# dsh-wfxm health bundle layer (S-L: local health log, no device or hospital API).
+# Inserted into a profile by `dsh plugin --profile <name> add ./plugins/health`.
+- insert:
+    - id: dsh-wfxm-health
+      name: '@dsh-wfxm/health'

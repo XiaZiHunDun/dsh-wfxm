@@ -815,13 +815,15 @@ await check('rate-limit stderr is transient and requeues with backoff', async ()
   await sleep(40)
   const secondTry = await limitedWorker.runOnce()
   const settled = store.getTask(limited.id)
+  // Slice S-S：预算用尽后不再判死，改停 waiting_input 等 owner 决定继续/停止。
   return firstTry.outcome === 'retried'
     && firstTry.failure === 'transient'
     && task.status === 'queued'
     && events.includes('task.retried')
-    && secondTry.outcome === 'failed'
-    && settled.status === 'failed'
+    && secondTry.outcome === 'needs-input'
+    && settled.status === 'waiting_input'
     && settled.attempt === 2
+    && store.listReceipts(limited.id).length === 0
 })
 
 const credless = makeTask({ intent: 'run without credentials' })
@@ -848,9 +850,10 @@ const slowElapsed = Date.now() - startedAt
 
 await check('a timed-out child is killed and classified transient', () => {
   const task = store.getTask(slow.id)
-  return slowReport.outcome === 'failed'
-    && slowReport.failure === 'transient'
-    && task.status === 'failed'
+  // Slice S-S：首次失败即耗尽预算，停在 waiting_input 问 owner。
+  return slowReport.outcome === 'needs-input'
+    && task.status === 'waiting_input'
+    && store.listReceipts(slow.id).length === 0
     && slowElapsed < 5_000
 })
 

@@ -1821,7 +1821,7 @@ await check('runWithCheckpoint nests the step and restores the outer context', a
   return inside === 'cp-1' && after === null && outside === null && currentTaskId() === null
 })
 
-await check('a transient failure requeues with backoff and is not re-claimable early', async () => {
+await check('a transient failure requeues with backoff, then parks for input once attempts run out', async () => {
   const { worker, calls } = workerFixture({
     execute: () => ({ status: 'failed', summary: 'network blip', failure: 'transient' }),
   })
@@ -1833,18 +1833,104 @@ await check('a transient failure requeues with backoff and is not re-claimable e
   const second = await worker.runOnce()
   const afterSecond = workerStore.getTask(task.id)
   const receipts = workerStore.listReceipts(task.id)
-  const events = workerStore.listEvents(task.id).map((event) => event.type)
+  const events = workerStore.listEvents(task.id)
+  const asked = events.filter((event) => event.type === 'task.input_requested')
+  // Slice S-S：重试耗尽后停在等待输入，由 owner 决定继续还是停止。
   return first.outcome === 'retried'
     && first.attempt === 1
     && afterFirst.status === 'queued'
     && afterFirst.leaseOwner === null
     && tooEarly.skipped === 'idle'
-    && second.outcome === 'failed'
-    && afterSecond.status === 'failed'
+    && second.outcome === 'needs-input'
+    && second.failure === null
+    && afterSecond.status === 'waiting_input'
     && afterSecond.attempt === 2
-    && receipts.length === 1
-    && events.includes('task.retried')
+    && afterSecond.leaseOwner === null
+    && receipts.length === 0
+    && events.some((event) => event.type === 'task.retried')
+    && events.some((event) => event.type === 'task.waiting_input')
+    && asked.length === 1
+    && asked[0].payload.question.includes('2/2')
     && calls.length === 0
+})
+
+await check('a transient failure with maxAttempts=1 parks at once and asks continue/stop', async () => {
+  const { worker } = workerFixture({
+    execute: () => ({ status: 'failed', summary: 'tool call timed out after 60s', failure: 'transient' }),
+  })
+  const task = workerStore.createTask({ intent: 'call flaky tool', riskLevel: 'R1', maxAttempts: 1 })
+  const report = await worker.runOnce()
+  const row = workerStore.getTask(task.id)
+  const asked = workerStore.listEvents(task.id)
+    .filter((event) => event.type === 'task.input_requested')
+  const question = asked[0]?.payload.question ?? ''
+  return report.outcome === 'needs-input'
+    && report.failure === null
+    && row.status === 'waiting_input'
+    && row.attempt === 1
+    && workerStore.listReceipts(task.id).length === 0
+    && asked.length === 1
+    && question.includes('继续')
+    && question.includes('停止')
+    && question.includes('临时故障/超时')
+    && question.includes('1/1')
+    && question.includes('这不算完成')
+    && question.length <= 500
+})
+
+await check('a non-retryable failure still goes terminal with a receipt instead of asking', async () => {
+  const store = createTaskStore(join(dir, 'no-retry-ask.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({ status: 'failed', summary: 'no permission', failure: 'permission_denied' }),
+  })
+  const task = store.createTask({ intent: 'denied', riskLevel: 'R1', maxAttempts: 3 })
+  const report = await worker.runOnce()
+  const row = store.getTask(task.id)
+  const receipts = store.listReceipts(task.id)
+  const asked = store.listEvents(task.id)
+    .filter((event) => event.type === 'task.input_requested')
+  store.close()
+  // 非可重试失败不给「再来一轮」的假出路，直接终态 + 回执。
+  return report.outcome === 'failed'
+    && report.failure === 'permission_denied'
+    && row.status === 'failed'
+    && row.attempt === 1
+    && receipts.length === 1
+    && asked.length === 0
+})
+
+await check('replying「继续」to a retry-exhausted task re-queues it with a fresh budget', async () => {
+  const store = createTaskStore(join(dir, 'retry-ask-continue.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({ status: 'failed', summary: 'flaky tool', failure: 'transient' }),
+  })
+  const task = store.createTask({ intent: 'retry then continue', riskLevel: 'R1', maxAttempts: 1 })
+  const first = await worker.runOnce()
+  const parked = store.getTask(task.id)
+  const input = store.enqueueInput({ taskId: task.id, inboxId: 'inbox-retry-ask' })
+  const steered = store.steerTask({ taskId: task.id, inputId: input.id, text: '继续' })
+  const again = await worker.runOnce()
+  const reParked = store.getTask(task.id)
+  store.close()
+  return first.outcome === 'needs-input'
+    && parked.status === 'waiting_input'
+    && parked.attempt === 1
+    && steered.applied === 'rerun'
+    && steered.task.status === 'queued'
+    && steered.task.attempt === 0
+    && again.outcome === 'needs-input'
+    && again.attempt === 1
+    && reParked.status === 'waiting_input'
 })
 
 await check('non-transient failures go terminal without a second attempt', async () => {

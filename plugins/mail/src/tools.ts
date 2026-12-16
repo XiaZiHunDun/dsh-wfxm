@@ -1,10 +1,12 @@
 /**
- * 邮件只读工具（J1）：`mail_search` / `mail_read`。
+ * 邮件工具（J1 / S-M1）：`mail_search` / `mail_read` / `mail_digest`（R0）、
+ * `mail_attachment`（R1：只读邮箱 + 本地落盘），以及三个带审批的写工具。
  *
- * 两个工具都是 R0、只读；模型看不到 IMAP、密码或 shell。
- * 未配置邮箱时返回可读错误，不影响其他工具。
+ * 模型看不到 IMAP、密码或 shell。未配置邮箱时返回可读错误，不影响其他工具。
  */
 
+import { mkdirSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
@@ -12,6 +14,8 @@ import {
   readArchiveFolder,
   readDraftFolderOverride,
   readMailAccount,
+  readMailAttachmentMaxBytes,
+  readMailAttachmentsDir,
   readMailSmtp,
   readSentFolderOverride,
   type MailAccount,
@@ -27,12 +31,15 @@ import {
 import {
   MailError,
   archiveMail,
+  downloadMailAttachment,
   draftMail,
   readMail,
   searchMail,
   sendMail,
   type MailArchiveRequest,
   type MailArchiveResult,
+  type MailAttachmentRequest,
+  type MailAttachmentResult,
   type MailDraftRequest,
   type MailDraftResult,
   type MailReadRequest,
@@ -53,6 +60,7 @@ export const MAIL_TOOL_RISK = {
   mail_search: 'R0',
   mail_read: 'R0',
   mail_digest: 'R0',
+  mail_attachment: 'R1',
   mail_archive: 'R2',
   mail_draft: 'R2',
   mail_send: 'R3',
@@ -104,6 +112,7 @@ export interface MailToolsDeps {
   read?: (request: MailReadRequest, options: { account: MailAccount }) => Promise<MailReadResult>
   digest?: (request: MailDigestRequest, options: { account: MailAccount }) => Promise<MailDigestResult>
   archive?: (request: MailArchiveRequest, options: { account: MailAccount }) => Promise<MailArchiveResult>
+  attachment?: (request: MailAttachmentRequest, options: { account: MailAccount }) => Promise<MailAttachmentResult>
   draft?: (request: MailDraftRequest, options: { account: MailAccount }) => Promise<MailDraftResult>
   send?: (request: MailSendRequest, options: { account: MailAccount }) => Promise<MailSendResult>
   /** Tests pin SMTP; production derives it from the account + env. */
@@ -112,6 +121,9 @@ export interface MailToolsDeps {
   approval?: () => ApprovalServiceLike | undefined
   /** Tests pin the archive folder; production reads the env. */
   archiveFolder?: () => string
+  /** Tests pin the attachments directory and size cap; production reads the env. */
+  attachmentsDir?: () => string
+  attachmentMaxBytes?: () => number
   /** Tests pin draft/sent folders; undefined lets the backend discover them. */
   draftFolder?: () => string | undefined
   sentFolder?: () => string | undefined
@@ -285,6 +297,49 @@ export function validateOutgoingArgs(args: Record<string, unknown>): MailOutgoin
   return { to, subject, body: args.body }
 }
 
+const MAX_ATTACHMENT_INDEX = 99
+const MAX_ATTACHMENT_NAME = 200
+
+/** `dir` 必须是绝对路径且无控制字符；省略时回落默认附件目录。 */
+export function resolveAttachmentDir(raw: unknown, fallback: string): string {
+  const dir = asString(raw, 'dir') ?? fallback
+  if (!isAbsolute(dir)) throw new MailError('protocol', `dir must be an absolute path, got ${dir}`)
+  if (HEADER_CONTROL.test(dir)) throw new MailError('protocol', 'dir must not contain control characters')
+  return dir
+}
+
+/** `mail_attachment` 的入参：`uid` 必填，`index` 与 `name` 二选一。 */
+export function validateAttachmentArgs(
+  args: Record<string, unknown>,
+  defaults: { dir: string; maxBytes: number },
+): MailAttachmentRequest {
+  const uid = Number(args.uid)
+  if (!Number.isInteger(uid) || uid <= 0) throw new MailError('protocol', 'uid must be a positive integer')
+  const request: MailAttachmentRequest = {
+    uid,
+    saveDir: resolveAttachmentDir(args.dir, defaults.dir),
+    maxBytes: defaults.maxBytes,
+  }
+  if (args.index !== undefined && args.index !== null) {
+    const index = Number(args.index)
+    if (!Number.isInteger(index) || index < 0 || index > MAX_ATTACHMENT_INDEX) {
+      throw new MailError('protocol', `index must be an integer between 0 and ${MAX_ATTACHMENT_INDEX}`)
+    }
+    request.index = index
+  }
+  const name = asString(args.name, 'name')
+  if (name !== undefined) {
+    if (name.length > MAX_ATTACHMENT_NAME) {
+      throw new MailError('protocol', `name must be at most ${MAX_ATTACHMENT_NAME} characters`)
+    }
+    if (request.index !== undefined && request.index !== 0) {
+      throw new MailError('protocol', 'name and index are mutually exclusive')
+    }
+    request.name = name
+  }
+  return request
+}
+
 const MESSAGE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -389,6 +444,21 @@ function renderRead(result: MailReadResult): string {
   ].join('\n')
 }
 
+const ATTACHMENT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    uid: { type: 'number', required: true },
+    name: { type: 'string', required: true },
+    path: { type: 'string', required: true },
+    sizeBytes: { type: 'number', required: true },
+  },
+} as const
+
+function renderAttachment(result: MailAttachmentResult): string {
+  return `已下载附件「${result.name}」到 ${result.path}（${result.sizeBytes} 字节）。`
+}
+
 const ARCHIVE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -466,6 +536,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
   const doSearch = deps.search ?? (async (request, options) => searchMail(request, options))
   const doRead = deps.read ?? (async (request, options) => readMail(request, options))
   const doArchive = deps.archive ?? (async (request, options) => archiveMail(request, options))
+  const doAttachment = deps.attachment ?? (async (request, options) => downloadMailAttachment(request, options))
   const doDraft = deps.draft ?? (async (request, options) => draftMail(request, options))
   const doSend = deps.send ?? (async (request, options) => sendMail(request, options))
   const smtpOf = deps.smtp ?? ((account) => {
@@ -473,6 +544,8 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     return result.ok ? { ok: true, smtp: result.smtp } : { ok: false, message: result.message }
   })
   const folderOf = deps.archiveFolder ?? (() => readArchiveFolder())
+  const attachmentsDirOf = deps.attachmentsDir ?? (() => readMailAttachmentsDir())
+  const attachmentMaxBytesOf = deps.attachmentMaxBytes ?? (() => readMailAttachmentMaxBytes())
   const draftFolderOf = deps.draftFolder ?? (() => readDraftFolderOverride())
   const sentFolderOf = deps.sentFolder ?? (() => readSentFolderOverride())
   const approverOf = deps.approval ?? (() => ctx.get?.('approval') as ApprovalServiceLike | undefined)
@@ -534,7 +607,7 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
 
   register(defineTool({
     name: 'mail_read',
-    description: 'Read one message by uid from the read-only INBOX. Body is plain text (HTML stripped) and truncated to maxChars; attachments are listed, never downloaded.',
+    description: 'Read one message by uid from the read-only INBOX. Body is plain text (HTML stripped) and truncated to maxChars; attachments are listed as metadata (name/size) only — use mail_attachment to save one.',
     parameters: {
       uid: { type: 'number', required: true, description: 'Message uid from mail_search.' },
       maxChars: { type: 'number', description: 'Body limit, 1..20000, default 4000.' },
@@ -546,6 +619,35 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
     async execute(args) {
       const request = validateReadArgs(args as Record<string, unknown>)
       return doRead(request, { account: accountOf() })
+    },
+  }))
+
+  register(defineTool({
+    name: 'mail_attachment',
+    description: 'Download one attachment from a read-only INBOX message into the local attachments directory (R1). Writes a single file only: never sends, moves, deletes or marks mail, and does not extract PDF/OCR text.',
+    parameters: {
+      uid: { type: 'number', required: true, description: 'Message uid from mail_search or mail_read.' },
+      index: { type: 'number', description: 'Attachment index as listed by mail_read, 0..99, default 0.' },
+      name: { type: 'string', description: 'Attachment file name (case-insensitive exact match); use instead of index.' },
+      dir: { type: 'string', description: 'Absolute destination directory; defaults to the configured mail attachments directory.' },
+    },
+    output: {
+      schema: ATTACHMENT_SCHEMA,
+      render: (_args, value) => [{ type: 'text', text: renderAttachment(value) }],
+    },
+    async execute(args) {
+      const request = validateAttachmentArgs(args as Record<string, unknown>, {
+        dir: attachmentsDirOf(),
+        maxBytes: attachmentMaxBytesOf(),
+      })
+      const account = accountOf()
+      try {
+        mkdirSync(request.saveDir, { recursive: true })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new MailError('config', `无法创建附件目录 ${request.saveDir}：${message}`)
+      }
+      return doAttachment(request, { account })
     },
   }))
 
@@ -681,5 +783,5 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
 
 export function apply(ctx: ContextLike): void {
   registerMailTools(ctx)
-  ctx.logger?.info?.('[mail] IMAP tools registered (mail_search, mail_read, mail_digest, mail_archive, mail_draft, mail_send)')
+  ctx.logger?.info?.('[mail] IMAP tools registered (mail_search, mail_read, mail_attachment, mail_digest, mail_archive, mail_draft, mail_send)')
 }

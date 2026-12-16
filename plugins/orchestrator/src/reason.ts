@@ -55,6 +55,25 @@ export const FRONT_DESK_REASONS = [
   'task-submit-unavailable',
   'task-cancel-unavailable',
   'task-queue-unavailable',
+  // Slice S-P: `plan.compose` 的两个降级分支。它们不是 desk 原子（不来自
+  // `matchDeskAction`），所以显式列在这里，不挤进 `DESK_KINDS`。
+  'desk:plan-compose-unavailable',
+  'desk:plan-compose-partial',
+  // Slice S-Q: 预算端口缺失时的降级 note，同样不进 `DESK_KINDS`。
+  'desk:budget-set-unavailable',
+  // Slice S-V: 喝水写入成功的 note 用能力 ID（`health.log`），与 match kind
+  // `health-water` 刻意不同；端口缺失时单独一个降级 note。
+  'desk:health-log',
+  'desk:health-log-unavailable',
+  // Slice S-X: 邮件规则同样用能力 ID（`mail.rule`）作成功 note（注意与 match kind
+  // `mail-rule-create` 不同，语料 L30 的 expect 就是这个值）；确认闭环与端口缺失
+  // 各一个独立 note。
+  'desk:mail-rule',
+  'desk:mail-rule-unavailable',
+  'desk:mail-rule-resolve',
+  // Slice S-U: 第二跳（整理查询结果）失败。第一次查询本身成功，所以不是
+  // 查询失败；它是「有数据但没能说清楚」，单独一个字面量便于对账。
+  'frontdesk-query-second-hop-invalid',
 ] as const
 
 /**
@@ -74,6 +93,19 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'todo-add': true,
   'todo-list': true,
   'todo-done': true,
+  'todo-done-text': true,
+  'todo-update': true,
+  'todo-query-old': true,
+  // Slice S-P: `plan.compose`（一条消息同时写待办 + 提醒）。
+  'plan-compose': true,
+  // Slice S-Q: `finance_budget`（本月/下月分类预算，超支由宿主巡逻提醒）。
+  'budget-set': true,
+  // Slice S-V: `health.log`（前台直接记饮水几杯）。
+  'health-water': true,
+  // Slice S-X: 邮件规则订阅（登记「关键词 → 高优先级待办 + 先问我」）。
+  'mail-rule-create': true,
+  // Slice S-X: 命中确认闭环（「确认 / 忽略 <hitId>」）。
+  'mail-rule-resolve': true,
 })
 
 /** Local read-only checks (`quick-answer.ts`): `<kind>` of `quick-answer:<kind>`. */
@@ -94,6 +126,9 @@ export const DECISION_ACTIONS = closedFamily<Decision['action']>({
   attach: true,
   ignore: true,
   stop: true,
+  // Slice S-U: 第 8 个可选动作；它的成功路径不走 `decision:<action>`，
+  // 但契约成员必须在这里穷举，否则编译期就会漏掉。
+  query: true,
 })
 
 /** Bypass targets ① may resolve before the front desk: `<kind>` of `target:<kind>`. */
@@ -132,6 +167,11 @@ export const OPEN_REASON_FAMILIES: readonly string[] = [
   'ignored:',
   'risk-escalated:',
   'suggestion:',
+  // Slice S-U: 只读查询的四种结局，后缀是工具名（开放族，白名单扩容不用改词表）。
+  'frontdesk-query:',
+  'frontdesk-query-empty:',
+  'frontdesk-query-unavailable:',
+  'frontdesk-query-failed:',
 ]
 
 export type FrontDeskReason =
@@ -144,6 +184,10 @@ export type FrontDeskReason =
   | `ignored:${string}`
   | `risk-escalated:${string}`
   | `suggestion:${string}`
+  | `frontdesk-query:${string}`
+  | `frontdesk-query-empty:${string}`
+  | `frontdesk-query-unavailable:${string}`
+  | `frontdesk-query-failed:${string}`
 
 export const deskReason = (kind: DeskMatch['kind']): FrontDeskReason => `desk:${kind}`
 
@@ -160,6 +204,19 @@ export const degradedReason = (detail: string): FrontDeskReason => `orchestrator
 /** `ignore` without a model-supplied reason is still one auditable value. */
 export const ignoredReason = (reason?: string): FrontDeskReason =>
   reason === undefined ? 'ignored' : `ignored:${reason}`
+
+/** Slice S-U: 查询成功（`rows > 0`）。 */
+export const queryReason = (tool: string): FrontDeskReason => `frontdesk-query:${tool}`
+
+/** Slice S-U: 查询成功但结果是空的（照着「没查到」回答，不编造）。 */
+export const queryEmptyReason = (tool: string): FrontDeskReason => `frontdesk-query-empty:${tool}`
+
+/** Slice S-U: 端口没挂 / 工具不在白名单。 */
+export const queryUnavailableReason = (tool: string): FrontDeskReason =>
+  `frontdesk-query-unavailable:${tool}`
+
+/** Slice S-U: 端口 `ok:false` / 抛错 / 超时。 */
+export const queryFailedReason = (tool: string): FrontDeskReason => `frontdesk-query-failed:${tool}`
 
 export function isFrontDeskReason(value: string): value is FrontDeskReason {
   if ((FRONT_DESK_REASONS as readonly string[]).includes(value)) return true

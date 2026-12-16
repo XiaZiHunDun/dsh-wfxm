@@ -33,6 +33,8 @@ import {
   createCalendarReminderPatrol,
   createCalendarStore,
   renderCalendarView,
+  shanghaiMidnight,
+  todayInShanghai,
   viewCalendar,
 } from '@dsh-wfxm/calendar'
 import {
@@ -61,7 +63,10 @@ import {
   buildMailDigest,
   buildTodoExtractionPrompt,
   countMailFolder,
+  createMailRulePatrol,
+  createMailRuleStore,
   isAutomatedSender,
+  lookupMail,
   parseDigestEnv,
   parseMailTodos,
   readArchiveFolder,
@@ -74,7 +79,13 @@ import {
 } from '@dsh-wfxm/mail'
 import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn, recallFacts } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
+// Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
+import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
+// Slice S-U: 只读查询层直连本地账本/清单，不经过任务层。
+import { createHealthStore, createHealthWaterPort, summarizeHealth, validateSummaryArgs } from '@dsh-wfxm/health'
+import { createHomeStore, listPantry, validateListPantryArgs } from '@dsh-wfxm/home'
 import {
+  FRONT_DESK_QUERY_TOOLS,
   createDecisionRunner,
   createOrchestratorForeground,
   listPromptAssets,
@@ -181,6 +192,144 @@ function log(step, detail) {
   console.log(`[${new Date().toISOString()}] ${step}${text}`)
 }
 
+/** Slice S-U: 结果 JSON 上限；超出就按列表对半裁并标 `truncated`。 */
+const QUERY_JSON_MAX_BYTES = 8 * 1024
+const QUERY_MAX_EVENTS = 30
+const QUERY_MAX_GROUPS = 31
+const QUERY_MAX_PANTRY = 50
+const QUERY_DAY_MS = 86_400_000
+/** Slice S-Z: 邮件只读查询的上限（与提示词里写给模型的口径一致）。 */
+const MAIL_LOOKUP_LIMIT = 3
+const MAIL_LOOKUP_CHARS = 1200
+const MAIL_LOOKUP_DEFAULT_DAYS = 7
+
+/** 上海（固定 UTC+8）今天往前 `days` 天，返回 `YYYY-MM-DD`。 */
+function shanghaiDaysAgo(now, days) {
+  return new Date(now.getTime() + 8 * 3_600_000 - days * QUERY_DAY_MS).toISOString().slice(0, 10)
+}
+
+/** 裁到 8 KiB 以内：只按顶层列表字段对半裁，标 `truncated`，`rows` 始终是真实条数。 */
+function fitQueryResult(tool, payload) {
+  let current = payload.data
+  let text = JSON.stringify(current)
+  while (Buffer.byteLength(text, 'utf8') > QUERY_JSON_MAX_BYTES) {
+    const listKey = ['events', 'groups', 'items', 'projects']
+      .find((key) => Array.isArray(current?.[key]) && current[key].length > 0)
+    if (listKey === undefined) {
+      current = { truncated: true, rows: payload.rows }
+      break
+    }
+    current = {
+      ...current,
+      [listKey]: current[listKey].slice(0, Math.floor(current[listKey].length / 2)),
+      truncated: true,
+    }
+    text = JSON.stringify(current)
+  }
+  return {
+    ok: true,
+    tool,
+    rows: payload.rows,
+    data: current,
+    ...payload.evidenceRef === undefined ? {} : { evidenceRef: payload.evidenceRef },
+  }
+}
+
+/**
+ * Slice S-U（docs/34 §四 `frontdesk.query-tier`）：前台只读查询端口。
+ *
+ * 只调包内已导出的校验器 / 读方法（`validateReportArgs` + `buildReport`、
+ * `validateSummaryArgs` + `summarizeHealth`、`validateListPantryArgs` +
+ * `listPantry`、`lookupMail`），不在组合根重写业务规则。任何参数、存储或
+ * 邮箱配置错误都返回 `ok:false`，由前台统一回「没拿到数据」，不抛、不建任务。
+ *
+ * Slice S-Z：`mail_lookup` 走 `@dsh-wfxm/mail` 的只读 `lookup` 动作——一次 IMAP
+ * 登录里搜索 + 读前 3 封正文（≤1200 字/封），不发送、不删除、不标已读。
+ */
+function createFrontDeskQueries({ calendarStore, financeStore, healthStore, homeStore, now }) {
+  const handlers = {
+    calendar_events(args) {
+      const from = typeof args.from === 'string' ? args.from : todayInShanghai(now())
+      const days = typeof args.days === 'number' ? args.days : 7
+      const startMs = shanghaiMidnight(from)
+      const events = calendarStore
+        .listEvents({ startMs, endMs: startMs + days * QUERY_DAY_MS })
+        .slice(0, QUERY_MAX_EVENTS)
+        .map((event) => ({
+          summary: event.summary,
+          start: event.startAt,
+          end: event.endAt,
+          ...event.location === '' ? {} : { location: event.location },
+        }))
+      return { rows: events.length, data: { from, days, events }, evidenceRef: `query:calendar_events:${from}` }
+    },
+    finance_report(args) {
+      const request = validateReportArgs(args, now())
+      const report = buildReport(request, { store: financeStore })
+      return {
+        rows: report.count,
+        data: { ...report, groups: report.groups.slice(0, QUERY_MAX_GROUPS) },
+        evidenceRef: `query:finance_report:${report.from}~${report.to}`,
+      }
+    },
+    health_summary(args) {
+      const request = validateSummaryArgs(args)
+      const summary = summarizeHealth(request, { store: healthStore, now: () => now() })
+      return { rows: summary.records, data: summary, evidenceRef: `query:health_summary:${summary.from}~${summary.to}` }
+    },
+    pantry_list(args) {
+      const request = validateListPantryArgs(args)
+      const pantry = listPantry(request, { store: homeStore, now: () => now() })
+      return {
+        rows: pantry.items.length,
+        data: { today: pantry.today, items: pantry.items.slice(0, QUERY_MAX_PANTRY) },
+        evidenceRef: `query:pantry_list:${pantry.today}`,
+      }
+    },
+    async mail_lookup(args) {
+      // Slice S-Z：邮箱没配置就说「没接上」，不把它吞成空结果。
+      const account = readMailAccount()
+      if (!account.ok) return { ok: false, tool: 'mail_lookup', rows: 0, error: 'mail-config' }
+      const query = typeof args.query === 'string' ? args.query.trim() : ''
+      // `days` 已在白名单层换算成 `since`；没给天窗口就按提示词承诺的 7 天。
+      const since = typeof args.since === 'string'
+        ? args.since
+        : shanghaiDaysAgo(now(), MAIL_LOOKUP_DEFAULT_DAYS - 1)
+      // 一次 IMAP 登录里搜索 + 读前 3 封；只读，不发、不删、不标已读。
+      const found = await lookupMail(
+        { query, since, limit: MAIL_LOOKUP_LIMIT, maxChars: MAIL_LOOKUP_CHARS },
+        { account: account.account },
+      )
+      return {
+        rows: found.items.length,
+        data: {
+          query: found.query,
+          total: found.total,
+          scanned: found.scanned,
+          skipped: found.skipped,
+          items: found.items,
+        },
+        evidenceRef: 'query:mail_lookup',
+      }
+    },
+  }
+
+  return {
+    async run(tool, args) {
+      const handler = handlers[tool]
+      if (handler === undefined) return { ok: false, tool, rows: 0, error: `unknown-tool:${tool}` }
+      try {
+        const payload = await handler(args ?? {})
+        // 端口自带失败结果（例如邮箱未配置）：原样交给前台，不包装成成功。
+        if (payload?.ok === false) return payload
+        return fitQueryResult(tool, payload)
+      } catch (error) {
+        return { ok: false, tool, rows: 0, error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }
+}
+
 /**
  * `systemctl show -p ActiveEnterTimestamp` prints `Fri 2026-11-13 16:41:14 CST`.
  * systemd 249 has no `--timestamp=unix`, so strip the weekday/zone and parse the
@@ -251,6 +400,15 @@ async function main() {
   let patrol = null
   let calendarStore = null
   let calendarReminder = null
+  // Slice S-Q: 预算与账本共用 `config.dbPath`；超支提醒单独一个巡逻。
+  let financeStore = null
+  let budgetReminder = null
+  // Slice S-U: 健康汇总与生活清单同样只读这两份本地库（与任务层同库不同表）。
+  let healthStore = null
+  let homeStore = null
+  // Slice S-X: 邮件规则订阅（`mail_rules` / `mail_rule_hits`，同库不同模块）。
+  let mailRuleStore = null
+  let mailRulePatrol = null
   let capabilityApprovalTimer = null
   let stopping = false
   let seq = 0
@@ -440,6 +598,13 @@ async function main() {
         // 并把库路径传给 worker，保证工具写入与这里读到的是同一份数据。
         process.env.DSH_WFXM_DB ??= config.dbPath
         calendarStore = createCalendarStore(config.dbPath)
+        // Slice S-Q: 预算与账本同库；前台写预算、巡逻读超支，都走这一份 store。
+        financeStore = createFinanceStore(config.dbPath)
+        // Slice S-U: 健康汇总与生活清单的只读端口共用这两个 store（迁移在包内）。
+        healthStore = createHealthStore(config.dbPath)
+        homeStore = createHomeStore(config.dbPath)
+        // Slice S-X: 邮件规则同库；前台登记、巡逻读命中，都走这一份 store。
+        mailRuleStore = createMailRuleStore(config.dbPath)
         // docs/25 I-5c: a capability card is decided by the same `approvals`
         // store, but its effect is an install, not a task resume. Best-effort:
         // the approval is already recorded when this runs.
@@ -489,6 +654,9 @@ async function main() {
           admission,
           mailDigest,
           reminders: stores.reminders,
+          // Slice S-R：条件提醒「那时在开会就顺延」在宿主点火时判定。
+          // 同一份日历正本（上面已初始化），只看该时刻是否落在一个日程里。
+          calendarBusyAt: (ms) => calendarStore.listEvents({ startMs: ms, endMs: ms + 1 }).length > 0,
           changes: stores.changes,
           // P2-2: `/eval` 落库；`/eval run l2` 只有开发机设置了 AGENT_EVAL_ROOT 才可用。
           eval: {
@@ -641,6 +809,14 @@ async function main() {
             if (frontdeskMediaTools) {
               log('front:media', 'image_understand / image_generate enabled (outbox delivery)')
             }
+            // Slice S-U: 只读查询层。白名单为空 = 这个部署不教 `query`
+            // （`DSH_WFXM_FRONTDESK_QUERY=0`），端口也就不必构造。
+            const queryTools = config.frontdeskQuery ? [...FRONT_DESK_QUERY_TOOLS] : []
+            if (queryTools.length > 0) {
+              log('front:query', `read-only query tools enabled: ${queryTools.join(' / ')}`)
+            } else {
+              log('front:query', 'disabled (DSH_WFXM_FRONTDESK_QUERY=off)')
+            }
             decideRunner = runner
             void runner
               .warm()
@@ -726,6 +902,52 @@ async function main() {
               reminders: createReminderPort(stores.reminders),
               // Slice BY (J5): 待办同样只写本模块的表，不建任务。
               todos: createTodoPort(stores.todos),
+              // Slice S-Q: 预算只写本地 `finance_budgets`，超支由巡逻另发提醒。
+              budgets: createBudgetPort(financeStore),
+              // Slice S-V: 喝水在前台直接落一条健康记录（R1 本地写，不建任务）。
+              health: createHealthWaterPort(healthStore),
+              // Slice S-X: 邮件规则只写本地两表；「确认」才用待办 store 建一条
+              // `priority: 1`（高）的待办，忽略只标记。
+              mailRules: {
+                create(input) {
+                  const rule = mailRuleStore.createRule(input)
+                  return { ruleId: rule.id, keyword: rule.keyword, priority: rule.priority }
+                },
+                resolve({ hitId, decision, threadId, ownerId }) {
+                  const hit = mailRuleStore.getHit(hitId)
+                  if (hit === null || hit.status !== 'pending') {
+                    throw new Error(`mail rule hit ${hitId} is ${hit === null ? 'missing' : hit.status}`)
+                  }
+                  if (decision === 'ignore') {
+                    mailRuleStore.resolveHit(hitId, 'ignored')
+                    return { hitId, subject: hit.subject }
+                  }
+                  // 先建待办再标记：建失败时命中仍是 pending，owner 可以重发同一条确认。
+                  const todo = stores.todos.create({
+                    ownerId,
+                    threadId,
+                    text: `处理邮件：${hit.subject}`,
+                    priority: 1,
+                  })
+                  mailRuleStore.resolveHit(hitId, 'confirmed')
+                  log('mail:rules', `confirmed ${hitId} (todo=${todo.id})`)
+                  return { hitId, subject: hit.subject, todoId: todo.id }
+                },
+              },
+              // Slice S-U: 单跳只读查询；端口缺失时前台回「这项查询需要 X 能力，
+              // 现在还没接上」，不建任务、不审批、不编数据。
+              ...queryTools.length === 0
+                ? {}
+                : {
+                    queries: createFrontDeskQueries({
+                      calendarStore,
+                      financeStore,
+                      healthStore,
+                      homeStore,
+                      now: () => new Date(),
+                    }),
+                  },
+              queryTools,
               // Slice S-E (docs/33 §4.5): 记忆只读注入 —— 每轮检索一次，
               // 带来源与日期；管家永不写记忆，写入属任务层 memory_write。
               memory: (query, projectId) => recallFacts(stores.memory, { text: query, projectId, limit: 5 })
@@ -942,6 +1164,8 @@ async function main() {
   host.start()
   startPatrol()
   startCalendarReminders()
+  startBudgetReminders()
+  startMailRulePatrol()
   startCapabilityApprovalScan()
   log('ready', { pid: process.pid, channel: config.channel })
 
@@ -1025,6 +1249,93 @@ async function main() {
       log('calendar:reminder', `enabled (lead=${leadMinutes}m, every=${intervalMs / 1000}s)`)
     } catch (error) {
       log('calendar:reminder:warn', `failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * Slice S-Q: 超支提醒。小时级扫描本地 `finance_budgets`，超支且还没提醒过的
+   * 推一条（与账本同一库）；`DSH_WFXM_BUDGET_REMINDER_INTERVAL_SECONDS=0` 可关闭。
+   */
+  function startBudgetReminders() {
+    const intervalSeconds = Number(process.env.DSH_WFXM_BUDGET_REMINDER_INTERVAL_SECONDS ?? 3600)
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      log('budget:reminder', 'disabled (DSH_WFXM_BUDGET_REMINDER_INTERVAL_SECONDS=0)')
+      return
+    }
+    const intervalMs = intervalSeconds * 1000
+    try {
+      budgetReminder = createBudgetReminderPatrol({
+        store: financeStore,
+        gateway: host.stores.gateway,
+        intervalMs,
+        logger: {
+          info: (message) => log('budget:reminder', message),
+          warn: (message) => log('budget:reminder:warn', message),
+        },
+      })
+      budgetReminder.start()
+      log('budget:reminder', `enabled (every=${intervalMs / 1000}s)`)
+    } catch (error) {
+      log('budget:reminder:warn', `failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * Slice S-X: 邮件规则巡检。15 分钟一轮，只扫最近 24 小时、最多 10 封，
+   * 逐封读正文（≤2000 字）做关键词匹配；命中只入队一条询问（带 hitId），
+   * **不直接建待办**。`DSH_WFXM_MAIL_RULE_INTERVAL_SECONDS=0` 可关闭。
+   */
+  function startMailRulePatrol() {
+    const intervalSeconds = Number(process.env.DSH_WFXM_MAIL_RULE_INTERVAL_SECONDS ?? 900)
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      log('mail:rules', 'disabled (DSH_WFXM_MAIL_RULE_INTERVAL_SECONDS=0)')
+      return
+    }
+    const account = readMailAccount()
+    if (!account.ok) {
+      log('mail:rules', 'disabled (mail not configured)')
+      return
+    }
+    const intervalMs = intervalSeconds * 1000
+    try {
+      mailRulePatrol = createMailRulePatrol({
+        store: mailRuleStore,
+        gateway: host.stores.gateway,
+        intervalMs,
+        search: async ({ keyword, hours, limit }) => {
+          const since = new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, 10)
+          const found = await searchMail({ since, limit }, { account: account.account })
+          // 中文不靠 IMAP 服务端搜索：取回候选后本地读正文做大小写不敏感匹配。
+          const needle = keyword.toLowerCase()
+          const hits = []
+          for (const message of found.messages.slice(0, limit)) {
+            try {
+              const body = await readMail(
+                { uid: message.uid, maxChars: 2_000 },
+                { account: account.account },
+              )
+              const haystack = `${body.subject}\n${body.text}`.toLowerCase()
+              if (!haystack.includes(needle)) continue
+              hits.push({
+                uid: message.uid,
+                subject: body.subject === '' ? message.subject : body.subject,
+                from: body.from === '' ? message.from : body.from,
+              })
+            } catch (error) {
+              log('mail:rules:warn', `read uid=${message.uid} failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
+          return hits
+        },
+        logger: {
+          info: (message) => log('mail:rules', message),
+          warn: (message) => log('mail:rules:warn', message),
+        },
+      })
+      mailRulePatrol.start()
+      log('mail:rules', `enabled (every=${intervalMs / 1000}s)`)
+    } catch (error) {
+      log('mail:rules:warn', `failed to start: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -1585,6 +1896,16 @@ async function main() {
       log('shutdown:warn', `calendar reminder stop failed: ${error instanceof Error ? error.message : String(error)}`)
     }
     try {
+      budgetReminder?.stop()
+    } catch (error) {
+      log('shutdown:warn', `budget reminder stop failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      mailRulePatrol?.stop()
+    } catch (error) {
+      log('shutdown:warn', `mail rule patrol stop failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
       patrol?.stop()
     } catch (error) {
       log('shutdown:warn', `patrol close failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1602,6 +1923,10 @@ async function main() {
       stores?.changes.close()
       stores?.eval.close()
       calendarStore?.close()
+      financeStore?.close()
+      healthStore?.close()
+      homeStore?.close()
+      mailRuleStore?.close()
     } catch (error) {
       log('shutdown:warn', `close failed: ${error instanceof Error ? error.message : String(error)}`)
     }

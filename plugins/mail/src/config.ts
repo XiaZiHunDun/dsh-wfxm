@@ -48,6 +48,40 @@ export function readSentFolderOverride(env: NodeJS.ProcessEnv = process.env): st
   return raw === undefined || raw === '' ? undefined : raw
 }
 
+/** 附件落盘目录的兜底值（未设置 `DSH_WFXM_DATA_DIR` 时）。 */
+export const DEFAULT_MAIL_ATTACHMENTS_DIR = '/var/lib/dsh-wfxm/mail-attachments'
+
+/** 单个附件默认上限 10 MiB，硬上限 25 MiB。 */
+export const DEFAULT_MAIL_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+export const MAX_MAIL_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
+export const MIN_MAIL_ATTACHMENT_MAX_BYTES = 1024
+
+/**
+ * `DSH_WFXM_MAIL_ATTACHMENTS_DIR` → `<DSH_WFXM_DATA_DIR>/mail-attachments`
+ * → `/var/lib/dsh-wfxm/mail-attachments`。与飞书附件的 `attachments/` 分开，
+ * 避免邮件附件混进渠道文件目录。
+ */
+export function readMailAttachmentsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.DSH_WFXM_MAIL_ATTACHMENTS_DIR?.trim()
+  if (explicit !== undefined && explicit !== '') return explicit
+  const dataDir = env.DSH_WFXM_DATA_DIR?.trim()
+  if (dataDir !== undefined && dataDir !== '') return join(dataDir, 'mail-attachments')
+  return DEFAULT_MAIL_ATTACHMENTS_DIR
+}
+
+/** 非法值（非整数、越界）静默回落默认，不让一个环境变量把下载掐死。 */
+export function readMailAttachmentMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DSH_WFXM_MAIL_ATTACHMENT_MAX_BYTES?.trim()
+  if (raw === undefined || raw === '') return DEFAULT_MAIL_ATTACHMENT_MAX_BYTES
+  const value = Number(raw)
+  if (!Number.isInteger(value)
+    || value < MIN_MAIL_ATTACHMENT_MAX_BYTES
+    || value > MAX_MAIL_ATTACHMENT_MAX_BYTES) {
+    return DEFAULT_MAIL_ATTACHMENT_MAX_BYTES
+  }
+  return value
+}
+
 export interface MailSmtp {
   host: string
   port: number

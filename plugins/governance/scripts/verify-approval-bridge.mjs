@@ -80,11 +80,20 @@ check('calendar_create is allowed once by the task-level approval', create === '
 const update = await answer({ toolName: 'calendar_update', arguments: {} }, passThrough)
 check('calendar_update is allowed once by the task-level approval', update === 'allowed-once' && delegated === 1, String(update))
 
+const shift = await answer({ toolName: 'calendar_shift', arguments: {} }, passThrough)
+check('calendar_shift is allowed once by the task-level approval', shift === 'allowed-once' && delegated === 1, String(shift))
+
 const readCalendar = await answer({ toolName: 'calendar_events', arguments: {} }, passThrough)
 check('calendar_events still falls through (read-only)', readCalendar === 'denied' && delegated === 2, String(readCalendar))
 
+const findSlot = await answer({ toolName: 'calendar_find_slot', arguments: {} }, passThrough)
+check('calendar_find_slot still falls through (read-only)', findSlot === 'denied' && delegated === 3, String(findSlot))
+
+const plan = await answer({ toolName: 'calendar_plan', arguments: {} }, passThrough)
+check('calendar_plan still falls through (read-only)', plan === 'denied' && delegated === 4, String(plan))
+
 const search = await answer({ toolName: 'mail_search', arguments: {} }, passThrough)
-check('mail_search still falls through', search === 'denied' && delegated === 3, String(search))
+check('mail_search still falls through', search === 'denied' && delegated === 5, String(search))
 
 // ---- R1 / 无任务：不注册，闸门保持原样 ---------------------------------------
 

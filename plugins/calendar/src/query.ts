@@ -12,9 +12,18 @@ import type { CalendarStore, StoredCalendarEvent } from './store.js'
 export const MAX_SUMMARY = 200
 export const MAX_DESCRIPTION = 2_000
 export const MAX_VIEW_DAYS = 31
+/** 找空档/排程的单段时长与网格（分钟）。 */
+export const MIN_SLOT_MINUTES = 15
+export const MAX_SLOT_MINUTES = 480
+export const SLOT_GRID_MINUTES = 30
+export const MAX_SLOTS = 10
+export const MAX_PLAN_ITEMS = 5
+export const MAX_SHIFT_EVENTS = 20
+export const MAX_SHIFT_MINUTES = 1_440
 const DAY_MS = 86_400_000
+const MINUTE_MS = 60_000
 
-export type CalendarErrorCode = 'protocol' | 'approval' | 'calendar-store' | 'not-found'
+export type CalendarErrorCode = 'protocol' | 'approval' | 'calendar-store' | 'not-found' | 'conflict'
 
 export class CalendarError extends Error {
   readonly code: CalendarErrorCode
@@ -53,6 +62,79 @@ export interface CalendarUpdateRequest {
   end?: string
   description?: string
   location?: string
+}
+
+export type CalendarSlotPrefer = 'morning' | 'afternoon' | 'evening'
+
+export interface CalendarSlot {
+  startMs: number
+  endMs: number
+}
+
+export interface CalendarFindSlotRequest {
+  from?: string
+  days: number
+  durationMinutes: number
+  prefer?: CalendarSlotPrefer
+  maxResults: number
+}
+
+export interface CalendarFindSlotResult {
+  from: string
+  days: number
+  durationMinutes: number
+  slots: CalendarSlot[]
+}
+
+export interface CalendarShiftRequest {
+  from?: string
+  days?: number
+  /** 明确点名的日程；给了就不再按窗口选。 */
+  eventIds?: string[]
+  deltaMinutes: number
+  dryRun: boolean
+}
+
+export interface CalendarShiftChange {
+  eventId: string
+  summary: string
+  oldStartMs: number
+  oldEndMs: number
+  newStartMs: number
+  newEndMs: number
+}
+
+export interface CalendarShiftConflict {
+  eventId: string
+  summary: string
+  startMs: number
+  endMs: number
+}
+
+export interface CalendarShiftResult {
+  dryRun: boolean
+  deltaMinutes: number
+  changes: CalendarShiftChange[]
+  conflicts: CalendarShiftConflict[]
+}
+
+export interface CalendarPlanItemRequest {
+  summary: string
+  durationMinutes: number
+  gapMinutes?: number
+}
+
+export interface CalendarPlanRequest {
+  from?: string
+  days: number
+  items: CalendarPlanItemRequest[]
+}
+
+export interface CalendarPlanResult {
+  from: string
+  days: number
+  scheduled: Array<{ summary: string; startMs: number; endMs: number }>
+  unscheduled: Array<{ summary: string; reason: string }>
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -111,6 +193,110 @@ export function validateViewArgs(args: Record<string, unknown>): CalendarViewReq
   const from = text(args.from, 'from', 10)
   if (!isIsoDate(from)) protocol('from 必须是 YYYY-MM-DD')
   return { days, from }
+}
+
+function integerIn(value: unknown, field: string, min: number, max: number): number {
+  const raw = Number(value)
+  if (!Number.isInteger(raw) || raw < min || raw > max) protocol(`${field} 必须是 ${min}..${max} 的整数`)
+  return raw
+}
+
+function isoDateArg(value: unknown, field: string): string {
+  const raw = text(value, field, 10)
+  if (!isIsoDate(raw)) protocol(`${field} 必须是 YYYY-MM-DD`)
+  return raw
+}
+
+function enumArg<T extends string>(value: unknown, field: string, allowed: readonly T[]): T | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || !allowed.includes(value as T)) {
+    protocol(`${field} 只能是 ${allowed.join(' / ')}`)
+  }
+  return value as T
+}
+
+/** `calendar_find_slot` 参数：窗口 + 单段时长（必填）+ 偏好时段。 */
+export function validateFindSlotArgs(args: Record<string, unknown>): CalendarFindSlotRequest {
+  const days = args.days === undefined || args.days === null
+    ? 7
+    : integerIn(args.days, 'days', 1, MAX_VIEW_DAYS)
+  const durationMinutes = integerIn(args.durationMinutes, 'durationMinutes', MIN_SLOT_MINUTES, MAX_SLOT_MINUTES)
+  const maxResults = args.maxResults === undefined || args.maxResults === null
+    ? 3
+    : integerIn(args.maxResults, 'maxResults', 1, MAX_SLOTS)
+  const from = args.from === undefined || args.from === null ? undefined : isoDateArg(args.from, 'from')
+  const prefer = enumArg(args.prefer, 'prefer', ['morning', 'afternoon', 'evening'] as const)
+  return {
+    days,
+    durationMinutes,
+    maxResults,
+    ...from === undefined ? {} : { from },
+    ...prefer === undefined ? {} : { prefer },
+  }
+}
+
+/** `calendar_shift` 参数：平移量必填且非零；有名单位置就不按窗口选。 */
+export function validateShiftArgs(args: Record<string, unknown>): CalendarShiftRequest {
+  const deltaMinutes = args.deltaMinutes
+  if (
+    typeof deltaMinutes !== 'number' || !Number.isInteger(deltaMinutes)
+    || deltaMinutes === 0 || Math.abs(deltaMinutes) > MAX_SHIFT_MINUTES
+  ) {
+    protocol(`deltaMinutes 必须是 ±1..${MAX_SHIFT_MINUTES} 的整数（负数表示提前）`)
+  }
+  let eventIds: string[] | undefined
+  if (args.eventIds !== undefined && args.eventIds !== null) {
+    if (!Array.isArray(args.eventIds)) protocol('eventIds 必须是字符串数组')
+    const ids = args.eventIds.map((entry) => text(entry, 'eventIds', MAX_SUMMARY))
+    if (ids.length === 0 || ids.length > MAX_SHIFT_EVENTS) {
+      protocol(`eventIds 需要 1..${MAX_SHIFT_EVENTS} 个`)
+    }
+    if (new Set(ids).size !== ids.length) protocol('eventIds 不能重复')
+    eventIds = ids
+  }
+  const from = args.from === undefined || args.from === null ? undefined : isoDateArg(args.from, 'from')
+  const days = args.days === undefined || args.days === null
+    ? 1
+    : integerIn(args.days, 'days', 1, MAX_VIEW_DAYS)
+  if (args.dryRun !== undefined && args.dryRun !== null && typeof args.dryRun !== 'boolean') {
+    protocol('dryRun 必须是布尔值')
+  }
+  const dryRun = args.dryRun === true
+  return {
+    deltaMinutes,
+    days,
+    dryRun,
+    ...eventIds === undefined ? {} : { eventIds },
+    ...from === undefined ? {} : { from },
+  }
+}
+
+/** `calendar_plan` 参数：1..5 个待排项，每项标题 + 时长（+ 间隔）。 */
+export function validatePlanArgs(args: Record<string, unknown>): CalendarPlanRequest {
+  const from = args.from === undefined || args.from === null ? undefined : isoDateArg(args.from, 'from')
+  const days = args.days === undefined || args.days === null
+    ? 7
+    : integerIn(args.days, 'days', 1, MAX_VIEW_DAYS)
+  if (!Array.isArray(args.items) || args.items.length === 0 || args.items.length > MAX_PLAN_ITEMS) {
+    protocol(`items 需要 1..${MAX_PLAN_ITEMS} 项`)
+  }
+  const items = args.items.map((entry): CalendarPlanItemRequest => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      protocol('items 的每一项必须是对象')
+    }
+    const raw = entry as Record<string, unknown>
+    const summary = text(raw.summary, 'items.summary', MAX_SUMMARY)
+    const durationMinutes = integerIn(raw.durationMinutes, 'items.durationMinutes', MIN_SLOT_MINUTES, MAX_SLOT_MINUTES)
+    const gapMinutes = raw.gapMinutes === undefined || raw.gapMinutes === null
+      ? undefined
+      : integerIn(raw.gapMinutes, 'items.gapMinutes', 0, 120)
+    return {
+      summary,
+      durationMinutes,
+      ...gapMinutes === undefined ? {} : { gapMinutes },
+    }
+  })
+  return { days, items, ...from === undefined ? {} : { from } }
 }
 
 /** `calendar_create` 参数：标题、开始、结束必填；结束必须晚于开始。 */
@@ -197,6 +383,214 @@ export function updateCalendarEvent(
     throw new CalendarError('not-found', `找不到日程 ${request.eventId}`)
   }
   return updated
+}
+
+interface Interval {
+  startMs: number
+  endMs: number
+}
+
+function windowHours(prefer: CalendarSlotPrefer | undefined): { startHour: number; endHour: number } {
+  if (prefer === 'morning') return { startHour: 9, endHour: 12 }
+  if (prefer === 'afternoon') return { startHour: 13, endHour: 18 }
+  if (prefer === 'evening') return { startHour: 18, endHour: 21 }
+  return { startHour: 9, endHour: 21 }
+}
+
+function dayStarts(from: string, days: number): number[] {
+  const startMs = shanghaiMidnight(from)
+  return Array.from({ length: days }, (_unused, index) => startMs + index * DAY_MS)
+}
+
+function windowAt(dayStartMs: number, prefer: CalendarSlotPrefer | undefined): Interval {
+  const { startHour, endHour } = windowHours(prefer)
+  return {
+    startMs: dayStartMs + startHour * 60 * MINUTE_MS,
+    endMs: dayStartMs + endHour * 60 * MINUTE_MS,
+  }
+}
+
+function overlapsInterval(startMs: number, endMs: number, other: Interval): boolean {
+  return startMs < other.endMs && endMs > other.startMs
+}
+
+/**
+ * 30 分钟网格上找不冲突的空档；命中后从该段结束继续往后找，
+ * 因此结果互不重叠，可直接展示成"N 个可选时段"。
+ */
+function freeSlots(
+  windows: Interval[],
+  busy: Interval[],
+  durationMs: number,
+  notBeforeMs: number,
+  maxResults: number,
+): CalendarSlot[] {
+  const slots: CalendarSlot[] = []
+  for (const window of windows) {
+    let start = window.startMs
+    while (start + durationMs <= window.endMs && slots.length < maxResults) {
+      if (start >= notBeforeMs) {
+        const end = start + durationMs
+        if (!busy.some((interval) => overlapsInterval(start, end, interval))) {
+          slots.push({ startMs: start, endMs: end })
+          start = end
+          continue
+        }
+      }
+      start += SLOT_GRID_MINUTES * MINUTE_MS
+    }
+    if (slots.length >= maxResults) break
+  }
+  return slots
+}
+
+function busyInRange(store: CalendarStore, range: Interval): Interval[] {
+  return store.listEvents({ startMs: range.startMs, endMs: range.endMs })
+    .map((event) => ({ startMs: event.startMs, endMs: event.endMs }))
+}
+
+/** `calendar_find_slot`：窗口内与现有日程不重叠、且不在过去的空档。只读。 */
+export function findSlots(
+  request: CalendarFindSlotRequest,
+  deps: { store: CalendarStore; now?: () => Date },
+): CalendarFindSlotResult {
+  const now = deps.now?.() ?? new Date()
+  const from = request.from ?? todayInShanghai(now)
+  const windows = dayStarts(from, request.days).map((dayStart) => windowAt(dayStart, request.prefer))
+  const range: Interval = {
+    startMs: windows[0].startMs,
+    endMs: windows[windows.length - 1].endMs,
+  }
+  return {
+    from,
+    days: request.days,
+    durationMinutes: request.durationMinutes,
+    slots: freeSlots(
+      windows,
+      busyInRange(deps.store, range),
+      request.durationMinutes * MINUTE_MS,
+      now.getTime(),
+      request.maxResults,
+    ),
+  }
+}
+
+/**
+ * `calendar_plan`：按顺序给每项找第一个空档，`gapMinutes` 是该项之后的间隔
+ * （如健身后留出洗漱时间）。只读：不写库，确认后由调用方用 `calendar_create` 落库。
+ */
+export function planCalendar(
+  request: CalendarPlanRequest,
+  deps: { store: CalendarStore; now?: () => Date },
+): CalendarPlanResult {
+  const now = deps.now?.() ?? new Date()
+  const from = request.from ?? todayInShanghai(now)
+  const windows = dayStarts(from, request.days).map((dayStart) => windowAt(dayStart, undefined))
+  const range: Interval = {
+    startMs: windows[0].startMs,
+    endMs: windows[windows.length - 1].endMs,
+  }
+  const busy = busyInRange(deps.store, range)
+  const scheduled: CalendarPlanResult['scheduled'] = []
+  const unscheduled: CalendarPlanResult['unscheduled'] = []
+  let notBeforeMs = now.getTime()
+  for (const item of request.items) {
+    const slot = freeSlots(windows, busy, item.durationMinutes * MINUTE_MS, notBeforeMs, 1)[0]
+    if (slot === undefined) {
+      unscheduled.push({ summary: item.summary, reason: '所选窗口内没有连续可用时段' })
+      continue
+    }
+    scheduled.push({ summary: item.summary, startMs: slot.startMs, endMs: slot.endMs })
+    busy.push(slot)
+    notBeforeMs = slot.endMs + (item.gapMinutes ?? 0) * MINUTE_MS
+  }
+  return { from, days: request.days, scheduled, unscheduled }
+}
+
+function shiftTargets(
+  request: CalendarShiftRequest,
+  store: CalendarStore,
+  now: Date,
+): StoredCalendarEvent[] {
+  if (request.eventIds !== undefined) {
+    return request.eventIds.map((eventId) => {
+      const event = store.getEvent(eventId)
+      if (event === null) throw new CalendarError('not-found', `找不到日程 ${eventId}`)
+      return event
+    })
+  }
+  const from = request.from ?? todayInShanghai(now)
+  const startMs = shanghaiMidnight(from)
+  const endMs = startMs + (request.days ?? 1) * DAY_MS
+  return store.listEvents({ startMs, endMs })
+}
+
+/** 先算平移结果与冲突，不写库；`dryRun` 只决定工具层是否请求审批。 */
+export function planShift(
+  request: CalendarShiftRequest,
+  deps: { store: CalendarStore; now?: () => Date },
+): CalendarShiftResult {
+  const now = deps.now?.() ?? new Date()
+  const targets = shiftTargets(request, deps.store, now)
+  const deltaMs = request.deltaMinutes * MINUTE_MS
+  const selected = new Set(targets.map((event) => event.eventId))
+  const changes = targets
+    .map((event) => ({
+      eventId: event.eventId,
+      summary: event.summary,
+      oldStartMs: event.startMs,
+      oldEndMs: event.endMs,
+      newStartMs: event.startMs + deltaMs,
+      newEndMs: event.endMs + deltaMs,
+    }))
+    .sort((left, right) => left.newStartMs - right.newStartMs)
+  if (changes.length === 0) {
+    return { dryRun: request.dryRun, deltaMinutes: request.deltaMinutes, changes, conflicts: [] }
+  }
+  const range: Interval = {
+    startMs: Math.min(...changes.map((change) => Math.min(change.oldStartMs, change.newStartMs))),
+    endMs: Math.max(...changes.map((change) => Math.max(change.oldEndMs, change.newEndMs))),
+  }
+  const conflicts = deps.store.listEvents({ startMs: range.startMs, endMs: range.endMs })
+    .filter((event) => !selected.has(event.eventId))
+    .filter((event) => changes.some((change) => overlapsInterval(
+      change.newStartMs,
+      change.newEndMs,
+      { startMs: event.startMs, endMs: event.endMs },
+    )))
+    .map((event) => ({
+      eventId: event.eventId,
+      summary: event.summary,
+      startMs: event.startMs,
+      endMs: event.endMs,
+    }))
+  return {
+    dryRun: request.dryRun,
+    deltaMinutes: request.deltaMinutes,
+    changes,
+    conflicts,
+  }
+}
+
+/**
+ * 正式平移：有冲突整批拒绝（不写任何一行）；`dryRun` 只返回预演结果。
+ */
+export function shiftCalendarEvents(
+  request: CalendarShiftRequest,
+  deps: { store: CalendarStore; now?: () => Date },
+): CalendarShiftResult {
+  const plan = planShift(request, deps)
+  if (request.dryRun) return plan
+  if (plan.conflicts.length > 0) {
+    const names = plan.conflicts
+      .map((conflict) => conflict.summary === '' ? conflict.eventId : conflict.summary)
+      .join('、')
+    throw new CalendarError('conflict', `平移后会与这些日程冲突：${names}；未做任何修改`)
+  }
+  if (plan.changes.length > 0) {
+    deps.store.shiftEvents(plan.changes.map((change) => change.eventId), request.deltaMinutes)
+  }
+  return plan
 }
 
 /**

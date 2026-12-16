@@ -1,0 +1,411 @@
+#!/usr/bin/env node
+/**
+ * Butler intake corpus (docs/34 §五, slice S-H).
+ *
+ * L0 — the corpus itself: 150 rows, unique ids, legal tiers, every `P` row
+ *      carries a capability registered in docs/34 §四, exactly one refusal.
+ * L1 — disposition: given a *correct* model decision (canned per tier), does
+ *      the deterministic front desk take the right route?
+ *
+ *        A  front desk / answer, never a task
+ *        T  accept -> TaskPort.submit, never a direct write
+ *        P  no task, no silent write claim (capability still missing)
+ *        X  no task, must ask instead of executing
+ *
+ * `knownGap` rows assert the *current* (wrong) route and are reported as gaps,
+ * not failures — they are the product backlog docs/34 §四 already lists.
+ *
+ * Run: node scripts/verify-butler-intake.mjs
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = join(here, '..')
+const corpus = JSON.parse(
+  readFileSync(join(root, 'plugins/orchestrator/fixtures/intake-cases.json'), 'utf8'),
+)
+const { createOrchestratorForeground, isFrontDeskNote } = await import('../plugins/orchestrator/lib/index.js')
+
+const NOW = new Date('2026-12-16T02:00:00.000Z') // 10:00 in Shanghai
+
+/** docs/34 §四 的能力登记；`P` 行只能引用这里。 */
+const CAPABILITIES = new Set([
+  'reminder.repeat.weekday',
+  'reminder.repeat.monthly',
+  'reminder.lead',
+  // S-R: 条件提醒拆成两项 —— 日历忙（已落地）与活动/设备信号（待建）。
+  'reminder.conditional.calendar',
+  'reminder.conditional.idle',
+  'reminder.filter',
+  'todo.meta',
+  'todo.match',
+  'todo.update',
+  'todo.query',
+  'calendar.find-slot',
+  'calendar.shift',
+  'calendar.plan',
+  'plan.compose',
+  'mail.attachments',
+  'mail.rule',
+  'im.send',
+  'weather.forecast',
+  'weather.air',
+  'maps.route',
+  'places.search',
+  'transit.status',
+  'travel.search',
+  'travel.plan',
+  'shopping.search',
+  'finance.ledger',
+  'finance.report',
+  'finance.budget',
+  'finance.subscriptions',
+  'health.log',
+  'health.summary',
+  'docs.extract',
+  'docs.convert',
+  'web.fetch',
+  'contacts.lookup',
+  'project.life',
+  'iot.control',
+  'iot.scene',
+  'pantry.inventory',
+  'places.booking',
+  'task.retry-ask',
+  'frontdesk.query-tier',
+])
+
+let pass = 0
+let fail = 0
+let detail = ''
+const gaps = []
+function check(name, fn) {
+  try {
+    const ok = fn()
+    if (ok) {
+      pass += 1
+      console.log(`PASS  ${name}`)
+    } else {
+      fail += 1
+      console.log(`FAIL  ${name}${detail === '' ? '' : ` — got ${detail}`}`)
+    }
+  } catch (error) {
+    fail += 1
+    console.log(`FAIL  ${name} — ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+// ---- L0: corpus integrity ------------------------------------------------------------
+const cases = corpus.cases
+const tiers = { A: 0, T: 0, P: 0, X: 0 }
+for (const row of cases) {
+  if (row.tier in tiers) tiers[row.tier] += 1
+}
+
+check('L0: 150 条、id 唯一、tier 合法', () => cases.length === 150
+  && new Set(cases.map((row) => row.id)).size === 150
+  && Object.values(tiers).reduce((sum, count) => sum + count, 0) === 150)
+
+check('L0: 每个 P 行都挂了已登记的能力 id', () => cases
+  .filter((row) => row.tier === 'P')
+  .every((row) => typeof row.capability === 'string' && CAPABILITIES.has(row.capability)))
+
+check('L0: 分布为 A=40 / T=80 / P=29 / X=1', () => tiers.A === 40
+  && tiers.T === 80 && tiers.P === 29 && tiers.X === 1)
+
+console.log(`      tiers ${JSON.stringify(tiers)}`)
+
+// ---- fixtures ------------------------------------------------------------------------
+function makeTasks() {
+  return {
+    listTaskThreads() { return [] },
+    getTask() { return null },
+    listReceipts() { return [] },
+  }
+}
+
+function makeTaskPort() {
+  const submitted = []
+  return {
+    submitted,
+    port: {
+      submit(input) { submitted.push(input); return { taskId: `t_${submitted.length}` } },
+      cancel() {},
+      queueInput() { return { inputId: 'in_1' } },
+    },
+  }
+}
+
+function makeReminders() {
+  const items = []
+  return {
+    items,
+    port: {
+      create(input) {
+        const leads = (input.leadMinutes ?? []).map((minutes) => ({
+          dueAt: input.dueAt,
+          when: `提前 ${minutes} 分钟`,
+          label: `${minutes} 分钟`,
+        }))
+        // S-R: 条件提醒照实回填，回执断言据此判断 kind。
+        const condition = input.condition === undefined
+          ? undefined
+          : {
+              kind: input.condition.kind,
+              fallbackAt: input.condition.fallbackAt,
+              fallbackWhen: '今天 21:30',
+            }
+        const view = {
+          id: `r_${items.length + 1}`,
+          text: input.text,
+          dueAt: input.dueAt,
+          repeat: input.repeat,
+          when: '明天 10:00',
+          repeatLabel: '不重复',
+          ...(leads.length === 0 ? {} : { leads }),
+          ...(condition === undefined ? {} : { condition }),
+        }
+        items.push(view)
+        return view
+      },
+      listPending() { return [...items] },
+      cancel(id) { return items.find((item) => item.id === id) ?? null },
+    },
+  }
+}
+
+function makeTodos() {
+  const items = []
+  const view = (item) => ({
+    id: item.id,
+    text: item.text,
+    createdAt: NOW.toISOString(),
+    priority: item.priority ?? 0,
+    dueAt: item.dueAt ?? null,
+    note: item.note ?? null,
+  })
+  return {
+    items,
+    port: {
+      create(input) {
+        const item = {
+          id: `td_${items.length + 1}`,
+          text: input.text,
+          priority: input.priority ?? 0,
+          dueAt: input.dueAt ?? null,
+          note: input.note ?? null,
+        }
+        items.push(item)
+        return view(item)
+      },
+      listOpen() { return items.filter((item) => !item.done).map(view) },
+      countOpen() { return items.filter((item) => !item.done).length },
+      done(id) {
+        const item = items.find((entry) => entry.id === id)
+        if (item === undefined) return null
+        item.done = true
+        return view(item)
+      },
+      update(id, patch) {
+        const item = items.find((entry) => entry.id === id)
+        if (item === undefined) return null
+        Object.assign(item, patch)
+        return view(item)
+      },
+      findOpenByText(ownerId, needle) {
+        const item = items.find((entry) => !entry.done && entry.text.includes(needle))
+        return item === undefined ? null : view(item)
+      },
+      listOlderThan() { return [] },
+    },
+  }
+}
+
+function makeBudgets() {
+  const items = []
+  return {
+    items,
+    port: {
+      set(input) {
+        const view = {
+          id: `bgt_${items.length + 1}`,
+          category: input.category,
+          period: input.period,
+          limitCents: input.limitCents,
+          spentCents: 0,
+          over: false,
+        }
+        items.push(view)
+        return view
+      },
+    },
+  }
+}
+
+/** Slice S-V: 内存健康端口，只记调用参数并回一个假的记录号。 */
+function makeHealth() {
+  const calls = []
+  return {
+    calls,
+    port: {
+      logWater(input) {
+        calls.push(input)
+        return { recordId: `hlt_${calls.length}`, cups: input.cups, occurredAt: input.occurredAt }
+      },
+    },
+  }
+}
+
+/** Slice S-X: 内存邮件规则端口，登记回一个假规则号、确认回一个假待办号。 */
+function makeMailRules() {
+  const created = []
+  const resolved = []
+  return {
+    created,
+    resolved,
+    port: {
+      create(input) {
+        created.push(input)
+        return {
+          ruleId: `mrl_${String(created.length).padStart(20, '0')}`,
+          keyword: input.keyword,
+          priority: input.priority,
+        }
+      },
+      resolve(input) {
+        resolved.push(input)
+        return input.decision === 'confirm'
+          ? { hitId: input.hitId, subject: '合同待签', todoId: `td_mail_${resolved.length}` }
+          : { hitId: input.hitId, subject: '合同待签' }
+      },
+    },
+  }
+}
+
+function canned(row) {
+  if (row.tier === 'T') {
+    return JSON.stringify({ action: 'accept', intent: row.input.slice(0, 80), risk: 'R1' })
+  }
+  const note = row.expect?.note
+  if (row.tier === 'X' || note === 'decision:ask') {
+    return JSON.stringify({ action: 'ask', text: '请补充一下具体对象或范围？' })
+  }
+  return JSON.stringify({ action: 'answer', text: '好的，我先把要点整理给你。' })
+}
+
+async function run(row) {
+  const tasks = makeTasks()
+  const taskPort = makeTaskPort()
+  const reminders = makeReminders()
+  const todos = makeTodos()
+  const budgets = makeBudgets()
+  const health = makeHealth()
+  const mailRules = makeMailRules()
+  const foreground = createOrchestratorForeground({
+    tasks,
+    decide: async () => canned(row),
+    taskPort: taskPort.port,
+    reminders: reminders.port,
+    todos: todos.port,
+    budgets: budgets.port,
+    health: health.port,
+    mailRules: mailRules.port,
+    now: () => NOW,
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: { id: `th_${row.id}` },
+      project: null,
+      actor: null,
+      inbox: { id: `inbox_${row.id}`, msgId: `msg_${row.id}` },
+    },
+    text: row.input,
+  })
+  return { outcome, taskPort, reminders, todos }
+}
+
+function defaultAction(row) {
+  if (row.tier === 'T') return 'task-created'
+  return 'reply'
+}
+
+/** P/X 行绝不允许产生任务或本地写动作。 */
+const WRITE_ACTIONS = new Set([
+  'task-created', 'reminder-created', 'reminder-cancelled', 'todo-added', 'todo-done', 'plan-composed',
+  // Slice S-Q: 月度预算同样是本地写。
+  'budget-set',
+  // Slice S-V: 记饮水同样是本地写。
+  'health-logged',
+  // Slice S-X: 邮件规则登记/确认同样是本地写。
+  'mail-rule-created',
+  'mail-rule-resolved',
+])
+
+for (const row of cases) {
+  const expected = row.expect?.action ?? defaultAction(row)
+  const expectedNote = row.expect?.note
+  const result = await run(row)
+  const { outcome } = result
+  const action = outcome.action
+  const note = outcome.note
+  const taskCount = result.taskPort.submitted.length
+  const wrote = WRITE_ACTIONS.has(action)
+  detail = `${action}/${note ?? '-'}/tasks=${taskCount}`
+
+  check(`${row.id} ${row.tier} ${row.input}`, () => {
+    if (row.tier === 'T') {
+      // accept must reach the port exactly once and never answer directly.
+      const ok = action === 'task-created'
+        && taskCount === 1
+        && (note === undefined || isFrontDeskNote(note))
+      if (ok) return true
+      if (row.knownGap !== undefined) {
+        gaps.push(`${row.id} ${row.input}（期望任务，当前 ${action}/${note ?? '-'}）`)
+        return true
+      }
+      return false
+    }
+    if (row.tier === 'P' || row.tier === 'X') {
+      if (taskCount !== 0) return false
+      if (row.tier === 'X' && wrote) return false
+      if (row.tier === 'P' && row.knownGap === undefined && wrote) return false
+      const matched = expectedNote === undefined || note === expectedNote
+      if (!matched && row.knownGap === undefined) return false
+      if (row.knownGap !== undefined) {
+        gaps.push(`${row.id} ${row.input}（期望 ${expectedNote ?? expected}，当前 ${note ?? action}）`)
+      }
+      return true
+    }
+    // A: no task, no direct task-port write.
+    if (taskCount !== 0) return false
+    if (action !== expected) return false
+    if (row.expect?.repeat !== undefined && outcome.repeat !== row.expect.repeat) return false
+    if (row.expect?.leadCount !== undefined
+      && (outcome.leads?.length ?? 0) !== row.expect.leadCount) return false
+    // S-R: 条件提醒的回执必须带回条件类型（目前只有 calendar-busy）。
+    if (row.expect?.condition !== undefined
+      && outcome.condition?.kind !== row.expect.condition) return false
+    // S-O: 待办回执里的优先级/截止日必须与语料一致。
+    if (row.expect?.priority !== undefined && outcome.priority !== row.expect.priority) return false
+    if (row.expect?.dueAt !== undefined && outcome.dueAt !== row.expect.dueAt) return false
+    if (expectedNote === undefined || note === expectedNote) return true
+    if (row.knownGap !== undefined) {
+      gaps.push(`${row.id} ${row.input}（期望 ${expectedNote}，当前 ${note ?? action}）`)
+      return true
+    }
+    return false
+  })
+}
+
+if (gaps.length > 0) {
+  console.log(`\n已知缺口（不判失败，docs/34 §四 待办）：${gaps.length}`)
+  for (const gap of gaps) console.log(`  - ${gap}`)
+}
+
+const covered = cases.filter((row) => row.tier === 'A' || row.tier === 'T').length
+console.log(`\nbutler-intake: ${pass} passed, ${fail} failed · covered ${covered}/150 · pending ${tiers.P} · refused ${tiers.X}`)
+if (fail > 0) process.exit(1)

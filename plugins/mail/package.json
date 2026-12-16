@@ -23,11 +23,16 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
+  "dependencies": {
+    "@dsh-wfxm/sql-migrate": "workspace:*",
+    "better-sqlite3": "^13.0.3"
+  },
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.2.1-rc.2",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.10.0",
     "typescript": "^5.9.3"
   }

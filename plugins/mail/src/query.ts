@@ -6,6 +6,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { MailAccount } from './config.js'
 
@@ -71,6 +72,65 @@ export interface MailReadResult {
   text: string
   truncated: boolean
   attachments: MailAttachmentInfo[]
+}
+
+/**
+ * Slice S-Z（docs/34 §四 `frontdesk.query-tier`）：单跳只读查询用的「搜索 + 读前 N 封」。
+ *
+ * 单跳查询没有第二次登录的机会，所以不给「先 search 再 read」两个动作，
+ * 由 Python 侧一次 IMAP 登录里完成搜索与取正文。
+ */
+export interface MailLookupRequest {
+  /** 关键词；含非 ASCII 时由 Python 侧本地过滤最近 200 封的头部。 */
+  query: string
+  /** ISO 日期 `YYYY-MM-DD`。 */
+  since?: string
+  /** 最多读几封（1..3，默认 3）。 */
+  limit?: number
+  /** 每封正文最多返回多少字符（默认 1200，上限 2000）。 */
+  maxChars?: number
+}
+
+export interface MailLookupItem {
+  uid: number
+  date: string
+  from: string
+  subject: string
+  /** 已清洗正文（去控制字符、压缩空行），≤ maxChars。 */
+  text: string
+  truncated: boolean
+  attachments: MailAttachmentInfo[]
+}
+
+export interface MailLookupResult {
+  query: string
+  /** 命中总数（可能大于 `items.length`）。 */
+  total: number
+  /** 实际扫描的头部数量（本地过滤时包含未命中的）。 */
+  scanned: number
+  /** 读正文失败而跳过的封数。 */
+  skipped: number
+  items: MailLookupItem[]
+}
+
+export interface MailAttachmentRequest {
+  uid: number
+  /** 附件序号（0 基，默认 0）；与 `name` 二选一。 */
+  index?: number
+  /** 附件文件名，大小写不敏感精确匹配。 */
+  name?: string
+  /** 落盘目录，必须是绝对路径。 */
+  saveDir: string
+  /** 单个附件大小上限（默认 10 MiB，上限 25 MiB）。 */
+  maxBytes?: number
+}
+
+export interface MailAttachmentResult {
+  uid: number
+  /** 实际落盘的文件名（撞名时会带 `-1` 后缀）。 */
+  name: string
+  path: string
+  sizeBytes: number
 }
 
 export interface MailArchiveRequest {
@@ -225,10 +285,41 @@ function runScript(
 }
 
 export async function queryMail(
-  request: MailSearchRequest | MailReadRequest | MailArchiveRequest | MailFolderCountRequest | MailDraftRequest | MailSendRequest,
-  options: QueryMailOptions & { action: 'search' | 'read' | 'archive' | 'count' | 'draft' | 'send' },
+  request: MailSearchRequest | MailLookupRequest | MailReadRequest | MailArchiveRequest | MailFolderCountRequest | MailDraftRequest | MailSendRequest | MailAttachmentRequest,
+  options: QueryMailOptions & { action: 'search' | 'lookup' | 'read' | 'archive' | 'count' | 'draft' | 'send' | 'attachment' },
 ): Promise<Record<string, unknown>> {
   return runScript({ action: options.action, account: options.account, request }, options)
+}
+
+/** 单封规整：缺字段按安全默认值，一封坏数据不废掉整次查询。 */
+function normalizeLookupItem(raw: unknown): MailLookupItem {
+  const record = raw !== null && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  return {
+    uid: Number(record.uid ?? 0),
+    date: String(record.date ?? ''),
+    from: String(record.from ?? ''),
+    subject: String(record.subject ?? ''),
+    text: String(record.text ?? ''),
+    truncated: record.truncated === true,
+    attachments: Array.isArray(record.attachments)
+      ? record.attachments as MailAttachmentInfo[]
+      : [],
+  }
+}
+
+/** Slice S-Z：一次登录里搜索 + 读前 N 封；只读，不发、不删、不标已读。 */
+export async function lookupMail(
+  request: MailLookupRequest,
+  options: QueryMailOptions,
+): Promise<MailLookupResult> {
+  const result = await queryMail(request, { ...options, action: 'lookup' })
+  return {
+    query: String(result.query ?? request.query),
+    total: Number(result.total ?? 0),
+    scanned: Number(result.scanned ?? 0),
+    skipped: Number(result.skipped ?? 0),
+    items: Array.isArray(result.items) ? result.items.map(normalizeLookupItem) : [],
+  }
 }
 
 export async function searchMail(
@@ -313,4 +404,22 @@ export async function readMail(
       ? result.attachments as MailAttachmentInfo[]
       : [],
   }
+}
+
+/** 下载一个附件到 `saveDir`；只读邮箱 + 本地落盘，不发送、不移动、不删除。 */
+export async function downloadMailAttachment(
+  request: MailAttachmentRequest,
+  options: QueryMailOptions,
+): Promise<MailAttachmentResult> {
+  const result = await queryMail(request, { ...options, action: 'attachment' })
+  const path = typeof result.path === 'string' ? result.path.trim() : ''
+  if (path === '') throw new MailError('parse', '邮件附件下载没有返回落盘路径')
+  const sizeBytes = Number(result.sizeBytes)
+  if (!Number.isInteger(sizeBytes) || sizeBytes < 0) {
+    throw new MailError('parse', `邮件附件大小无效：${String(result.sizeBytes)}`)
+  }
+  const name = typeof result.name === 'string' && result.name.trim() !== ''
+    ? result.name.trim()
+    : basename(path)
+  return { uid: Number(result.uid ?? request.uid), name, path, sizeBytes }
 }

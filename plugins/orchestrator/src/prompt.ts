@@ -83,6 +83,12 @@ export interface DecisionContextInput {
   writeToolsEnabled?: boolean
   /** docs/25 H-5: `image_understand` / `image_generate` are mounted this turn. */
   mediaToolsEnabled?: boolean
+  /**
+   * Slice S-U: the deployment mounted a read-only query whitelist, so the
+   * `frontdesk.query` block is part of the prefix. Default off = the action is
+   * not taught and parses as `unknown-action`.
+   */
+  queryToolsEnabled?: boolean
   turnId?: string
 }
 
@@ -119,6 +125,7 @@ export function buildDecisionPromptTrace(context: DecisionContextInput): Decisio
   const toolsEnabled = context.toolsEnabled === true
   const writeToolsEnabled = context.writeToolsEnabled === true && context.turnId !== undefined && context.turnId !== ''
   const mediaToolsEnabled = context.mediaToolsEnabled === true
+  const queryToolsEnabled = context.queryToolsEnabled === true
 
   // docs/25 C-4: stable prefix first, volatile tail last. The per-turn ticket
   // is appended in the tail so a new inbox id never changes the prefix bytes.
@@ -152,7 +159,7 @@ export function buildDecisionPromptTrace(context: DecisionContextInput): Decisio
 
   return {
     prompt: [
-      ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled),
+      ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled, queryToolsEnabled),
       '',
       ...pack.lines,
       '',

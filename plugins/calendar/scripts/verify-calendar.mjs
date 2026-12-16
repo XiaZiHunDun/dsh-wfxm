@@ -39,12 +39,18 @@ const {
   createCalendarReminderPatrol,
   createCalendarStore,
   defaultCalendarDbPath,
+  findSlots,
   formatCalendarReminder,
   formatEventTime,
+  planCalendar,
   registerCalendarTools,
   renderCalendarView,
+  shiftCalendarEvents,
   updateCalendarEvent,
   validateCreateArgs,
+  validateFindSlotArgs,
+  validatePlanArgs,
+  validateShiftArgs,
   validateUpdateArgs,
   validateViewArgs,
   viewCalendar,
@@ -204,6 +210,46 @@ await check('validate: update needs eventId plus at least one field', () => {
   return true
 })
 
+await check('validate: find-slot needs a duration, bounded days/results and a known prefer', () => {
+  assert.deepEqual(validateFindSlotArgs({ durationMinutes: 60 }), { days: 7, durationMinutes: 60, maxResults: 3 })
+  assert.equal(validateFindSlotArgs({ durationMinutes: 60, prefer: 'afternoon' }).prefer, 'afternoon')
+  assert.throws(() => validateFindSlotArgs({}), raises('protocol'))
+  assert.throws(() => validateFindSlotArgs({ durationMinutes: 5 }), raises('protocol'))
+  assert.throws(() => validateFindSlotArgs({ durationMinutes: 481 }), raises('protocol'))
+  assert.throws(() => validateFindSlotArgs({ durationMinutes: 60, days: 0 }), raises('protocol'))
+  assert.throws(() => validateFindSlotArgs({ durationMinutes: 60, maxResults: 11 }), raises('protocol'))
+  assert.throws(() => validateFindSlotArgs({ durationMinutes: 60, prefer: 'noon' }), raises('protocol'))
+  return true
+})
+
+await check('validate: shift rejects zero/excessive deltas and duplicate ids', () => {
+  assert.deepEqual(validateShiftArgs({ deltaMinutes: 30 }), { deltaMinutes: 30, days: 1, dryRun: false })
+  assert.equal(validateShiftArgs({ deltaMinutes: -30, dryRun: true }).dryRun, true)
+  assert.deepEqual(validateShiftArgs({ deltaMinutes: 30, eventIds: ['evt_1', 'evt_2'] }).eventIds, ['evt_1', 'evt_2'])
+  assert.throws(() => validateShiftArgs({ deltaMinutes: 0 }), raises('protocol'))
+  assert.throws(() => validateShiftArgs({ deltaMinutes: 1_441 }), raises('protocol'))
+  assert.throws(() => validateShiftArgs({ deltaMinutes: '30' }), raises('protocol'))
+  assert.throws(() => validateShiftArgs({ deltaMinutes: 30, eventIds: [] }), raises('protocol'))
+  assert.throws(() => validateShiftArgs({ deltaMinutes: 30, eventIds: ['evt_1', 'evt_1'] }), raises('protocol'))
+  assert.throws(() => validateShiftArgs({ deltaMinutes: 30, dryRun: 'yes' }), raises('protocol'))
+  return true
+})
+
+await check('validate: plan takes 1..5 items with bounded durations and gaps', () => {
+  const parsed = validatePlanArgs({
+    days: 1,
+    items: [{ summary: '健身', durationMinutes: 60, gapMinutes: 15 }, { summary: '开会', durationMinutes: 30 }],
+  })
+  assert.equal(parsed.items.length, 2)
+  assert.equal(parsed.items[0].gapMinutes, 15)
+  assert.throws(() => validatePlanArgs({ items: [] }), raises('protocol'))
+  assert.throws(() => validatePlanArgs({ items: Array.from({ length: 6 }, (_unused, index) => ({ summary: `项${index}`, durationMinutes: 60 })) }), raises('protocol'))
+  assert.throws(() => validatePlanArgs({ items: [{ summary: '', durationMinutes: 60 }] }), raises('protocol'))
+  assert.throws(() => validatePlanArgs({ items: [{ summary: '健身', durationMinutes: 60, gapMinutes: 121 }] }), raises('protocol'))
+  assert.throws(() => validatePlanArgs({ items: [{ summary: '健身', durationMinutes: 60 }, 'x'] }), raises('protocol'))
+  return true
+})
+
 // -- window + rendering ------------------------------------------------------------------
 
 await check('view: starts at Shanghai midnight, sorts by start, renders compactly', () => {
@@ -257,8 +303,15 @@ await check('format: renders Shanghai wall clock regardless of host timezone', (
 
 // -- tools ------------------------------------------------------------------------------
 
-await check('tools: risk table is R0/R2/R2 and calendar_events needs no approval', async () => {
-  assert.deepEqual(CALENDAR_TOOL_RISK, { calendar_events: 'R0', calendar_create: 'R2', calendar_update: 'R2' })
+await check('tools: risk table is R0/R0/R0/R2/R2/R2 with reads unapproved', async () => {
+  assert.deepEqual(CALENDAR_TOOL_RISK, {
+    calendar_events: 'R0',
+    calendar_find_slot: 'R0',
+    calendar_plan: 'R0',
+    calendar_create: 'R2',
+    calendar_update: 'R2',
+    calendar_shift: 'R2',
+  })
   const { tools, requests } = makeTools(store)
   const value = await tools.get('calendar_events').execute({ days: 3 })
   assert.equal(value.days, 3)
@@ -337,8 +390,267 @@ await check('tools: descriptions never mention Feishu or a remote calendar id', 
 await check('risk: calendar writes need approval, reads do not', () => {
   const { tools } = makeTools(store)
   return tools.get('calendar_events') !== undefined
+    && tools.get('calendar_find_slot') !== undefined
+    && tools.get('calendar_plan') !== undefined
     && tools.get('calendar_create') !== undefined
     && tools.get('calendar_update') !== undefined
+    && tools.get('calendar_shift') !== undefined
+})
+
+// -- 日历推理（S-J）：找空档 / 排程 / 整段平移 ------------------------------------------
+
+await check('find-slot: 30-minute grid skips existing events and past time', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'slots.sqlite'))
+  createCalendarEvent({
+    summary: '已有会',
+    start: '2026-11-20T10:30:00+08:00',
+    end: '2026-11-20T11:30:00+08:00',
+  }, { store: scoped })
+  const result = findSlots({ days: 1, durationMinutes: 60, maxResults: 3 }, { store: scoped, now })
+  assert.equal(result.from, '2026-11-20')
+  assert.deepEqual(result.slots.map((slot) => formatEventTime(slot.startMs)), [
+    '2026-11-20 11:30',
+    '2026-11-20 12:30',
+    '2026-11-20 13:30',
+  ])
+  scoped.close()
+  return true
+})
+
+await check('find-slot: prefer narrows the window to the afternoon', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'slots-afternoon.sqlite'))
+  createCalendarEvent({
+    summary: '上午会',
+    start: '2026-11-20T09:00:00+08:00',
+    end: '2026-11-20T12:00:00+08:00',
+  }, { store: scoped })
+  const result = findSlots({ days: 1, durationMinutes: 60, prefer: 'afternoon', maxResults: 1 }, { store: scoped, now })
+  assert.deepEqual(result.slots.map((slot) => formatEventTime(slot.startMs)), ['2026-11-20 13:00'])
+  scoped.close()
+  return true
+})
+
+await check('find-slot: a fully booked day returns no slot instead of inventing one', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'slots-booked.sqlite'))
+  createCalendarEvent({
+    summary: '全天占用',
+    start: '2026-11-20T09:00:00+08:00',
+    end: '2026-11-20T21:00:00+08:00',
+  }, { store: scoped })
+  const result = findSlots({ days: 1, durationMinutes: 30, maxResults: 3 }, { store: scoped, now })
+  assert.equal(result.slots.length, 0)
+  scoped.close()
+  return true
+})
+
+await check('plan: places items in order with gaps and never overlaps the day', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'plan.sqlite'))
+  createCalendarEvent({
+    summary: '上午会',
+    start: '2026-11-20T09:00:00+08:00',
+    end: '2026-11-20T12:00:00+08:00',
+  }, { store: scoped })
+  const result = planCalendar({
+    days: 1,
+    items: [
+      { summary: '健身', durationMinutes: 60, gapMinutes: 30 },
+      { summary: '开会', durationMinutes: 60 },
+    ],
+  }, { store: scoped, now })
+  assert.deepEqual(result.scheduled.map((item) => `${item.summary} ${formatEventTime(item.startMs)}`), [
+    '健身 2026-11-20 12:00',
+    '开会 2026-11-20 13:30',
+  ])
+  assert.equal(result.unscheduled.length, 0)
+  // 只读：没有落任何新日程。
+  assert.equal(scoped.listEvents({ startMs: 0, endMs: Date.parse('2027-01-01T00:00:00Z') }).length, 1)
+  scoped.close()
+  return true
+})
+
+await check('plan: an item that cannot fit is reported, not silently squeezed in', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'plan-blocked.sqlite'))
+  createCalendarEvent({
+    summary: '全天占用',
+    start: '2026-11-20T09:00:00+08:00',
+    end: '2026-11-20T21:00:00+08:00',
+  }, { store: scoped })
+  const result = planCalendar({
+    days: 1,
+    items: [{ summary: '写方案', durationMinutes: 120 }],
+  }, { store: scoped, now })
+  assert.equal(result.scheduled.length, 0)
+  assert.equal(result.unscheduled.length, 1)
+  assert.match(result.unscheduled[0].reason, /没有连续可用时段/)
+  scoped.close()
+  return true
+})
+
+await check('shift: dry run previews and writes nothing', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'shift-dry.sqlite'))
+  const created = createCalendarEvent({
+    summary: '客户会',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  const preview = shiftCalendarEvents({ from: '2026-11-20', days: 1, deltaMinutes: 30, dryRun: true }, { store: scoped, now })
+  assert.equal(preview.changes.length, 1)
+  assert.equal(formatEventTime(preview.changes[0].newStartMs), '2026-11-20 14:30')
+  assert.equal(scoped.getEvent(created.eventId)?.startAt, created.startAt)
+  scoped.close()
+  return true
+})
+
+await check('shift: a real shift moves the whole window and clears reminded_at', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'shift-real.sqlite'))
+  const created = createCalendarEvent({
+    summary: '客户会',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  scoped.markReminded(created.eventId)
+  const applied = shiftCalendarEvents({ from: '2026-11-20', days: 1, deltaMinutes: -30, dryRun: false }, { store: scoped, now })
+  assert.equal(applied.changes.length, 1)
+  const after = scoped.getEvent(created.eventId)
+  assert.equal(formatEventTime(after.startMs), '2026-11-20 13:30')
+  assert.equal(formatEventTime(after.endMs), '2026-11-20 14:30')
+  assert.equal(after.remindedAt, null)
+  scoped.close()
+  return true
+})
+
+await check('shift: a collision outside the batch refuses the whole batch', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'shift-conflict.sqlite'))
+  const moving = createCalendarEvent({
+    summary: '客户会',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  createCalendarEvent({
+    summary: '别的会',
+    start: '2026-11-20T15:00:00+08:00',
+    end: '2026-11-20T15:30:00+08:00',
+  }, { store: scoped })
+  assert.throws(
+    () => shiftCalendarEvents({
+      eventIds: [moving.eventId],
+      deltaMinutes: 30,
+      dryRun: false,
+    }, { store: scoped, now }),
+    raises('conflict'),
+  )
+  assert.equal(scoped.getEvent(moving.eventId)?.startAt, moving.startAt)
+
+  // dry-run 不抛错，但会把冲突列出来。
+  const preview = shiftCalendarEvents({
+    eventIds: [moving.eventId],
+    deltaMinutes: 30,
+    dryRun: true,
+  }, { store: scoped, now })
+  assert.equal(preview.conflicts.length, 1)
+  assert.equal(preview.conflicts[0].summary, '别的会')
+  scoped.close()
+  return true
+})
+
+await check('shift: explicit eventIds win over the window and unknown ids fail closed', () => {
+  const scoped = createCalendarStore(join(tempRoot, 'shift-ids.sqlite'))
+  const first = createCalendarEvent({
+    summary: '第一场',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  const second = createCalendarEvent({
+    summary: '第二场',
+    start: '2026-11-20T17:00:00+08:00',
+    end: '2026-11-20T18:00:00+08:00',
+  }, { store: scoped })
+  const applied = shiftCalendarEvents({
+    eventIds: [second.eventId],
+    deltaMinutes: 30,
+    dryRun: false,
+  }, { store: scoped, now })
+  assert.deepEqual(applied.changes.map((change) => change.eventId), [second.eventId])
+  assert.equal(formatEventTime(scoped.getEvent(first.eventId).startMs), '2026-11-20 14:00')
+  assert.equal(formatEventTime(scoped.getEvent(second.eventId).startMs), '2026-11-20 17:30')
+  assert.throws(
+    () => shiftCalendarEvents({ eventIds: ['evt_missing'], deltaMinutes: 30, dryRun: false }, { store: scoped, now }),
+    raises('not-found'),
+  )
+  scoped.close()
+  return true
+})
+
+await check('tools: find-slot/plan are read-only and shift asks approval only when writing', async () => {
+  const scoped = createCalendarStore(join(tempRoot, 'reasoning-tools.sqlite'))
+  createCalendarEvent({
+    summary: '客户会',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  const { tools, requests } = makeTools(scoped)
+
+  const slots = await tools.get('calendar_find_slot').execute({ days: 1, durationMinutes: 60, prefer: 'morning' })
+  assert.equal(slots.durationMinutes, 60)
+  assert.equal(slots.slots.length, 2)
+  const plan = await tools.get('calendar_plan').execute({
+    days: 1,
+    items: [{ summary: '写方案', durationMinutes: 120 }],
+  })
+  assert.equal(plan.scheduled.length, 1)
+  assert.equal(requests.length, 0)
+
+  const preview = await tools.get('calendar_shift').execute({ from: '2026-11-20', days: 1, deltaMinutes: 30, dryRun: true })
+  assert.equal(preview.dryRun, true)
+  assert.equal(preview.changes.length, 1)
+  assert.equal(requests.length, 0)
+
+  const applied = await tools.get('calendar_shift').execute(
+    { from: '2026-11-20', days: 1, deltaMinutes: 30 },
+    { agent: { id: 'agent' }, callId: 'c-shift' },
+  )
+  assert.equal(applied.dryRun, false)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].toolName, 'calendar_shift')
+  assert.match(requests[0].reason, /平移=\+30 分钟/)
+  scoped.close()
+  return true
+})
+
+await check('tools: a denied shift approval writes nothing', async () => {
+  const scoped = createCalendarStore(join(tempRoot, 'shift-denied.sqlite'))
+  const created = createCalendarEvent({
+    summary: '客户会',
+    start: '2026-11-20T14:00:00+08:00',
+    end: '2026-11-20T15:00:00+08:00',
+  }, { store: scoped })
+  const { tools } = makeTools(scoped, { outcome: 'denied' })
+  await assert.rejects(() => tools.get('calendar_shift').execute(
+    { from: '2026-11-20', days: 1, deltaMinutes: 30 },
+    { agent: { id: 'agent' }, callId: 'c-shift' },
+  ), raises('approval'))
+  assert.equal(scoped.getEvent(created.eventId)?.startAt, created.startAt)
+  scoped.close()
+  return true
+})
+
+await check('tools: reasoning renders state that nothing was written yet', async () => {
+  const scoped = createCalendarStore(join(tempRoot, 'reasoning-render.sqlite'))
+  const { tools } = makeTools(scoped)
+  const slots = await tools.get('calendar_find_slot').execute({ days: 1, durationMinutes: 60 })
+  const slotText = tools.get('calendar_find_slot').output.render({}, slots)[0].text
+  assert.match(slotText, /未创建任何日程/)
+  const plan = await tools.get('calendar_plan').execute({
+    days: 1,
+    items: [{ summary: '写方案', durationMinutes: 120 }],
+  })
+  const planText = tools.get('calendar_plan').output.render({}, plan)[0].text
+  assert.match(planText, /确认后才会写日程/)
+  const preview = await tools.get('calendar_shift').execute({ from: '2026-11-20', days: 1, deltaMinutes: 30, dryRun: true })
+  const shiftText = tools.get('calendar_shift').output.render({}, preview)[0].text
+  assert.match(shiftText, /平移预演（未写入）/)
+  scoped.close()
+  return true
 })
 
 // -- 会前提醒（Slice BQ） ---------------------------------------------------------------

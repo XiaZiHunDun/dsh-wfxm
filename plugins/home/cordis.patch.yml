@@ -1,0 +1,5 @@
+# dsh-wfxm home bundle layer (S-T: life project checklists + pantry inventory, no external account).
+# Inserted into a profile by `dsh plugin --profile <name> add ./plugins/home`.
+- insert:
+    - id: dsh-wfxm-home
+      name: '@dsh-wfxm/home'
