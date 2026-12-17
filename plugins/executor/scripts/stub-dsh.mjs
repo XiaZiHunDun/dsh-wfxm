@@ -41,6 +41,18 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: 'stub completed the task' })
       break
+    case 'tool-spam': {
+      // Slice AU: keep calling tools without converging; the executor must kill
+      // the child once the per-attempt ceiling is crossed.
+      const count = Number(process.env.STUB_TOOL_CALLS ?? 5)
+      for (let i = 0; i < count; i += 1) {
+        emit({ type: 'tool_call', tool: 'bash', input: { command: `echo ${i}` }, id: `spam-${i}` })
+        emit({ type: 'tool_result', tool: 'bash', ok: true, id: `spam-${i}` })
+      }
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: 'done spinning' })
+      break
+    }
     case 'env-echo':
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({

@@ -776,6 +776,43 @@ await check('CC task budget: crossing step_end usage kills the attempt', () => {
     && /budget-exceeded: used 3600 tokens > limit 1500/.test(budgetOutcome.summary)
 })
 
+// ---- Slice AU: per-attempt tool-call ceiling ---------------------------------
+
+const stepBudgetExecutor = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'tool-spam', STUB_TOOL_CALLS: '20' },
+  timeoutMs: 5_000,
+  heartbeatMs: 50,
+  maxToolCalls: 5,
+})
+const stepBudgetOutcome = await stepBudgetExecutor(
+  { id: 't-step-budget', intent: 'spin through tools' },
+  { heartbeat: () => true, attempt: 1 },
+)
+
+await check('AU step budget: crossing the tool-call ceiling kills the attempt', () => {
+  return stepBudgetOutcome.status === 'failed'
+    && stepBudgetOutcome.failure === 'step_budget_exceeded'
+    && stepBudgetOutcome.errorCode === 'step-budget-exceeded'
+    && /tool-call budget exceeded: \d+ calls > limit 5/.test(stepBudgetOutcome.summary)
+})
+
+const noStepBudgetExecutor = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'tool-spam', STUB_TOOL_CALLS: '3' },
+  timeoutMs: 5_000,
+  heartbeatMs: 50,
+})
+const noStepBudgetOutcome = await noStepBudgetExecutor(
+  { id: 't-step-unlimited', intent: 'a few tools are fine' },
+  { heartbeat: () => true, attempt: 1 },
+)
+
+await check('AU step budget: absent limit leaves the attempt alone', () => {
+  return noStepBudgetOutcome.status === 'succeeded'
+    && /done spinning/.test(noStepBudgetOutcome.summary)
+})
+
 const gateStore = createTaskStore(join(dir, 'budget.sqlite'))
 const gateTask = gateStore.createTask({ intent: 'wait for tomorrow', riskLevel: 'R1' })
 gateStore.recordUsage(

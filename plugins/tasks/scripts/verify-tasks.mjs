@@ -1904,6 +1904,35 @@ await check('a non-retryable failure still goes terminal with a receipt instead 
     && asked.length === 0
 })
 
+await check('S-AU: step-budget failure is terminal with a receipt, not retried', async () => {
+  const store = createTaskStore(join(dir, 'step-budget.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({
+      status: 'failed',
+      summary: 'tool-call budget exceeded: 6 calls > limit 5',
+      failure: 'step_budget_exceeded',
+    }),
+  })
+  const task = store.createTask({ intent: 'spin through tools', riskLevel: 'R1', maxAttempts: 3 })
+  const report = await worker.runOnce()
+  const row = store.getTask(task.id)
+  const receipts = store.listReceipts(task.id)
+  const asked = store.listEvents(task.id)
+    .filter((event) => event.type === 'task.input_requested')
+  store.close()
+  return report.outcome === 'failed'
+    && report.failure === 'step_budget_exceeded'
+    && row.status === 'failed'
+    && row.attempt === 1
+    && receipts.length === 1
+    && asked.length === 0
+})
+
 await check('replying「继续」to a retry-exhausted task re-queues it with a fresh budget', async () => {
   const store = createTaskStore(join(dir, 'retry-ask-continue.sqlite'))
   const worker = createTaskWorker({

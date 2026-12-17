@@ -30,6 +30,8 @@ export type FailureKind =
   | 'conflict'
   /** Slice CC (M8): the attempt crossed the token budget and was killed. */
   | 'budget_exceeded'
+  /** Slice AU: the attempt crossed the per-attempt tool-call budget. */
+  | 'step_budget_exceeded'
   | 'unknown'
 
 /** Slice AS (A4): a produced file the host should deliver as an attachment. */
@@ -234,6 +236,7 @@ function classify(error: unknown): FailureKind {
     || kind === 'invalid_input'
     || kind === 'conflict'
     || kind === 'budget_exceeded'
+    || kind === 'step_budget_exceeded'
   ) {
     return kind
   }
@@ -257,6 +260,7 @@ const FAILURE_KIND_LABELS: Record<string, string> = {
   invalid_input: '输入不合法',
   conflict: '资源冲突',
   budget_exceeded: '预算超限',
+  step_budget_exceeded: '执行步数超限',
   unknown: '未知错误',
 }
 

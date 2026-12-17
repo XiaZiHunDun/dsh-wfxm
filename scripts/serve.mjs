@@ -550,6 +550,8 @@ async function main() {
           pricing: config.pricing,
           // Slice CC (M8): null = unlimited; the executor kills on overrun.
           tokenBudget: config.taskTokenBudget > 0 ? config.taskTokenBudget : null,
+          // Slice AU: 单次尝试的工具调用上限；0 = 不限（执行器到限杀子进程）。
+          maxToolCalls: config.taskMaxToolCalls > 0 ? config.taskMaxToolCalls : null,
           // One attempt = one checkpoint, so ④ pre-images and ⑤ rollback share
           // the same step id (13 §3.4 步级回滚).
           checkpoints: {

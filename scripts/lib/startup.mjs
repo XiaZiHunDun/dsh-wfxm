@@ -262,6 +262,9 @@ export function parseServeConfig(env = process.env, options = {}) {
   // Slice CC (M8): 0 = unlimited. Tokens are input+output from `step_end`.
   config.taskTokenBudget = readInt(env, 'DSH_WFXM_TASK_TOKEN_BUDGET', 0, problems, [0, 1_000_000_000])
   config.dailyTokenBudget = readInt(env, 'DSH_WFXM_DAILY_TOKEN_BUDGET', 0, problems, [0, 1_000_000_000])
+  // Slice AU: per-attempt tool-call ceiling; 0 = unlimited. Stops a child that
+  // keeps exploring tools without converging.
+  config.taskMaxToolCalls = readInt(env, 'DSH_WFXM_TASK_MAX_TOOL_CALLS', 80, problems, [0, 1_000])
   // Slice BI (A8): optional OpenAI-compatible ASR. The key is a *file path*
   // (docs/16 §二: secrets never go in env), readable by the service user.
   // Base URL and key file or neither; absent keeps the "转写未启用" note.

@@ -54,6 +54,8 @@ export type FailureKind =
   | 'conflict'
   /** Slice CC (M8): the attempt crossed its token budget and was killed. */
   | 'budget_exceeded'
+  /** Slice AU: the attempt made more tool calls than the step budget allows. */
+  | 'step_budget_exceeded'
   | 'unknown'
 
 /** Slice AS (A4): a file the task produced, staged inside its workspace. */
@@ -189,6 +191,12 @@ export interface DshExecutorOptions {
    * this many tokens (input+output). Absent/null = unlimited.
    */
   tokenBudget?: number | null
+  /**
+   * Slice AU: kill the child once this attempt has made more than this many tool
+   * calls. Absent/null = unlimited. Guards the "agent keeps exploring" loop
+   * (2026-12-17 真机: 15 tool calls without converging).
+   */
+  maxToolCalls?: number | null
   /** Hard wall-clock limit per attempt; a timeout is a transient failure. */
   timeoutMs?: number
   /** Grace between SIGTERM and SIGKILL when killing the child. */
@@ -570,6 +578,10 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     ? options.tokenBudget
     : null
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const maxToolCalls = options.maxToolCalls !== undefined && options.maxToolCalls !== null
+    && options.maxToolCalls > 0
+    ? options.maxToolCalls
+    : null
   const killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
   const maxSummary = options.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS
@@ -941,6 +953,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       let leaseLost = false
       let cancelled = false
       let budgetExceeded = false
+      let stepsExceeded = false
+      let toolCallCount = 0
       let spawnError: NodeJS.ErrnoException | null = null
       let settled = false
 
@@ -1012,6 +1026,13 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           const toolName = typeof event.tool === 'string'
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
+          // Slice AU: bound the "keep exploring" loop. Kill as soon as the
+          // attempt crosses the step budget; the outcome below explains why.
+          toolCallCount += 1
+          if (maxToolCalls !== null && toolCallCount > maxToolCalls && !stepsExceeded) {
+            stepsExceeded = true
+            killChild()
+          }
           const step = ensureStep()
           toolSeq += 1
           lastToolSpan = `tool:${task.id}:${hooks.attempt}:${step.seq}:${toolSeq}`
@@ -1183,6 +1204,15 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           closeCheckpoint('aborted')
           const used = inputTokens + outputTokens
           fail('budget_exceeded', `budget-exceeded: used ${used} tokens > limit ${tokenBudget}`, 'budget-exceeded')
+          return
+        }
+        if (stepsExceeded) {
+          closeCheckpoint('aborted')
+          fail(
+            'step_budget_exceeded',
+            `tool-call budget exceeded: ${toolCallCount} calls > limit ${maxToolCalls}`,
+            'step-budget-exceeded',
+          )
           return
         }
         if (timedOut) {
