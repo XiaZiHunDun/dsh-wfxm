@@ -100,6 +100,15 @@ export type ForegroundOutcome = (
       threadId: string
       note?: string
     }
+  // Slice S-AM：取消目标命中多条时只列候选，不批量删；`index` 是完整列表的 1 基序号。
+  | {
+      action: 'reminder-cancel-ambiguous'
+      label: string
+      source: 'time' | 'text'
+      items: (ForegroundReminder & { index: number })[]
+      threadId: string
+      note?: string
+    }
   // Slice BY (J5): 个人待办；宿主据此生成回执。
   // Slice S-O: 优先级 / 截止日随回执展示。
   | {

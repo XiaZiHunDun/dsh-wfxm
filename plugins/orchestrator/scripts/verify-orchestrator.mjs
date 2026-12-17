@@ -1549,12 +1549,13 @@ await check('SA: the closed families mirror the unions they describe', () =>
     && QUICK_ANSWER_KINDS.join(',') === 'resources,tasks,units,ports,logs'
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
-    // （`reminder-cancel-filter`）。
-    && DESK_KINDS.length === 16
+    // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
+    && DESK_KINDS.length === 17
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
     && DESK_KINDS.includes('reminder-cancel-filter')
+    && DESK_KINDS.includes('reminder-cancel-text')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
     && BYPASS_TARGET_KINDS.includes('unsupported'))
 
@@ -2842,6 +2843,209 @@ await check('S-AA: a missing reminder port degrades without cancelling anything'
   host.close()
   return result.foreground?.action === 'reply'
     && result.foreground.note === 'desk:reminder-cancel-filter-unavailable'
+    && result.foreground.text === '提醒功能暂不可用，这次没有取消。'
+})
+
+// ---- 切片 S-AM：按时间/文本取消提醒（docs/34 §5.5） --------------------------------
+
+await check('S-AM: 不带保留的时段取消按钟点收窄', () => {
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const clock = matchDeskAction('取消明天上午10点的提醒', at)
+  const period = matchDeskAction('取消明天上午的提醒', at)
+  return clock?.kind === 'reminder-cancel-filter'
+    && clock.fromAt === '2026-12-18T10:00:00+08:00'
+    && clock.toAt === '2026-12-18T11:00:00+08:00'
+    && clock.label === '明天上午10点'
+    && clock.keep === null
+    && period?.kind === 'reminder-cancel-filter'
+    && period.keep === null
+    && period.fromAt === '2026-12-18T05:00:00+08:00'
+    && period.toAt === '2026-12-18T12:00:00+08:00'
+})
+
+await check('S-AM: 按文取消只认提醒片段，序号与含糊句不误抢', () => {
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const text = matchDeskAction('取消开会的提醒', at)
+  const numbered = matchDeskAction('取消第2条的提醒', at)
+  // 带「保留」但没给时段：不是保留形态，也不能按文本猜成「开会…保留周会」。
+  const keepClause = matchDeskAction('取消开会的提醒，保留周会', at)
+  const vague = matchDeskAction('取消提醒', at)
+  return text?.kind === 'reminder-cancel-text'
+    && text.query === '开会'
+    && numbered?.kind === 'reminder-cancel'
+    && numbered.index === 2
+    && keepClause === null
+    && vague === null
+})
+
+await check('S-AM: 时段命中一条直接取消，不建任务', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const threadId = result.result.thread?.id ?? null
+  decided = 0
+  // 宿主时钟是上海 2026-11-11 18:00：「明天上午10点」= 11-12T02:00Z..03:00Z。
+  const inside = reminders.create({
+    threadId,
+    text: '开会',
+    dueAt: '2026-11-12T02:30:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const outside = reminders.create({
+    threadId,
+    text: '买菜',
+    dueAt: '2026-11-12T04:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const { result: turn } = await say(host, '取消明天上午10点的提醒')
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const statuses = { inside: reminders.get(inside.id)?.status, outside: reminders.get(outside.id)?.status }
+  host.close()
+  return decided === 0
+    && turn.foreground?.action === 'reminder-cancelled'
+    && turn.foreground.note === 'desk:reminder-cancel-filter'
+    && turn.foreground.reminderId === inside.id
+    && statuses.inside === 'cancelled'
+    && statuses.outside === 'pending'
+    && texts.some((text) => text.includes('已取消提醒：') && text.includes('「开会」'))
+})
+
+await check('S-AM: 时段命中多条只列候选，序号回退能命中同一条', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const threadId = result.result.thread?.id ?? null
+  decided = 0
+  const early = reminders.create({
+    threadId,
+    text: '晨跑',
+    dueAt: '2026-11-12T01:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const first = reminders.create({
+    threadId,
+    text: '开会A',
+    dueAt: '2026-11-12T02:10:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const second = reminders.create({
+    threadId,
+    text: '开会B',
+    dueAt: '2026-11-12T02:20:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const ambiguous = await say(host, '取消明天上午10点的提醒')
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const items = ambiguous.result.foreground?.items ?? []
+  const noDelete = reminders.get(first.id)?.status === 'pending'
+    && reminders.get(second.id)?.status === 'pending'
+  const listed = ambiguous.result.foreground?.action === 'reminder-cancel-ambiguous'
+    && ambiguous.result.foreground.source === 'time'
+    && items.length === 2
+    && items[0].index === 2
+    && items[1].index === 3
+  // 候选序号取自完整待提醒列表：回「取消第 2 条」必须取消开会A。
+  const picked = await say(host, '取消第 2 条提醒')
+  const statuses = {
+    early: reminders.get(early.id)?.status,
+    first: reminders.get(first.id)?.status,
+    second: reminders.get(second.id)?.status,
+  }
+  host.close()
+  return decided === 0
+    && listed
+    && noDelete
+    && items[0].text === '开会A'
+    && texts.some((text) => text.includes('先不批量取消') && text.includes('「开会A」'))
+    && picked.result.foreground?.action === 'reminder-cancelled'
+    && picked.result.foreground.reminderId === first.id
+    && statuses.first === 'cancelled'
+    && statuses.second === 'pending'
+    && statuses.early === 'pending'
+})
+
+await check('S-AM: 按文取消覆盖 1 / 多 / 0 三种命中', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const threadId = result.result.thread?.id ?? null
+  decided = 0
+  const report = reminders.create({
+    threadId,
+    text: '交周报',
+    dueAt: '2026-11-12T02:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const one = await say(host, '取消交周报的提醒')
+  const meetA = reminders.create({
+    threadId,
+    text: '开会A',
+    dueAt: '2026-11-12T03:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const meetB = reminders.create({
+    threadId,
+    text: '开会B',
+    dueAt: '2026-11-12T04:00:00Z',
+    now: new Date('2026-11-11T09:00:00Z'),
+  })
+  const many = await say(host, '取消开会的提醒')
+  const none = await say(host, '取消体检的提醒')
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const statuses = {
+    report: reminders.get(report.id)?.status,
+    meetA: reminders.get(meetA.id)?.status,
+    meetB: reminders.get(meetB.id)?.status,
+  }
+  host.close()
+  return decided === 0
+    && one.result.foreground?.action === 'reminder-cancelled'
+    && one.result.foreground.reminderId === report.id
+    && statuses.report === 'cancelled'
+    && many.result.foreground?.action === 'reminder-cancel-ambiguous'
+    && many.result.foreground.source === 'text'
+    && many.result.foreground.label === '开会'
+    && (many.result.foreground.items ?? []).length === 2
+    && statuses.meetA === 'pending'
+    && statuses.meetB === 'pending'
+    && none.result.foreground?.action === 'reply'
+    && none.result.foreground.note === 'desk:reminder-cancel-text'
+    && none.result.foreground.text === '没有找到提到「体检」的待提醒事项。'
+    && texts.some((text) => text.includes('有 2 条提醒提到「开会」，先不批量取消。'))
+    && texts.includes('没有找到提到「体检」的待提醒事项。')
+})
+
+await check('S-AM: 没有提醒端口时按文取消降级，不建任务', async () => {
+  const { host } = makeHost({
+    withReminders: false,
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+  })
+  await pair(host)
+  const { result } = await say(host, '取消开会的提醒')
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.note === 'desk:reminder-cancel-text'
     && result.foreground.text === '提醒功能暂不可用，这次没有取消。'
 })
 

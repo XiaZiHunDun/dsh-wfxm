@@ -559,6 +559,83 @@ if (l2Gaps.length > 0) {
   for (const gap of l2Gaps) console.log(`  - ${gap}`)
 }
 
+// ---- S-AM: 按时间/文本取消提醒（docs/34 §5.5 的 L3 原句） -----------------------------
+// 语料固定 150 行；这里补的是行为断言，不新增语料行：0/1/多命中都不建任务。
+async function runCancel(input, seed) {
+  const taskPort = makeTaskPort()
+  const decisions = []
+  const items = seed.map((item) => ({ ...item, repeat: 'none', when: item.when ?? '明天 10:00', repeatLabel: '不重复' }))
+  const reminders = {
+    create() { throw new Error('cancel case must not create') },
+    listPending() { return [...items] },
+    cancel(id) {
+      const item = items.find((entry) => entry.id === id)
+      if (item === undefined || item.status === 'cancelled') return null
+      item.status = 'cancelled'
+      return item
+    },
+  }
+  const foreground = createOrchestratorForeground({
+    tasks: makeTasks(),
+    decide: async () => {
+      decisions.push(input)
+      return JSON.stringify({ action: 'answer', text: '不该走到这里' })
+    },
+    taskPort: taskPort.port,
+    reminders,
+    todos: makeTodos().port,
+    now: () => NOW,
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: { id: 'th_cancel_am' },
+      project: null,
+      actor: null,
+      inbox: { id: 'inbox_cancel_am', msgId: 'msg_cancel_am' },
+    },
+    text: input,
+  })
+  return { outcome, taskPort, items, decisions }
+}
+
+const L3_CANCEL = '取消明天上午10点的提醒'
+const CANCEL_SEED = [
+  { id: 'r_c_early', text: '晨跑', dueAt: '2026-12-17T01:00:00.000Z' },
+  { id: 'r_c_1', text: '开会A', dueAt: '2026-12-17T02:10:00.000Z' },
+  { id: 'r_c_2', text: '开会B', dueAt: '2026-12-17T02:20:00.000Z' },
+  { id: 'r_c_out', text: '买菜', dueAt: '2026-12-17T04:00:00.000Z' },
+]
+const cancelOne = await runCancel(L3_CANCEL, [CANCEL_SEED[1], CANCEL_SEED[3]])
+const cancelMany = await runCancel(L3_CANCEL, [CANCEL_SEED[0], CANCEL_SEED[1], CANCEL_SEED[2]])
+const cancelZero = await runCancel(L3_CANCEL, [CANCEL_SEED[3]])
+const cancelText = await runCancel('取消开会的提醒', [CANCEL_SEED[1], CANCEL_SEED[2]])
+
+check('S-AM 取消提醒 1 命中：直接取消且不建任务', () => cancelOne.outcome.action === 'reminder-cancelled'
+  && cancelOne.outcome.note === 'desk:reminder-cancel-filter'
+  && cancelOne.items[0].status === 'cancelled'
+  && cancelOne.items[1].status === undefined
+  && cancelOne.taskPort.submitted.length === 0
+  && cancelOne.decisions.length === 0)
+
+check('S-AM 取消提醒 多/0 命中：不批量删、不建任务', () => cancelMany.outcome.action === 'reminder-cancel-ambiguous'
+  && cancelMany.outcome.source === 'time'
+  && (cancelMany.outcome.items ?? []).length === 2
+  && cancelMany.items.every((item) => item.status === undefined)
+  && cancelMany.taskPort.submitted.length === 0
+  && cancelMany.decisions.length === 0
+  && cancelZero.outcome.action === 'reminder-cancel-filtered'
+  && cancelZero.outcome.cancelled === 0
+  && cancelZero.taskPort.submitted.length === 0)
+
+check('S-AM 按文取消：多命中只列候选、不建任务', () => cancelText.outcome.action === 'reminder-cancel-ambiguous'
+  && cancelText.outcome.source === 'text'
+  && (cancelText.outcome.items ?? []).length === 2
+  && cancelText.items.every((item) => item.status === undefined)
+  && cancelText.taskPort.submitted.length === 0
+  && cancelText.decisions.length === 0)
+
 const covered = cases.filter((row) => row.tier === 'A' || row.tier === 'T').length
 console.log(`\nbutler-intake: ${pass} passed, ${fail} failed · covered ${covered}/150 · pending ${tiers.P} · refused ${tiers.X}`)
 if (fail > 0) process.exit(1)

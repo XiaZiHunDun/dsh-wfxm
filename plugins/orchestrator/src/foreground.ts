@@ -281,6 +281,18 @@ export type ForegroundOutcome = (
       threadId: string
       note?: FrontDeskNote
     }
+  // Slice S-AM（`reminder.filter`）：目标命中多条时只列候选，**不批量删**。
+  | {
+      action: 'reminder-cancel-ambiguous'
+      /** 用户说的目标：时段（「明天上午10点」）或文字片段（「开会」）。 */
+      label: string
+      /** 目标来源，宿主据此选回执句式。 */
+      source: 'time' | 'text'
+      /** 候选；`index` 是它在完整待提醒列表里的 1 基序号（回「取消第 N 条」可命中）。 */
+      items: (ReminderView & { index: number })[]
+      threadId: string
+      note?: FrontDeskNote
+    }
   // Slice BY (J5): 个人待办；宿主据此生成回执，前台不执行任何外部动作。
   // Slice S-O: 回执带上优先级与截止日。
   | {
@@ -718,6 +730,66 @@ function latestReceiptOn(tasks: TaskStore, threadId: string): ReceiptView | null
   return null
 }
 
+/**
+ * Slice S-AM（docs/34 §5.5）：取消提醒的安全阀。
+ *
+ * 命中 0 条明说「没有」；1 条直接取消；多条**不批量删**，只把候选列出来问
+ * 「取消哪一条」。候选带完整待提醒列表里的 1 基序号，这样 owner 回
+ * 「取消第 N 条」时能命中同一条。
+ */
+function cancelReminderCandidates(
+  port: ReminderPort,
+  pending: readonly ReminderView[],
+  candidates: readonly ReminderView[],
+  target: { label: string; source: 'time' | 'text' },
+  threadId: string,
+  note: FrontDeskNote,
+): ForegroundOutcome {
+  if (candidates.length === 0) {
+    if (target.source === 'text') {
+      return {
+        action: 'reply',
+        text: `没有找到提到「${target.label}」的待提醒事项。`,
+        threadId,
+        note,
+      }
+    }
+    // 时段口径沿用 S-AA 的诚实零回执：由宿主说「没有待提醒的事项」。
+    return {
+      action: 'reminder-cancel-filtered',
+      label: target.label,
+      keep: null,
+      cancelled: 0,
+      kept: 0,
+      threadId,
+      note,
+    }
+  }
+  if (candidates.length === 1) {
+    const cancelled = port.cancel(candidates[0].id)
+    if (cancelled === null) {
+      return { action: 'reply', text: '这条提醒已不存在或已被取消。', threadId, note }
+    }
+    return {
+      action: 'reminder-cancelled',
+      reminderId: cancelled.id,
+      text: cancelled.text,
+      when: cancelled.when,
+      threadId,
+      note,
+    }
+  }
+  const indexOf = new Map(pending.map((item, index) => [item.id, index + 1]))
+  return {
+    action: 'reminder-cancel-ambiguous',
+    label: target.label,
+    source: target.source,
+    items: candidates.map((item) => ({ ...item, index: indexOf.get(item.id) ?? 0 })),
+    threadId,
+    note,
+  }
+}
+
 export function createOrchestratorForeground(options: OrchestratorForegroundOptions): ForegroundHandler {
   const { tasks, decide } = options
   const liveStatuses = options.liveStatuses ?? DEFAULT_LIVE_STATUSES
@@ -1098,14 +1170,29 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       }
       const from = new Date(match.fromAt).getTime()
       const to = new Date(match.toAt).getTime()
+      const inWindow = (item: ReminderView): boolean => {
+        const due = new Date(item.dueAt).getTime()
+        return Number.isFinite(due) && due >= from && due < to
+      }
+      // S-AM：没有「保留」从句时走安全阀（0 明说 / 1 直接取消 / 多条只列候选）。
+      if (match.keep === null) {
+        const pending = reminders.listPending(threadId, 20)
+        return cancelReminderCandidates(
+          reminders,
+          pending,
+          pending.filter(inWindow),
+          { label: match.label, source: 'time' },
+          threadId,
+          note,
+        )
+      }
       // 保留项按「去空白 + 大小写不敏感」做包含匹配，与用户看到的文字同一口径。
-      const keep = match.keep === null ? null : match.keep.replace(/\s+/g, '').toLowerCase()
+      const keep = match.keep.replace(/\s+/g, '').toLowerCase()
       let cancelled = 0
       let kept = 0
       for (const item of reminders.listPending(threadId, 100)) {
-        const due = new Date(item.dueAt).getTime()
-        if (!Number.isFinite(due) || due < from || due >= to) continue
-        if (keep !== null && item.text.replace(/\s+/g, '').toLowerCase().includes(keep)) {
+        if (!inWindow(item)) continue
+        if (item.text.replace(/\s+/g, '').toLowerCase().includes(keep)) {
           kept += 1
           continue
         }
@@ -1121,6 +1208,29 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         threadId,
         note,
       }
+    }
+
+    // Slice S-AM：按提醒原文片段取消；同样只走安全阀，不批量删。
+    if (match.kind === 'reminder-cancel-text') {
+      if (reminders === null) {
+        return {
+          action: 'reply',
+          text: '提醒功能暂不可用，这次没有取消。',
+          threadId,
+          note,
+        }
+      }
+      const pending = reminders.listPending(threadId, 20)
+      const needle = match.query.replace(/\s+/g, '').toLowerCase()
+      const hits = pending.filter((item) => item.text.replace(/\s+/g, '').toLowerCase().includes(needle))
+      return cancelReminderCandidates(
+        reminders,
+        pending,
+        hits,
+        { label: match.query, source: 'text' },
+        threadId,
+        note,
+      )
     }
 
     if (match.kind === 'reminder-create') {

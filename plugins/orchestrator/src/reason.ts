@@ -93,6 +93,8 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'reminder-cancel': true,
   // Slice S-AA: `reminder.filter`（取消一个时段，保留句里那一条）。
   'reminder-cancel-filter': true,
+  // Slice S-AM: 按提醒原文片段取消（「取消开会的提醒」）。
+  'reminder-cancel-text': true,
   'reminder-create': true,
   'reminder-need-time': true,
   'todo-add': true,

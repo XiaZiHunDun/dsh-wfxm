@@ -167,6 +167,8 @@ const TURN_ROUTE_ACTION: Record<ForegroundOutcome['action'], RouteAction> = {
   'reminder-cancelled': 'accept',
   // Slice S-AA: 时段批量取消同样算接受了请求。
   'reminder-cancel-filtered': 'accept',
+  // Slice S-AM: 命中多条时只是反问「哪一条」，没有执行取消。
+  'reminder-cancel-ambiguous': 'answer',
   // Slice BY (J5): 记/完成待办算接受了请求，列出待办是回答。
   'todo-added': 'accept',
   'todo-list': 'answer',
@@ -2875,6 +2877,21 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `reminder-cancel-filter:${turn.threadId}:${turn.label}:${turn.cancelled}`,
+      })
+    }
+
+    // Slice S-AM: 目标命中多条时只列候选，不批量删；序号取自完整待提醒列表，
+    // 这样 owner 回「取消第 N 条」能落到同一条。
+    if (turn.action === 'reminder-cancel-ambiguous') {
+      const lines = turn.items.map((item) => `${item.index}. ${item.when}「${item.text}」`)
+      const intro = turn.source === 'text'
+        ? `有 ${turn.items.length} 条提醒提到「${turn.label}」，先不批量取消。`
+        : `${turn.label}有 ${turn.items.length} 条提醒，先不批量取消。`
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text: `${intro}回复「取消第 N 条」指定：\n${lines.join('\n')}` },
+        threadId: turn.threadId,
+        replyToMsgId,
       })
     }
 
