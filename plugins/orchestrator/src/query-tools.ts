@@ -24,6 +24,8 @@ export type QueryArgRule =
   | { kind: 'int'; min: number; max: number }
   /** 枚举字面量。 */
   | { kind: 'enum'; values: readonly string[] }
+  /** 布尔；不接受字符串 `"true"`。 */
+  | { kind: 'bool' }
   /** 1..n 字的短文本。 */
   | { kind: 'text'; max: number }
 
@@ -107,9 +109,13 @@ export const QUERY_TOOL_SPECS: Readonly<Record<FrontDeskQueryTool, QueryToolSpec
       query: { kind: 'text', max: 60 },
       days: { kind: 'int', min: 1, max: 90 },
       limit: { kind: 'int', min: 1, max: 3 },
+      // Slice S-AL（L3 L19）: IMAP 标准旗标，只读查询也能表达「未读 / 星标」。
+      unread: { kind: 'bool' },
+      flagged: { kind: 'bool' },
     },
-    hint: '关键词查邮件，只读，最多 3 封，返回正文摘录（≤1200 字/封），'
-      + '参数 query、days（1..90，默认 7）、limit（1..3）',
+    hint: '关键词 / 未读 / 星标查邮件，只读，最多 3 封，返回正文摘录（≤1200 字/封）；'
+      + '参数 query（可选）、days（1..90，默认 7）、limit（1..3）、unread、flagged；'
+      + 'query 为空时至少要给 unread 或 flagged',
   },
 }
 
@@ -137,6 +143,8 @@ function checkArg(key: string, rule: QueryArgRule, value: unknown): string | nul
       return typeof value === 'string' && rule.values.includes(value)
         ? null
         : `${key} 只能是 ${rule.values.join(' / ')}`
+    case 'bool':
+      return typeof value === 'boolean' ? null : `${key} 必须是 true 或 false`
     case 'text': {
       if (typeof value !== 'string') return `${key} 必须是字符串`
       const trimmed = value.trim()
@@ -184,6 +192,12 @@ export function validateQueryArgs(
   }
   const out = { ...args }
   if (tool === 'mail_lookup') {
+    // S-AL: 「未读/星标」可以不带关键词，但不能什么条件都不给（会变成全量扫描）。
+    const hasQuery = typeof out.query === 'string' && out.query.trim() !== ''
+    const hasFlag = out.unread === true || out.flagged === true
+    if (!hasQuery && !hasFlag) {
+      return { ok: false, reason: 'query-args-invalid', detail: 'mail_lookup 需要 query 或 unread/flagged 至少一项' }
+    }
     const days = out.days
     delete out.days
     // 模型只给天窗口；含今天共 days 天。没给 days 就不填 since，由端口取默认窗口。

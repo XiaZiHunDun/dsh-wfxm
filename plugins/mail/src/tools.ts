@@ -400,6 +400,7 @@ const MESSAGE_SCHEMA = {
     subject: { type: 'string', required: true },
     sizeBytes: { type: 'number', required: true },
     seen: { type: 'boolean', required: true },
+    flagged: { type: 'boolean', required: true },
   },
 } as const
 

@@ -4206,6 +4206,20 @@ await check('SZ: mail_lookup rejects a bad query, window, limit and unknown keys
   return cases.every((item) => !item.ok && item.reason === 'query-args-invalid')
 })
 
+await check('S-AL: mail_lookup accepts unread/flagged without a keyword', () => {
+  const flags = validateQueryArgs('mail_lookup', { unread: true, flagged: true, days: 2 }, CLOCK)
+  const noFilter = validateQueryArgs('mail_lookup', { days: 2 }, CLOCK)
+  const badBool = validateQueryArgs('mail_lookup', { unread: 'yes' }, CLOCK)
+  return flags.ok
+    && flags.args.unread === true
+    && flags.args.flagged === true
+    // CLOCK 是上海 2026-11-11；含今天共 2 天 → 2026-11-10。
+    && flags.args.since === '2026-11-10'
+    && !noFilter.ok
+    && noFilter.detail.includes('query 或 unread/flagged')
+    && !badBool.ok
+})
+
 await check('SZ: mail_lookup keeps the 15s port timeout, others stay at 2s', () => {
   // 只断言表里的数字，不真的等 15 秒。
   return queryToolTimeout('mail_lookup') === 15_000

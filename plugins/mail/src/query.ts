@@ -31,6 +31,10 @@ export interface MailSearchRequest {
   since?: string
   before?: string
   limit?: number
+  /** S-AL: 只看未读（IMAP `UNSEEN`）。 */
+  unread?: boolean
+  /** S-AL: 只看星标/重要（IMAP `FLAGGED`）。 */
+  flagged?: boolean
 }
 
 export interface MailMessageSummary {
@@ -41,6 +45,8 @@ export interface MailMessageSummary {
   subject: string
   sizeBytes: number
   seen: boolean
+  /** S-AL: IMAP `\Flagged`。 */
+  flagged: boolean
 }
 
 export interface MailSearchResult {
@@ -81,14 +87,18 @@ export interface MailReadResult {
  * 由 Python 侧一次 IMAP 登录里完成搜索与取正文。
  */
 export interface MailLookupRequest {
-  /** 关键词；含非 ASCII 时由 Python 侧本地过滤最近 200 封的头部。 */
-  query: string
+  /** 关键词；含非 ASCII 时由 Python 侧本地过滤最近 200 封的头部。可选：给旗标时可不填。 */
+  query?: string
   /** ISO 日期 `YYYY-MM-DD`。 */
   since?: string
   /** 最多读几封（1..3，默认 3）。 */
   limit?: number
   /** 每封正文最多返回多少字符（默认 1200，上限 2000）。 */
   maxChars?: number
+  /** S-AL: 只看未读（IMAP `UNSEEN`）。 */
+  unread?: boolean
+  /** S-AL: 只看星标/重要（IMAP `FLAGGED`）。 */
+  flagged?: boolean
 }
 
 export interface MailLookupItem {
@@ -322,7 +332,7 @@ export async function lookupMail(
 ): Promise<MailLookupResult> {
   const result = await queryMail(request, { ...options, action: 'lookup' })
   return {
-    query: String(result.query ?? request.query),
+    query: String(result.query ?? request.query ?? ''),
     total: Number(result.total ?? 0),
     scanned: Number(result.scanned ?? 0),
     skipped: Number(result.skipped ?? 0),

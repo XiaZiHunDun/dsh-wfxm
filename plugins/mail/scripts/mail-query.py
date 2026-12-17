@@ -309,11 +309,17 @@ def fetch_headers(imap, uids: list[int]) -> list[dict]:
             "subject": decode_header_value(message.get("Subject")),
             "sizeBytes": int(size.group(1)) if size else 0,
             "seen": "\\Seen" in (flags.group(1) if flags else ""),
+            "flagged": "\\Flagged" in (flags.group(1) if flags else ""),
         }
     return [parsed[uid] for uid in uids if uid in parsed]
 
 
 def matches_local(message: dict, request: dict) -> bool:
+    # S-AL: 未读/星标是 IMAP 标准旗标；本地过滤路径也要守住。
+    if request.get("unread") and message.get("seen"):
+        return False
+    if request.get("flagged") and not message.get("flagged"):
+        return False
     for field in ("from", "subject"):
         needle = request.get(field)
         if needle and str(needle).lower() not in message[field].lower():
@@ -326,15 +332,18 @@ def matches_local(message: dict, request: dict) -> bool:
     return True
 
 
-def search_mail(imap, request: dict) -> dict:
-    limit = request.get("limit", DEFAULT_LIMIT)
+def search_criteria(request: dict) -> list[str]:
+    """把请求翻成 IMAP SEARCH 条件；未读/星标走标准旗标（S-AL）。"""
     local_filter = has_non_ascii(request.get("query"), request.get("from"), request.get("subject"))
-
     criteria: list[str] = []
     if request.get("since"):
         criteria += ["SINCE", imap_date(request["since"])]
     if request.get("before"):
         criteria += ["BEFORE", imap_date(request["before"])]
+    if request.get("unread"):
+        criteria += ["UNSEEN"]
+    if request.get("flagged"):
+        criteria += ["FLAGGED"]
     if not local_filter:
         if request.get("from"):
             criteria += ["FROM", quote(request["from"])]
@@ -344,6 +353,13 @@ def search_mail(imap, request: dict) -> dict:
             criteria += ["TEXT", quote(request["query"])]
     if not criteria:
         criteria = ["ALL"]
+    return criteria
+
+
+def search_mail(imap, request: dict) -> dict:
+    limit = request.get("limit", DEFAULT_LIMIT)
+    local_filter = has_non_ascii(request.get("query"), request.get("from"), request.get("subject"))
+    criteria = search_criteria(request)
 
     typ, data = imap.uid("SEARCH", None, *criteria)
     if typ != "OK":
@@ -413,8 +429,20 @@ def lookup_mail(imap, request: dict) -> dict:
     """
     raw_query = request.get("query")
     query = raw_query.strip() if isinstance(raw_query, str) else ""
-    if query == "" or len(query) > MAX_LOOKUP_QUERY:
+    if len(query) > MAX_LOOKUP_QUERY:
         raise MailError("protocol", f"query must be 1..{MAX_LOOKUP_QUERY} characters")
+    # S-AL: 未读/星标可以单独作为条件；类型必须是 JSON 布尔。
+    for flag in ("unread", "flagged"):
+        value = request.get(flag)
+        if value is not None and not isinstance(value, bool):
+            raise MailError("protocol", f"{flag} must be a boolean")
+    unread = request.get("unread") is True
+    flagged = request.get("flagged") is True
+    if query == "" and not (unread or flagged):
+        raise MailError(
+            "protocol",
+            f"query must be 1..{MAX_LOOKUP_QUERY} characters, or set unread/flagged",
+        )
 
     limit = request.get("limit", DEFAULT_LOOKUP_LIMIT)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_LOOKUP_LIMIT:
@@ -425,7 +453,13 @@ def lookup_mail(imap, request: dict) -> dict:
         raise MailError("protocol", "maxChars must be a positive integer")
     max_chars = min(max_chars, MAX_LOOKUP_CHARS)
 
-    search_request = {"query": query, "limit": LOOKUP_CANDIDATES}
+    search_request = {"limit": LOOKUP_CANDIDATES}
+    if query:
+        search_request["query"] = query
+    if unread:
+        search_request["unread"] = True
+    if flagged:
+        search_request["flagged"] = True
     if request.get("since"):
         search_request["since"] = request["since"]
     found = search_mail(imap, search_request)
@@ -1006,7 +1040,12 @@ def self_test() -> int:
           clean_lookup_text("a\nb\tc") == "a\nb\tc")
     check("lookup text drops control chars and extra blank lines",
           clean_lookup_text("a\x00b\x07c\n\n\n\nd") == "abc\n\nd")
-    check("lookup rejects an empty query", expect_error(lambda: lookup_mail(None, {"query": "  "})))
+    check("lookup rejects an empty query without flags", expect_error(lambda: lookup_mail(None, {"query": "  "})))
+    check("lookup rejects a missing filter", expect_error(lambda: lookup_mail(None, {})))
+    check("lookup rejects non-boolean unread", expect_error(lambda: lookup_mail(None, {"unread": "yes"})))
+    check("search criteria include unseen/flagged",
+          search_criteria({"unread": True, "flagged": True}) == ["UNSEEN", "FLAGGED"])
+    check("search criteria fall back to ALL", search_criteria({}) == ["ALL"])
     check("lookup rejects an oversized limit", expect_error(lambda: lookup_mail(None, {"query": "x", "limit": 4})))
 
     part = extract_attachment_part(message, 0, None)

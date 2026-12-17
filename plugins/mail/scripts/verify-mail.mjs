@@ -273,9 +273,9 @@ process.stdin.on('end', () => {
 })
 `)
 
-await check('lookup sends query/since/limit/maxChars to the interpreter', async () => {
+await check('lookup sends query/flags/since/limit/maxChars to the interpreter', async () => {
   await lookupMail(
-    { query: '面试', since: '2026-11-16', limit: 2, maxChars: 300 },
+    { query: '面试', since: '2026-11-16', limit: 2, maxChars: 300, unread: true, flagged: true },
     { ...queryOptions, scriptPath: lookupScript },
   )
   const sent = JSON.parse(readFileSync(lookupCapture, 'utf8'))
@@ -284,6 +284,16 @@ await check('lookup sends query/since/limit/maxChars to the interpreter', async 
     && sent.request.since === '2026-11-16'
     && sent.request.limit === 2
     && sent.request.maxChars === 300
+    && sent.request.unread === true
+    && sent.request.flagged === true
+})
+
+await check('lookup allows unread/flagged without a keyword', async () => {
+  const result = await lookupMail({ unread: true }, { ...queryOptions, scriptPath: lookupScript })
+  const sent = JSON.parse(readFileSync(lookupCapture, 'utf8'))
+  return sent.request.query === undefined
+    && sent.request.unread === true
+    && result.query === ''
 })
 
 await check('lookup normalizes items, attachments and bad entries', async () => {

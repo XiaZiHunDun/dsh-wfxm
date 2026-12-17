@@ -16,7 +16,7 @@
 | # | 组成 | 落点 | 现状 |
 |---|---|---|---|
 | 1 | 底座 | [frontdesk.sdk.patch.yml](../plugins/orchestrator/assets/frontdesk.sdk.patch.yml)（`personaPrefix` + 全 `tool-*` 与 `plan-mode` 禁用）+ `DSH_PERMISSION_MODE=read-only` | 有；**黑名单**式 |
-| 2 | 稳定前缀 | [prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts)（身份 / 数据层 / 契约 / 规则 / 媒体 / **只读查询**）+ [prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) | 有；块级组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5` |
+| 2 | 稳定前缀 | [prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts)（身份 / 数据层 / 契约 / 规则 / 媒体 / **只读查询**）+ [prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) | 有；块级组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6` |
 | 3 | 易变尾 | [prompt.ts](../plugins/orchestrator/src/prompt.ts)（项目 / 活任务 / 时间 / 历史 / 消息 / 回合票据） | 有；预算硬编码 |
 | 4 | 工具面 | `scripts/serve.mjs` 的 `DSH_WFXM_TASK_TOOL_ONLY` 与环境开关 | 5 个：`task_status`、`task_control`、`task_rollback`、`image_understand`、`image_generate` |
 | 5 | 记忆 | 无 | **缺** |
@@ -342,7 +342,7 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 | 白名单为空（`DSH_WFXM_FRONTDESK_QUERY=off`） | 不教 `query`，模型仍输出则 `unknown-action` 降级 | `orchestrator-fallback: unknown-action` |
 
 提示块 `frontdesk.query` 只在白名单非空时拼进稳定前缀，组合戳固定为
-`fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5`（块版本与是否注入解耦，回查能定位版本）。
+`fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`（块版本与是否注入解耦，回查能定位版本）。
 
 ---
 
@@ -475,3 +475,4 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-16 | S-U 落地：§4.9 只读查询层——决策第 8 个**可选**动作 `query`（`query-tools.ts` 5 个本地 R0 白名单、单跳 + 第二跳只收 answer/ask、超时 2s / 结果 8 KiB）、提示块 `frontdesk.query`（`query:2`）、`frontdesk-query:*` 开放族、`serve.mjs` 只读端口；**不建任务不审批**，语料仍 119/150，`verify-orchestrator` 178 例 |
 | 2026-12-16 | S-Z 落地：白名单把低频的 `life_project_list` 换成 `mail_lookup`（仍是 5 个、仍全 R0）——Python 新增 `lookup` 动作在**同一次 IMAP 登录**里搜索 + 读前 3 封（正文 ≤1200 字/封、`days` 1..90 换算成上海 `since`、单封失败跳过并计数），端口超时 **15s**（`queryToolTimeout`），结果仍 ≤8 KiB；提示块 `frontdesk.query` v3 → **v4**，组合戳 `fd:1+data:1+contract:2+rules:3+tools:1+media:1+query:4` |
 | 2026-12-17 | S-AK 落地：修 L3 首轮两处路由——规则块追加第 20 条（原则/偏好/口径陈述直答确认）与第 21 条（天气/空气质量交任务层），查询块规则顺延 22–25；`frontdesk.rules` v3 → **v4**、`frontdesk.query` v4 → **v5**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5` |
+| 2026-12-17 | S-AL 落地：`mail_lookup` 新增 `unread` / `flagged`（IMAP `UNSEEN` / `FLAGGED`），`query` 改为可选且空条件双侧拒绝；提示块 `frontdesk.query` v5 → **v6**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`；`verify-mail` 66、`verify-orchestrator` 203 |

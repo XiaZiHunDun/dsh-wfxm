@@ -8,7 +8,7 @@
  * punctuation change in one block used to force a whole-asset version bump, so
  * the version recorded in `route_decisions.prompt_version` could not say *what*
  * changed. Now every turn records a composite stamp
- * (`fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5`) and
+ * (`fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`) and
  * `scripts/verify-prompt-assets.mjs` compares each block's hash against
  * `assets/prompt-assets.json`, so "which block, which version" is always
  * answerable.
@@ -59,7 +59,8 @@ export const PROMPT_BLOCKS = [
   // Slice S-W: 规则块插入第 19 条（显式「记住 X」走任务层），查询块规则顺延成 20–23。
   // Slice S-Z: 白名单把低频的 `life_project_list` 换成 `mail_lookup`（邮件只读）。
   // Slice S-AK: 查询块规则顺延成 22–25，第 24 条把天气/空气指回任务层。
-  { id: 'frontdesk.query', short: 'query', version: 5 },
+  // Slice S-AL: `mail_lookup` 增加 unread / flagged 过滤（L3 L19），提示同步。
+  { id: 'frontdesk.query', short: 'query', version: 6 },
 ] as const
 
 export type PromptBlockId = (typeof PROMPT_BLOCKS)[number]['id']
@@ -245,6 +246,8 @@ function queryArgSummary(name: (typeof FRONT_DESK_QUERY_TOOLS)[number]): string 
         return `${key}(${rule.min}..${rule.max}?)`
       case 'enum':
         return `${key}(${rule.values.join('|')}?)`
+      case 'bool':
+        return `${key}(true|false?)`
       case 'text':
         return `${key}(1..${rule.max} 字?)`
     }
