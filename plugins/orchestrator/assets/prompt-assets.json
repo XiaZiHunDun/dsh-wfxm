@@ -35,13 +35,13 @@
     },
     {
       "id": "frontdesk.query",
-      "version": 4,
-      "hash": "37f87de486879697defb09e57955c64005c3a02e92f41a293f09f017f1b63c89"
+      "version": 5,
+      "hash": "c96b09597c36e7a44ff9c23e103a1a32c4f2febc88624e9cafa6ef60794813d3"
     },
     {
       "id": "frontdesk.rules",
-      "version": 3,
-      "hash": "4de7e10714bbea8fecf6ac9ff550edf7c0dca083e04972a96f1ced95009e3bd7"
+      "version": 4,
+      "hash": "ca244e5dd082242a839bf2a64f3a62c6f640ac2ab0d912ab879f639ade63f593"
     },
     {
       "id": "frontdesk.tools",
