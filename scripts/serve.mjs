@@ -298,8 +298,16 @@ function createFrontDeskQueries({ calendarStore, financeStore, healthStore, home
         ? args.since
         : shanghaiDaysAgo(now(), MAIL_LOOKUP_DEFAULT_DAYS - 1)
       // 一次 IMAP 登录里搜索 + 读前 3 封；只读，不发、不删、不标已读。
+      // S-AL：未读/星标旗标必须透传给 Python，否则「重要未读」会退化成空条件。
       const found = await lookupMail(
-        { query, since, limit: MAIL_LOOKUP_LIMIT, maxChars: MAIL_LOOKUP_CHARS },
+        {
+          query,
+          since,
+          limit: MAIL_LOOKUP_LIMIT,
+          maxChars: MAIL_LOOKUP_CHARS,
+          ...(args.unread === true ? { unread: true } : {}),
+          ...(args.flagged === true ? { flagged: true } : {}),
+        },
         { account: account.account },
       )
       return {
