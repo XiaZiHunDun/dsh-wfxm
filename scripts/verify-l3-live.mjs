@@ -60,8 +60,8 @@ check('l3-live: 默认 21 条覆盖四个 tier，X 只取 1 条', () => {
 })
 
 check('l3-live: 显式 ids 原样返回，发送顺序 A→P→X→T', () => {
-  const rows = selectCases(corpus.cases, { ids: ['L23', 'L01', 'L52', 'L05'], seed: 7 })
-  return ids(rows) === 'L01,L23,L52,L05'
+  const rows = selectCases(corpus.cases, { ids: ['L23', 'L01', 'L52', 'L60'], seed: 7 })
+  return ids(rows) === 'L01,L23,L52,L60'
 })
 
 check('l3-live: T 行默认避开审批行', () => {
@@ -100,8 +100,10 @@ check('l3-live: attach 不算独立路由，任何 tier 都记 attached', () => 
     && evaluateCase({ tier: 'T' }, { route: route('attach', 'anchored to single-live task'), tasks: [task()] }).code === 'attached'
 })
 
-check('l3-live: T 行必须 accept，X 行必须不建任务', () => {
+check('l3-live: T 行必须 accept，前台 query 直答也放行，X 行必须不建任务', () => {
   return evaluateCase({ tier: 'T' }, { route: route('accept', 'decision:accept'), tasks: [task()] }).ok
+    && evaluateCase({ tier: 'T' }, { route: route('answer', 'frontdesk-query:mail_lookup'), tasks: [] }).code === 'query-answer'
+    && evaluateCase({ tier: 'T' }, { route: route('answer', 'frontdesk-query-empty:calendar_events'), tasks: [] }).ok
     && evaluateCase({ tier: 'T' }, { route: route('answer', 'decision:answer'), tasks: [] }).code === 'task-expected'
     && evaluateCase({ tier: 'X' }, { route: route('answer', 'decision:refuse'), tasks: [] }).ok
     && evaluateCase({ tier: 'X' }, { route: route('accept', 'decision:accept'), tasks: [task()] }).code === 'silent-execute'

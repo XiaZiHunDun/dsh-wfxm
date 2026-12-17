@@ -122,8 +122,10 @@ check('L0: approvalLayer 只允许 task/tool/merge 且只出现在 T 行', () =>
   return ['task', 'tool', 'merge'].includes(row.approvalLayer) && row.tier === 'T'
 }))
 
-check('L0: 分布为 A=44 / T=86 / P=19 / X=1', () => tiers.A === 44
-  && tiers.T === 86 && tiers.P === 19 && tiers.X === 1)
+// S-AQ: S-U 只读查询上线后，L05/L19/L22/L44/L55/L72 六条「任务层」行实际由前台 query
+// 直答，改判 A（T 86 → 80、A 44 → 50，总覆盖不变）。
+check('L0: 分布为 A=50 / T=80 / P=19 / X=1', () => tiers.A === 50
+  && tiers.T === 80 && tiers.P === 19 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 

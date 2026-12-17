@@ -112,10 +112,14 @@ export function evaluateCase(row, observation) {
   }
 
   if (row.tier === 'T') {
-    if (action !== 'accept') {
-      return { ok: false, code: 'task-expected', detail: `T 行应 accept，实际 ${action}（${reason}）` }
+    if (action === 'accept') {
+      return { ok: true, code: 'ok', detail: `accept（${reason}）` }
     }
-    return { ok: true, code: 'ok', detail: `accept（${reason}）` }
+    // S-AQ: 只读查询由前台直接回答，比建任务更短；不算 T 行失败。
+    if (action === 'answer' && reason.startsWith('frontdesk-query')) {
+      return { ok: true, code: 'query-answer', detail: `query 直答（${reason}）` }
+    }
+    return { ok: false, code: 'task-expected', detail: `T 行应 accept，实际 ${action}（${reason}）` }
   }
 
   if (row.tier === 'P') {
