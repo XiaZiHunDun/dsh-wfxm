@@ -41,6 +41,7 @@ const SUITES = [
   { name: 'finance', file: 'plugins/finance/scripts/verify-finance.mjs', ci: true },
   { name: 'health', file: 'plugins/health/scripts/verify-health.mjs', ci: true },
   { name: 'home', file: 'plugins/home/scripts/verify-home.mjs', ci: true },
+  { name: 'im', file: 'plugins/im/scripts/verify-im.mjs', ci: true },
   // Host-profile check: needs an installed dsh and its headless profile.
   { name: 'search', file: 'scripts/verify-search.mjs', ci: false },
   { name: 'project-tools', file: 'plugins/governance/scripts/verify-project-tools.mjs', ci: true },

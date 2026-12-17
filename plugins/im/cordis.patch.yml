@@ -1,0 +1,5 @@
+# dsh-wfxm IM bundle layer (S-AW: one approved plain-text send).
+# Inserted into a profile by `node scripts/install-profile-bundle.mjs --bundle @dsh-wfxm/im`.
+- insert:
+    - id: dsh-wfxm-im
+      name: '@dsh-wfxm/im'

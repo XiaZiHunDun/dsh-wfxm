@@ -217,6 +217,7 @@
 | **生活** | `mail_search` / `mail_read` | J1/J2 | Mail | R0 | `chat` |
 | | `mail_draft` | J3 | Mail | R2 | `chat` |
 | | `mail_send` | J3 | Mail | **R3** | `chat` |
+| | `im_send`（单条纯文本，收件人必须是显式 `chat_id` / `open_id`） | —（S-AW） | IM | **R3** | `chat` |
 | | `cal_list` / `cal_create` / `cal_update` | J4 | Calendar | R0 / R2 | `chat` |
 | **派遣** | `expert_delegate` | O1 | —（ExpertExecutor） | 继承 | `chat` `task` |
 

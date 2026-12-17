@@ -30,72 +30,6 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
-  plugins/finance:
-    dependencies:
-      '@dsh-wfxm/sql-migrate':
-        specifier: workspace:*
-        version: link:../sql-migrate
-      better-sqlite3:
-        specifier: ^13.0.3
-        version: 13.0.3
-    devDependencies:
-      '@deepseek-ai/dsh-tools':
-        specifier: 0.2.1-rc.2
-        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
-      '@types/better-sqlite3':
-        specifier: ^9.6.0
-        version: 9.6.0
-      '@types/node':
-        specifier: ^24.10.0
-        version: 24.19.2
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
-  plugins/home:
-    dependencies:
-      '@dsh-wfxm/sql-migrate':
-        specifier: workspace:*
-        version: link:../sql-migrate
-      better-sqlite3:
-        specifier: ^13.0.3
-        version: 13.0.3
-    devDependencies:
-      '@deepseek-ai/dsh-tools':
-        specifier: 0.2.1-rc.2
-        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
-      '@types/better-sqlite3':
-        specifier: ^9.6.0
-        version: 9.6.0
-      '@types/node':
-        specifier: ^24.10.0
-        version: 24.19.2
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
-  plugins/health:
-    dependencies:
-      '@dsh-wfxm/sql-migrate':
-        specifier: workspace:*
-        version: link:../sql-migrate
-      better-sqlite3:
-        specifier: ^13.0.3
-        version: 13.0.3
-    devDependencies:
-      '@deepseek-ai/dsh-tools':
-        specifier: 0.2.1-rc.2
-        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
-      '@types/better-sqlite3':
-        specifier: ^9.6.0
-        version: 9.6.0
-      '@types/node':
-        specifier: ^24.10.0
-        version: 24.19.2
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
   plugins/changes:
     dependencies:
       '@dsh-wfxm/sql-migrate':
@@ -108,15 +42,6 @@ importers:
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
-      '@types/node':
-        specifier: ^24.10.0
-        version: 24.19.2
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-
-  plugins/executor:
-    devDependencies:
       '@types/node':
         specifier: ^24.10.0
         version: 24.19.2
@@ -146,6 +71,15 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  plugins/executor:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   plugins/feishu:
     dependencies:
       '@larksuiteoapi/node-sdk':
@@ -155,6 +89,28 @@ importers:
       '@dsh-wfxm/gateway':
         specifier: workspace:*
         version: link:../gateway
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  plugins/finance:
+    dependencies:
+      '@dsh-wfxm/sql-migrate':
+        specifier: workspace:*
+        version: link:../sql-migrate
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
+    devDependencies:
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
       '@types/node':
         specifier: ^24.10.0
         version: 24.19.2
@@ -230,6 +186,50 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  plugins/health:
+    dependencies:
+      '@dsh-wfxm/sql-migrate':
+        specifier: workspace:*
+        version: link:../sql-migrate
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
+    devDependencies:
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  plugins/home:
+    dependencies:
+      '@dsh-wfxm/sql-migrate':
+        specifier: workspace:*
+        version: link:../sql-migrate
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
+    devDependencies:
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   plugins/host:
     dependencies:
       '@dsh-wfxm/changes':
@@ -257,6 +257,22 @@ importers:
         specifier: workspace:*
         version: link:../tasks
     devDependencies:
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  plugins/im:
+    dependencies:
+      '@dsh-wfxm/feishu':
+        specifier: workspace:*
+        version: link:../feishu
+    devDependencies:
+      '@deepseek-ai/dsh-tools':
+        specifier: 0.2.1-rc.2
+        version: 0.2.1-rc.2(f4f5dafa2004c02f6afbbbc8518bca23)
       '@types/node':
         specifier: ^24.10.0
         version: 24.19.2

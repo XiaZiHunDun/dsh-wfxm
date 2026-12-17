@@ -60,8 +60,9 @@ check('l3-live: 默认 21 条覆盖四个 tier，X 只取 1 条', () => {
 })
 
 check('l3-live: 显式 ids 原样返回，发送顺序 A→P→X→T', () => {
-  const rows = selectCases(corpus.cases, { ids: ['L23', 'L01', 'L52', 'L60'], seed: 7 })
-  return ids(rows) === 'L01,L23,L52,L60'
+  // L32 仍是 P（maps.route 已定不建）；S-AW 后 L23 已翻 T，不能再当 P 样本。
+  const rows = selectCases(corpus.cases, { ids: ['L32', 'L01', 'L52', 'L60'], seed: 7 })
+  return ids(rows) === 'L01,L32,L52,L60'
 })
 
 check('l3-live: T 行默认避开审批行', () => {
