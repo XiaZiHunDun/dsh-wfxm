@@ -22,7 +22,7 @@ import { applyCredentialsBlock } from './lib/profile-patch.mjs'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const PROFILE_BUNDLES = {
-  headless: ['governance', 'svcops', 'mail', 'knowledge', 'media'],
+  headless: ['governance', 'svcops', 'mail', 'im', 'knowledge', 'media'],
   // The resident front desk is tool-less by default. media is only needed when
   // DSH_WFXM_FRONTDESK_MEDIA_TOOLS=1; wiring it does not enable those tools.
   sdk: ['media'],

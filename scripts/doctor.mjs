@@ -53,7 +53,7 @@ import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userConfigDir } from
 import { readReleaseInfo } from './lib/release-info.mjs'
 import { parseServeConfig } from './lib/startup.mjs'
 
-const CORE_BUNDLES = ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']
+const CORE_BUNDLES = ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/im', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']
 
 function parseArgs(argv) {
   const options = {

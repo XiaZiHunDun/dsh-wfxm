@@ -322,7 +322,7 @@ printf '{"name":"dsh-profile-%s","private":true,"dsh":{"profile":{"bundles":["@d
     })
     equal(first.status, 0, `first install-profiles: ${first.stdout}\n${first.stderr}`)
     for (const [name, bundles] of [
-      ['headless', ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']],
+      ['headless', ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/im', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']],
       ['sdk', ['@dsh-wfxm/media']],
     ]) {
       const pkg = JSON.parse(readFileSync(join(home, '.dsh', 'profiles', name, 'package.json'), 'utf8'))

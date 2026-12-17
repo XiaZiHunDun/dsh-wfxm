@@ -669,7 +669,7 @@ function dirs(ctx) {
 function profiles(ctx) {
   const info = readReleaseInfo(ctx.root)
   if (info.kind !== 'runtime') {
-    const needsBuild = ['orchestrator', 'executor', 'feishu', 'media', 'governance', 'svcops', 'mail', 'knowledge']
+    const needsBuild = ['orchestrator', 'executor', 'feishu', 'media', 'governance', 'svcops', 'mail', 'im', 'knowledge']
       .some((name) => !existsSync(join(ctx.root, 'plugins', name, 'lib', 'index.js')))
     if (needsBuild && !ctx.dryRun) {
       const build = runScript(ctx, 'build.mjs', [], { timeout: 600_000 })
