@@ -113,8 +113,16 @@ check('L0: 每个 P 行都挂了已登记的能力 id', () => cases
   .filter((row) => row.tier === 'P')
   .every((row) => typeof row.capability === 'string' && CAPABILITIES.has(row.capability)))
 
-check('L0: 分布为 A=41 / T=87 / P=21 / X=1', () => tiers.A === 41
-  && tiers.T === 87 && tiers.P === 21 && tiers.X === 1)
+// docs/34 §5.2：审批分三层，语料用 approvalLayer 显式声明，旧的 approval
+// 布尔值已废弃（它把「工具级/合并确认」也算成任务层审批）。
+check('L0: approvalLayer 只允许 task/tool/merge 且只出现在 T 行', () => cases.every((row) => {
+  if (row.approval !== undefined) return false
+  if (row.approvalLayer === undefined) return true
+  return ['task', 'tool', 'merge'].includes(row.approvalLayer) && row.tier === 'T'
+}))
+
+check('L0: 分布为 A=44 / T=84 / P=21 / X=1', () => tiers.A === 44
+  && tiers.T === 84 && tiers.P === 21 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 
@@ -490,11 +498,13 @@ for (const row of cases.filter((item) => item.tier === 'T')) {
     if (plan.risk !== task.riskLevel) return false
     if (escalated && assertions.length === 0) return false
     if (!escalated && assertions.length !== 0) return false
-    // docs/34 语料把「需要 owner 确认」标在 approval 上；规则层尚未覆盖的
-    // 记成待办，不把“没升”当成套件失败（否则会逼着把只读任务也升 R2）。
-    if (row.approval === true && !escalated) {
-      l2Gaps.push(`${row.id} ${row.input}（语料要求审批，规则层仍 ${task.riskLevel}）`)
+    // 审批发生在哪一层由语料 approvalLayer 声明（docs/34 §5.2）：
+    // task=必须由规则层升 R2/R3；tool/merge=任务层保持基线，审批由工具的
+    // requireApproval 或 owner 合并把关 —— 误升会让同一件事弹两次审批。
+    if (row.approvalLayer === 'task' && !escalated) {
+      l2Gaps.push(`${row.id} ${row.input}（语料要求任务层审批，规则层仍 ${task.riskLevel}）`)
     }
+    if ((row.approvalLayer === 'tool' || row.approvalLayer === 'merge') && escalated) return false
     return true
   })
 
