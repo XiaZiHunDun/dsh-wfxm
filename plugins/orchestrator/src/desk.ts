@@ -607,6 +607,14 @@ function matchLeads(text: string): LeadPlan {
 const REMINDER_CUE = /(提醒|记得|别忘了)/
 const REMINDER_LIST = /(我的提醒|提醒列表|提醒清单|有哪些提醒|提醒有哪些|看看提醒|查看提醒)/
 const REMINDER_CANCEL = /(取消|删除|删掉|清掉)/
+/** 取消命令只能用取消动词开头（可带礼貌前缀）；「明天上午的提醒取消」不算。 */
+const REMINDER_CANCEL_HEAD = /^\s*(?:请|帮我|帮忙|麻烦)?\s*(?:取消|删除|删掉|清掉)/
+/**
+ * Slice S-AT: 「提醒我…记得…别忘了…」开头的创建句，句中再出现「取消/删除」
+ * 也只是要提醒的内容，不是取消命令（2026-12-17 真机：「提醒我明天早上8点测试
+ * S-AS 取消」被当成取消，desk 放弃后模型建了一条 50 秒的任务）。
+ */
+const REMINDER_CREATE_CUE = /(?:提醒我|提醒一下我|提醒下我|记得|别忘了)/
 
 /**
  * `reminder.filter`（docs/34 §四 L08）：「取消明天上午的提醒，但保留周会。」
@@ -721,7 +729,9 @@ function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | nu
   const window = matchReminderCancelWindow(text, wall)
   if (window !== null) return window
 
-  if (REMINDER_CANCEL.test(text) && /提醒/.test(text)) {
+  // Slice S-AT: 不是取消命令、而是创建句里的「取消」内容时，跳过整个取消分支。
+  const createIntent = !REMINDER_CANCEL_HEAD.test(text) && REMINDER_CREATE_CUE.test(text)
+  if (REMINDER_CANCEL.test(text) && /提醒/.test(text) && !createIntent) {
     const m = /(?:取消|删除|删掉|清掉)\s*(?:第\s*)?(\d+|[一二两三四五六七八九十]+)\s*(?:条|个)?\s*(?:的)?\s*(?:提醒|提醒事项)/.exec(text)
       ?? /(?:取消|删除|删掉|清掉)\s*提醒\s*(?:的)?\s*(?:第\s*)?(\d+|[一二两三四五六七八九十]+)/.exec(text)
     if (m !== null) {
@@ -742,6 +752,9 @@ function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | nu
     // S-AJ: 「明天下雪的话，提醒我…」没有可解析的钟点，真正缺的是天气条件的
     // 落点（城市/钟点都没有）。不再追问时间，交回模型按任务处理。
     if (WEATHER_PRECIP_WORD.test(text)) return null
+    // S-AT: 含「取消/删除」的创建句解析不出时间就交回模型，不把「记得取消…」
+    // 追问成「什么时候提醒你」。
+    if (createIntent && REMINDER_CANCEL.test(text)) return null
     return { kind: 'reminder-need-time' }
   }
 

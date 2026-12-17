@@ -638,6 +638,46 @@ check('S-AM 按文取消：多命中只列候选、不建任务', () => cancelTe
   && cancelText.taskPort.submitted.length === 0
   && cancelText.decisions.length === 0)
 
+// ---- S-AT: 创建句里的「取消」是内容，不抢取消命令 ----------------------------
+async function runMixedCreate(input) {
+  const taskPort = makeTaskPort()
+  const decisions = []
+  const reminders = makeReminders([])
+  const foreground = createOrchestratorForeground({
+    tasks: makeTasks(),
+    decide: async () => {
+      decisions.push(input)
+      return JSON.stringify({ action: 'answer', text: '不该走到这里' })
+    },
+    taskPort: taskPort.port,
+    reminders: reminders.port,
+    todos: makeTodos().port,
+    now: () => NOW,
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: { id: 'th_mixed_at' },
+      project: null,
+      actor: null,
+      inbox: { id: 'inbox_mixed_at', msgId: 'msg_mixed_at' },
+    },
+    text: input,
+  })
+  return { outcome, reminders, taskPort, decisions }
+}
+
+const mixedCreate = await runMixedCreate('提醒我明天早上8点测试 S-AT 取消')
+
+check('S-AT 混合句：直接建提醒且不建任务', () => mixedCreate.outcome.action === 'reminder-created'
+  && mixedCreate.outcome.note === 'desk:reminder-create'
+  && mixedCreate.outcome.text === '测试 S-AT 取消'
+  && mixedCreate.outcome.dueAt === '2026-12-17T00:00:00.000Z'
+  && mixedCreate.reminders.items.length === 1
+  && mixedCreate.taskPort.submitted.length === 0
+  && mixedCreate.decisions.length === 0)
+
 const covered = cases.filter((row) => row.tier === 'A' || row.tier === 'T').length
 console.log(`\nbutler-intake: ${pass} passed, ${fail} failed · covered ${covered}/150 · pending ${tiers.P} · refused ${tiers.X}`)
 if (fail > 0) process.exit(1)

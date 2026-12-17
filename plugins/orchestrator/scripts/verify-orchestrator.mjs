@@ -3050,6 +3050,52 @@ await check('S-AM: 没有提醒端口时按文取消降级，不建任务', asyn
     && result.foreground.text === '提醒功能暂不可用，这次没有取消。'
 })
 
+await check('S-AT: 创建句里的「取消」是内容，不抢取消命令', () => {
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const mixed = matchDeskAction('提醒我明天早上8点测试 S-AS 取消', at)
+  const createWithCancel = matchDeskAction('明天9点提醒我取消开会', at)
+  const cancel = matchDeskAction('取消第 1 条提醒', at)
+  const cancelText = matchDeskAction('取消开会的提醒', at)
+  const trailing = matchDeskAction('把明天上午的提醒取消', at)
+  const vague = matchDeskAction('记得取消明天上午的会议', at)
+  return mixed?.kind === 'reminder-create'
+    && mixed.at === '2026-12-18T00:00:00.000Z'
+    && mixed.text === '测试 S-AS 取消'
+    && createWithCancel?.kind === 'reminder-create'
+    && createWithCancel.text === '取消开会'
+    && cancel?.kind === 'reminder-cancel'
+    && cancel.index === 1
+    && cancelText?.kind === 'reminder-cancel-text'
+    && cancelText.query === '开会'
+    // 取消动词在尾部、或只有「记得取消…」没给时间：都不猜，交回模型。
+    && trailing === null
+    && vague === null
+})
+
+await check('S-AT: 混合句直接建提醒，不落到任务层', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '提醒我明天早上8点测试 S-AT 取消')
+  await host.pump()
+  const threadId = result.result.thread.id
+  const pending = reminders.listPending(threadId)
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  host.close()
+  return decided === 0
+    && result.foreground?.action === 'reminder-created'
+    && result.foreground.note === 'desk:reminder-create'
+    && pending.length === 1
+    && pending[0].text === '测试 S-AT 取消'
+    && pending[0].dueAt === '2026-11-12T00:00:00.000Z'
+    && texts.some((text) => text.includes('测试 S-AT 取消') && text.includes('已设提醒'))
+})
+
 await check('desk: missing reminder port replies unavailable without the model', async () => {
   let decided = 0
   const { host } = makeHost({
