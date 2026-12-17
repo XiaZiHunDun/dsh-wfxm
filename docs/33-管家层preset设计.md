@@ -476,3 +476,4 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-16 | S-Z 落地：白名单把低频的 `life_project_list` 换成 `mail_lookup`（仍是 5 个、仍全 R0）——Python 新增 `lookup` 动作在**同一次 IMAP 登录**里搜索 + 读前 3 封（正文 ≤1200 字/封、`days` 1..90 换算成上海 `since`、单封失败跳过并计数），端口超时 **15s**（`queryToolTimeout`），结果仍 ≤8 KiB；提示块 `frontdesk.query` v3 → **v4**，组合戳 `fd:1+data:1+contract:2+rules:3+tools:1+media:1+query:4` |
 | 2026-12-17 | S-AK 落地：修 L3 首轮两处路由——规则块追加第 20 条（原则/偏好/口径陈述直答确认）与第 21 条（天气/空气质量交任务层），查询块规则顺延 22–25；`frontdesk.rules` v3 → **v4**、`frontdesk.query` v4 → **v5**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5` |
 | 2026-12-17 | S-AL 落地：`mail_lookup` 新增 `unread` / `flagged`（IMAP `UNSEEN` / `FLAGGED`），`query` 改为可选且空条件双侧拒绝；提示块 `frontdesk.query` v5 → **v6**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`；`verify-mail` 66、`verify-orchestrator` 203 |
+| 2026-12-17 | S-AL 补丁：`serve.mjs` 的 `mail_lookup` 适配器透传 `unread` / `flagged`（首版漏透传，真机回归暴露）；查询块版本仍为 `query:6` |
