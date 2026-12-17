@@ -1763,6 +1763,26 @@ await check('a supplement steers the running task and acks the restart', async (
     && outbound.some((text) => text.includes('已按补充指令重新开始'))
 })
 
+await check('Slice AS: the desk predicate reaches ingest', async () => {
+  const seen = []
+  const { host } = makeHost({
+    options: {
+      deskCommandCheck: (text) => {
+        seen.push(text)
+        return text.includes('提醒')
+      },
+    },
+  })
+  await pair(host)
+  await say(host, '统计大文件')
+  host.stores.tasks.claimTask({ owner: 'w1', leaseMs: 60_000, now: now() })
+
+  await say(host, '取消第 1 条提醒')
+  host.close()
+  // 行为本身由 gateway 的 Slice AS 用例覆盖；这里只证明宿主把开关接进了 ingest。
+  return seen.filter((text) => text === '取消第 1 条提醒').length === 1
+})
+
 await check('an identical repeat does not steer the live task', async () => {
   const { host } = makeHost()
   await pair(host)

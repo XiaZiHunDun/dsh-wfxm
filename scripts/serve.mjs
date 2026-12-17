@@ -92,6 +92,7 @@ import {
   createOrchestratorForeground,
   listPromptAssets,
   listPromptBlocks,
+  matchDeskAction,
   summarizeConversationSemantics,
 } from '@dsh-wfxm/orchestrator'
 import {
@@ -654,6 +655,9 @@ async function main() {
           transport: forwardedTransport,
           presentation: config.presentation,
           duplicateWindowMs: config.duplicateWindowSeconds * 1000,
+          // Slice AS: 任务存活时，确定性 desk 命令（取消/列出提醒等）不进任务槽，
+          // 否则会被当成补充指令并重启任务（2026-12-17 真机 L31）。
+          deskCommandCheck: (text) => matchDeskAction(text, new Date()) !== null,
           snapshot: snapshotPort,
           project: projectPort,
           rollback: createPreimageRollbackPort(stores.snapshot),

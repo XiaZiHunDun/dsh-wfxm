@@ -271,6 +271,14 @@ export interface IngestDeps {
    * desk instead of relaying it into a parked task that would never consume it.
    */
   supplementCheck?: ((text: string, status: string) => boolean) | null
+  /**
+   * Slice AS: does this text belong to the deterministic front-desk rules
+   * (reminder cancel/list/create, todo, ...)? Host-composed from
+   * `matchDeskAction`. A `true` answer keeps the message out of a live task even
+   * while it is `running`: 「取消第 1 条提醒」 must not be appended as a
+   * supplement, which would abort and restart the attempt (2026-12-17 真机).
+   */
+  deskCommandCheck?: ((text: string) => boolean) | null
 }
 
 export interface IngestResult {
@@ -1496,7 +1504,14 @@ export async function ingestInbound(
   // "在 beta 项目里…" is still delivered to alpha by the front desk.
   if (projectConflict) followUp = null
 
-  if (followUp !== null && followUp.taskId !== null && threadId !== null && !projectConflict) {
+  // Slice AS: deterministic desk commands never enter a live task. Without this
+  // guard 「取消第 1 条提醒」 became a supplement: it aborted the running attempt
+  // and appended itself to the task intent (2026-12-17 真机 L31）。
+  const deskOwned = followUp !== null
+    && deps.deskCommandCheck != null
+    && deps.deskCommandCheck(textOf(input.content) ?? '')
+
+  if (followUp !== null && followUp.taskId !== null && threadId !== null && !projectConflict && !deskOwned) {
     const taskId = followUp.taskId
     const live = followUp.status !== null && LIVE_STATUSES.includes(followUp.status)
     const wakeable = followUp.requiresGrantCheck

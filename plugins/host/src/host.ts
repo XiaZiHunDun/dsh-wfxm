@@ -554,6 +554,12 @@ export interface WfxmHostOptions {
    * inside this factory, so a pre-built handler could not reach them.
    */
   foregroundFactory?: ((stores: { gateway: GatewayStore; tasks: TaskStore }) => ForegroundHandler) | null
+  /**
+   * Slice AS: deterministic desk commands (reminder cancel/list/create, ...)
+   * must not be relayed into a live task as a supplement. Host-composed from the
+   * orchestrator's `matchDeskAction`; absent keeps the anchor-always behaviour.
+   */
+  deskCommandCheck?: ((text: string) => boolean) | null
   snapshot?: SnapshotPort | null
   grants?: GrantStore | null
   /** AR37: current policy version; wake re-verification rejects drift. */
@@ -2243,6 +2249,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         project: ports.project,
         // 15 §9.6: 等输入的任务只吸收「补充」，否则回到前台提示先回答或停止。
         supplementCheck: isSupplementForLiveInput,
+        // Slice AS: 确定性 desk 命令不进活任务，交给前台执行。
+        deskCommandCheck: options.deskCommandCheck ?? null,
         approval: approvals === null ? null : ports.approvalAnswer,
         approvalDetails: approvals === null ? null : ports.approvalDetail,
         ...options.admission === undefined || options.admission === null

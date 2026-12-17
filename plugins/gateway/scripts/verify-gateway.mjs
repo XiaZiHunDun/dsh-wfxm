@@ -1381,6 +1381,37 @@ await check('ingest delivers an anchored follow-up to its task, not the orchestr
     && wake.followUp.taskId === null
 })
 
+// ---- Slice AS: desk 命令不进活任务 ------------------------------------------
+
+await check('a desk command is not relayed into a live task (Slice AS)', async () => {
+  const result = await ingestInbound({
+    store: anchorStore,
+    deskCommandCheck: (text) => text.includes('提醒'),
+  }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_desk_live',
+    externalUserId: 'open_anc',
+    content: { text: '取消第 1 条提醒' },
+    chatId: 'chat_one',
+  })
+  // 没有接线时保持旧行为：仍然锚定（证明开关确实生效）。
+  const anchored = await ingestInbound({ store: anchorStore }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_desk_live_unchecked',
+    externalUserId: 'open_anc',
+    content: { text: '删除第 2 条提醒' },
+    chatId: 'chat_one',
+  })
+  return result.bypassReason === null
+    && result.target.kind === 'orchestrator'
+    && result.followUp !== null
+    && result.followUp.taskId === 'task_one'
+    && result.inbox.status === 'routed'
+    && result.disposition === null
+    && anchored.bypassReason === 'task-anchor'
+    && anchored.target.kind === 'task'
+})
+
 // ---- task relay: only the module API, never ⑤'s tables (AR33) ----------------
 
 const relayCalls = []
