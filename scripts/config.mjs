@@ -13,9 +13,9 @@
  * No secret value is read into yaml, printed, or written to serve.env.
  *
  * `apply` is the one command an operator needs after editing wfxm.yaml:
- * validate → render → restart (when the service runs) → readiness/health →
- * doctor. A failed restart or doctor restores the previous serve.env and
- * restarts the old configuration. `--no-restart` stops after render.
+ * validate → render → re-link profile bundles → restart (when the service runs)
+ * → readiness/health → doctor. A failed restart or doctor restores the previous
+ * serve.env and restarts the old configuration. `--no-restart` stops after render.
  */
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, chmodSync, existsSync, readFileSync, statSync } from 'node:fs'
@@ -64,7 +64,7 @@ function usage() {
     '  show       print the effective config (env > wfxm.yaml > defaults), masked',
     '  validate   schema + cross checks with field-level errors',
     '  render     write serve.env from wfxm.yaml (merges unrelated keys, 0600, backup)',
-    '  apply      validate → render → restart if running → readiness → doctor (rollback on failure)',
+    '  apply      validate → render → re-link profile bundles → restart if running → readiness → doctor (rollback on failure)',
     '  migrate    create wfxm.yaml from an existing serve.env',
     '',
     'options:',
@@ -373,6 +373,26 @@ function stopPreviousInstance(env, envFile, dataDir, timeoutMs) {
   if (result.status !== 0) throw new Error(`旧配置实例停止失败：${tail(result)}`)
 }
 
+/**
+ * Profile bundles are `link:<packageDir>` dependencies, and every release is a
+ * new directory. After an upgrade the old target is gone, dsh skips the bundle
+ * silently and the task child loses those tools — so `apply` re-points them
+ * before the restart (docs/16).
+ */
+function relinkProfileBundles(env, dshHome) {
+  const result = spawnSync(process.execPath, [
+    join(moduleRoot, 'scripts', 'install-profiles.mjs'),
+    '--fix', '--dsh-home', dshHome, '--profile', 'all',
+  ], {
+    cwd: moduleRoot,
+    env: { ...env, DSH_HOME: dshHome, LD_LIBRARY_PATH: '' },
+    encoding: 'utf8',
+    timeout: 300_000,
+  })
+  if (result.status === 0) return { ok: true, detail: 'profile 的 @dsh-wfxm/* 链接已指向当前版本' }
+  return { ok: false, detail: tail(result, 300).replace(/\s+/g, ' ') }
+}
+
 function emitApply(summary) {
   if (has('json')) {
     console.log(JSON.stringify(summary, null, 2))
@@ -385,6 +405,10 @@ function emitApply(summary) {
     console.log(`models     ${summary.models.applied.join(', ')} 已应用`)
   }
   for (const warning of summary.warnings ?? []) console.log(`warn       ${warning}`)
+  if (summary.profiles?.ok === false) console.log(`profiles   warn: ${summary.profiles.detail}`)
+  else if (summary.profiles !== null && summary.profiles !== undefined) {
+    console.log(`profiles   ${summary.profiles.detail}`)
+  }
   if (summary.service.restart) {
     if (summary.service.ready) console.log(`service    已重启，${summary.service.ms}ms 内就绪`)
     else console.log(`service    ${summary.error ?? '重启失败'}`)
@@ -465,6 +489,11 @@ async function apply() {
     fail(`应用模型配置失败：${error instanceof Error ? error.message : String(error)}`, 1)
   }
   const warnings = modelRoleWarnings(models)
+  // A release upgrade moves the code directory, so the profile `link:` deps
+  // still point at the previous version and dsh skips those bundles silently
+  // (2026-12-17: Task 里 image_understand 消失). Re-point them for the version
+  // this apply will run; doctor's profile-bundles-resolve check judges success.
+  const profiles = relinkProfileBundles(renderEnv, dshHome)
   const summary = {
     ok: true,
     command: 'apply',
@@ -480,6 +509,7 @@ async function apply() {
         }
       : null,
     warnings,
+    profiles,
     service: { ...plan.service, ready: false, ms: null },
     doctor: null,
     rolledBack: false,

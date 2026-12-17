@@ -330,6 +330,39 @@ function checkProfiles(report, root, env, decideRunner, options, dshVersion) {
       missing.length === 0 ? null : '先运行 node scripts/build.mjs，再运行 node scripts/install-profiles.mjs --fix。',
     )
   }
+  checkProfileBundleLinks(report, dshHome, names)
+}
+
+/**
+ * A profile lists `@dsh-wfxm/*` in `dsh.profile.bundles`, but dsh resolves it
+ * through the profile's own `node_modules` link. After a version upgrade that
+ * link still points at the previous release directory; dsh then skips the
+ * bundle silently, so the task child loses its tools (2026-12-17: `image_understand`
+ * missing → the executor wrote its own script against `plugins/media/lib`).
+ * Presence in `bundles` is not enough, the link must resolve.
+ */
+function checkProfileBundleLinks(report, dshHome, names) {
+  const broken = []
+  for (const name of names) {
+    const profileDir = join(dshHome, 'profiles', name)
+    const bundles = readJson(join(profileDir, 'package.json'))?.dsh?.profile?.bundles
+    if (!Array.isArray(bundles)) continue
+    for (const bundle of bundles.filter((item) => typeof item === 'string' && item.startsWith('@dsh-wfxm/'))) {
+      const linked = readJson(join(profileDir, 'node_modules', bundle, 'package.json'))
+      if (linked === null) broken.push(`${name}: ${bundle}（链接不可解析）`)
+      else if (linked.name !== bundle) broken.push(`${name}: ${bundle}（指向 ${String(linked.name)}）`)
+    }
+  }
+  report.add(
+    'profile-bundles-resolve',
+    broken.length === 0 ? 'PASS' : 'FAIL',
+    broken.length === 0
+      ? `${names.join('/')} profile 的 @dsh-wfxm/* 链接均可解析`
+      : `dsh 会静默跳过以下 bundle，任务将缺少对应工具：${broken.join('; ')}`,
+    broken.length === 0
+      ? null
+      : '运行 node scripts/install-profiles.mjs --fix --profile all 把 link: 依赖重指到当前版本，然后重启服务。',
+  )
 }
 
 function checkDataDirs(report, config, fix) {

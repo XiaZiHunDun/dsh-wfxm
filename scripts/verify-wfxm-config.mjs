@@ -113,11 +113,17 @@ function runService(args, env, extra = {}) {
 function applyEnv(dir, home, sequence = null) {
   const dataDir = join(dir, 'data')
   mkdirSync(dataDir, { recursive: true })
-  // Model roles are applied to these two profile patches on `config apply`.
+  // Model roles are applied to these two profile patches on `config apply`;
+  // a real dsh profile also declares dsh.profile.bundles, which is what
+  // `install-profiles --fix` appends the WFXM bundles to.
   for (const profile of ['sdk', 'headless']) {
     const profileDir = join(home, '.dsh', 'profiles', profile)
     mkdirSync(profileDir, { recursive: true })
-    writeFileSync(join(profileDir, 'package.json'), '{}\n')
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+      name: `dsh-profile-${profile}`,
+      private: true,
+      dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
+    }))
   }
   const envPath = join(dir, 'serve.env')
   writeFileSync(envPath, [
@@ -425,6 +431,13 @@ try {
     equal(report.models.applied.sort().join(','), 'headless,sdk', 'model roles applied')
     const sdkPatch = readFileSync(join(home, '.dsh', 'profiles', 'sdk', 'cordis.patch.yml'), 'utf8')
     assert(/model: m/.test(sdkPatch), `sdk patch model: ${sdkPatch}`)
+    // docs/16: apply re-points profile link: deps at this release, otherwise dsh
+    // silently skips the bundle after an upgrade and the task loses its tools.
+    equal(report.profiles?.ok, true, `profiles relinked: ${JSON.stringify(report.profiles)}`)
+    const headlessPkg = JSON.parse(readFileSync(join(home, '.dsh', 'profiles', 'headless', 'package.json'), 'utf8'))
+    assert(headlessPkg.dependencies['@dsh-wfxm/media'] === `link:${join(root, 'plugins', 'media')}`,
+      `headless media link: ${JSON.stringify(headlessPkg.dependencies)}`)
+    assert(headlessPkg.dsh.profile.bundles.includes('@dsh-wfxm/media'), 'headless media bundle listed')
   })
 
   check('apply refuses an invalid yaml before writing serve.env', () => {

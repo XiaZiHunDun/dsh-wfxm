@@ -16,6 +16,34 @@ const SHELL_TOOLS = new Set(['bash', 'pwsh'])
 /** Tools a missing sandbox must refuse to run (docs/25 G-3). */
 const SANDBOX_GATED_TOOLS = new Set(['write', 'edit', 'str_replace_editor', 'bash', 'pwsh'])
 
+/**
+ * docs/25 G-4: `R0` is the front desk's "纯只读查询" level, but until now that
+ * only shaped the prompt. The executor stamps the task risk into the child, and
+ * this is what R0 may not do. `bash` stays available for read-only commands
+ * (`ls`, `df`, `cat`), so shell writes are detected separately.
+ */
+const SHELL_WRITE_PATTERNS: readonly RegExp[] = [
+  /\b(touch|mkdir|rmdir|rm|cp|mv|ln|chmod|chown|truncate|tee|install|dd)\b/,
+  /\bsed\s+-[a-zA-Z]*i/,
+  /\bgit\s+(add|commit|checkout|switch|reset|clean|stash|merge|rebase|push|tag)\b/,
+  /\b(npm|pnpm|yarn)\s+(install|add|remove|uninstall)\b/,
+]
+
+/** Quoted arguments are data, not redirection (`grep ">" file` is read-only). */
+function stripQuoted(command: string): string {
+  return command.replace(/'(?:[^']*)'|"(?:[^"\\]|\\.)*"/g, ' ')
+}
+
+function writesThroughShell(command: string): boolean {
+  // `2>/dev/null` and `2>&1` are spectators; a real `2>log` still writes.
+  const unquoted = stripQuoted(command).replace(/&>/g, '>')
+  for (const match of unquoted.matchAll(/(^|[^&])>{1,2}(?!&)\s*([^\s;|&]*)/g)) {
+    const target = match[2] ?? ''
+    if (target === '' || !target.startsWith('/dev/null')) return true
+  }
+  return SHELL_WRITE_PATTERNS.some((pattern) => pattern.test(unquoted))
+}
+
 function isUnder(root: string, target: string): boolean {
   const path = resolve(target)
   return path === root || path.startsWith(root + sep)
@@ -60,18 +88,42 @@ function matchesTool(pattern: string, toolName: string): boolean {
 
 /**
  * Evaluate one tool call. Unknown tools are allowed unless the session carries
- * a project id with an E3 allowlist: gating is deliberately narrow (project
- * allowlist + path boundary + shell denylist) rather than a full allowlist, so
- * adding a host tool does not require touching the policy.
+ * a project id with an E3 allowlist: gating is deliberately narrow (R0 read-only
+ * + project allowlist + path boundary + shell denylist) rather than a full
+ * allowlist, so adding a host tool does not require touching the policy.
  */
 export function evaluate(
   policy: Policy,
   toolName: string,
   args: unknown,
   projectId?: string | null,
+  riskLevel?: string | null,
 ): PolicyVerdict {
   if (existsSync(policy.killSwitchPath)) {
     return { verdict: 'deny', rule: 'kill-switch', reason: '全局 kill switch 已启用' }
+  }
+
+  // docs/25 G-4: the owner-facing level says "no side effects", so honour it
+  // instead of only describing it. R0 denials are explicit so the task receipt
+  // shows why the write did not happen (rerun as R1 when a file is wanted).
+  if (riskLevel === 'R0') {
+    if (WRITE_TOOLS.has(toolName)) {
+      return {
+        verdict: 'deny',
+        rule: 'risk-r0-write',
+        reason: `R0 任务只读：${toolName} 属于写操作；需要写入请以 R1 重新派发`,
+      }
+    }
+    if (SHELL_TOOLS.has(toolName)) {
+      const command = commandArgument(args)
+      if (command !== null && writesThroughShell(command)) {
+        return {
+          verdict: 'deny',
+          rule: 'risk-r0-write',
+          reason: 'R0 任务只读：shell 命令包含写文件/目录操作；需要写入请以 R1 重新派发',
+        }
+      }
+    }
   }
 
   // docs/25 G-3: an unavailable sandbox must fail closed instead of silently

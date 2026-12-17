@@ -424,8 +424,10 @@ export const ATTACH_MARKER = '[[ATTACH]]'
 const ATTACH_INSTRUCTION = '【交付约定】如果你在工作目录内生成了需要交付给用户的文件，'
   + `请在最终答复的最后用 ${ATTACH_MARKER} <相对路径> 逐行标出（最多 3 个，必须在工作目录内）。`
   + '不要把这个标记写进解释文字，也不要用它标注目录或不存在/超大的文件。'
+  + '需要保留的文件写在工作目录；不要只写 /tmp——每条命令的 /tmp 可能是独立 tmpfs，复查时文件已不存在。'
   + '看到图片时先用 read_image 直接读原图（原生多模态，图片以附件随消息下发）；'
-  + '只有 read_image 不可用或需要独立二次判断时，才用 image_understand（外部视觉模型兜底）；'
+  + 'read_image 不可用、当前模型不支持图片输入或需要独立二次判断时，改用 image_understand（外部视觉模型兜底）；'
+  + '不要自己写脚本直连媒体库（例如 import plugins/media/lib）或伪造同名工具来替代工具调用；'
   + '需要生成图片时用 image_generate（若该工具已挂载）；'
   + '生成图片返回的绝对路径也可用 [[ATTACH]] 交付。'
 
@@ -769,6 +771,13 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       ...(options.env ?? {}),
       DSH_WFXM_TASK_ID: task.id,
       DSH_WFXM_ATTEMPT: String(hooks.attempt),
+    }
+    // docs/25 G-4: governance needs the declared level to enforce R0 as
+    // read-only; a missing level keeps the previous prompt-only behaviour.
+    if (typeof task.riskLevel === 'string' && task.riskLevel !== '') {
+      env.DSH_WFXM_RISK_LEVEL = task.riskLevel
+    } else {
+      delete env.DSH_WFXM_RISK_LEVEL
     }
     // 服务进程的 `NODE_ENV=production` 描述的是宿主部署，不是用户仓库。让它
     // 传进任务命令会让 `pnpm install`/`npm ci` 跳过 devDependencies

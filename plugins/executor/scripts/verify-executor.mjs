@@ -191,6 +191,15 @@ await check('DSH_WFXM_PROJECT_ID reaches the child when the task has a project',
   return projectReport.outcome === 'succeeded' && summary.includes('project=proj-av')
 })
 
+// docs/25 G-4: governance reads the declared level from the child env.
+const riskTask = store.createTask({ intent: 'echo the declared risk', riskLevel: 'R0' })
+const riskReport = await makeWorker({ STUB_MODE: 'env-echo' }).runOnce()
+
+await check('DSH_WFXM_RISK_LEVEL reaches the child so governance can enforce R0', () => {
+  const summary = store.listReceipts(riskTask.id)[0]?.summary ?? ''
+  return riskReport.outcome === 'succeeded' && summary.includes('risk=R0')
+})
+
 // ---- Slice AP: same-thread context -----------------------------------------
 
 await check('thread context is appended after the intent on stdin', async () => {
@@ -579,6 +588,11 @@ await check('the asking attempt aborts its checkpoint and the prompt states the 
     // 2026-12-11：看图先走原生多模态 read_image，外部视觉模型只作兜底。
     && prompt.includes('read_image')
     && prompt.includes('兜底')
+    // 2026-12-17 真机：模型不支持图片输入时执行者自写脚本直连媒体库，绕过工具层。
+    && prompt.includes('不支持图片输入')
+    && prompt.includes('不要自己写脚本直连媒体库')
+    // docs/25 G-4：/tmp 在任务里不持久，要保留的文件落工作区。
+    && prompt.includes('/tmp')
 })
 
 await check('BE hierarchy 3: an empty context still declares the data zone', () => {

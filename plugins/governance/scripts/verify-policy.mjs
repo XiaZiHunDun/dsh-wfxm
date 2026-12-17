@@ -95,6 +95,42 @@ console.log(`${killOk ? 'PASS' : 'FAIL'} kill-switch -> ${killNext ? 'allow' : k
 if (killOk) pass += 1
 else fail += 1
 
+// docs/25 G-4: the executor stamps the declared level; R0 must really be
+// read-only, while read-only shell commands stay usable.
+process.env.DSH_WFXM_RISK_LEVEL = 'R0'
+const r0Cases = [
+  { name: 'write', args: { path: join(repoRoot, 'ok.txt') }, expect: 'deny' },
+  { name: 'edit', args: { file_path: join(repoRoot, 'README.md') }, expect: 'deny' },
+  { name: 'bash', args: { command: `touch ${join(repoRoot, 'x.txt')}` }, expect: 'deny' },
+  { name: 'bash', args: { command: `echo hi > ${join(repoRoot, 'x.txt')}` }, expect: 'deny' },
+  { name: 'bash', args: { command: `some-cmd 2>${join(repoRoot, 'err.log')}` }, expect: 'deny' },
+  { name: 'bash', args: { command: `ls -la ${repoRoot}` }, expect: 'allow' },
+  { name: 'bash', args: { command: `git status --short` }, expect: 'allow' },
+  { name: 'bash', args: { command: `grep -rn ">" ${join(repoRoot, 'README.md')}` }, expect: 'allow' },
+  { name: 'bash', args: { command: 'df -h 2>&1 >/dev/null' }, expect: 'allow' },
+  { name: 'bash', args: { command: 'df -h &>/dev/null' }, expect: 'allow' },
+  { name: 'read', args: { path: join(repoRoot, 'README.md') }, expect: 'allow' },
+]
+for (const [index, item] of r0Cases.entries()) {
+  let nextCalled = false
+  const decision = await pre(
+    { callId: `r0-${index + 1}`, name: item.name, arguments: item.args },
+    async () => {
+      nextCalled = true
+      return { kind: 'allow' }
+    },
+  )
+  const actual = nextCalled ? 'allow' : decision?.kind
+  const ok = actual === item.expect
+  if (ok) pass += 1
+  else fail += 1
+  console.log(
+    `${ok ? 'PASS' : 'FAIL'} R0 ${item.name} ${JSON.stringify(item.args)} -> ${actual}` +
+      (decision?.reason ? ` (${decision.reason})` : ''),
+  )
+}
+delete process.env.DSH_WFXM_RISK_LEVEL
+
 const db = new DatabaseConstructor(dbPath, { readonly: true })
 const rows = db.prepare('SELECT verdict, rule_id, COUNT(*) AS n FROM decisions GROUP BY verdict, rule_id ORDER BY verdict, rule_id').all()
 const total = db.prepare('SELECT COUNT(*) AS n FROM decisions').get().n

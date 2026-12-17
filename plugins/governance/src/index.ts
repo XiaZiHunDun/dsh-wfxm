@@ -258,10 +258,13 @@ export function apply(ctx: ContextLike): void {
     // E3: the executor stamps the task's project; sessions without one are
     // unaffected (chat / web keep the pre-E3 behaviour).
     const projectId = process.env.DSH_WFXM_PROJECT_ID?.trim() || undefined
+    // docs/25 G-4: the executor stamps the task's declared level; R0 may not
+    // write even inside an allowed root.
+    const riskLevel = process.env.DSH_WFXM_RISK_LEVEL?.trim() || undefined
     const inputDigest = createHash('sha256')
       .update(JSON.stringify(exec.arguments ?? null))
       .digest('hex')
-    const result = evaluate(policy, exec.name, exec.arguments, projectId)
+    const result = evaluate(policy, exec.name, exec.arguments, projectId, riskLevel)
     decisions.record({
       correlationId: exec.callId,
       ruleId: result.rule,

@@ -14,6 +14,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -356,6 +357,72 @@ printf '{"name":"dsh-profile-%s","private":true,"dsh":{"profile":{"bundles":["@d
     equal(linkedPkg.name, '@dsh-wfxm/media', 'new package target readable through updated symlink')
     const repinned = JSON.parse(readFileSync(join(profileDir, 'package.json'), 'utf8'))
     equal(repinned.dependencies['@dsh-wfxm/media'], `link:${newDir}`, 'package.json repinned')
+  })
+
+  check('doctor fails when a profile bundle link no longer resolves', () => {
+    const home = temp('resolve-home')
+    const binDir = temp('resolve-bin')
+    const stub = join(binDir, 'dsh')
+    writeFileSync(stub, `#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then echo "0.2.1-rc.2"; exit 0; fi
+name=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--profile" ]; then name="$2"; shift 2; else shift; fi
+done
+dir="$DSH_HOME/profiles/$name"
+mkdir -p "$dir"
+app="@deepseek-ai/dsh-headless"
+if [ "$name" = "sdk" ]; then app="@deepseek-ai/dsh-sdk-app"; fi
+if [ ! -f "$dir/package.json" ]; then
+  printf '{"name":"dsh-profile-%s","private":true,"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","%s"]}}}\\n' "$name" "$app" > "$dir/package.json"
+fi
+`)
+    chmodSync(stub, 0o755)
+    const env = {
+      ...process.env,
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DSH_BIN: stub,
+      DSH_WFXM_DATA_DIR: join(temp('resolve-data'), 'data'),
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX: '1',
+      LD_LIBRARY_PATH: '',
+      PATH: `${dirname(stub)}:${process.env.PATH ?? ''}`,
+    }
+    const script = join(root, 'scripts', 'install-profiles.mjs')
+    const wired = spawnSync(process.execPath, [script, '--fix', '--profile', 'all'], {
+      cwd: root, env, encoding: 'utf8', timeout: 60_000,
+    })
+    equal(wired.status, 0, `install-profiles: ${wired.stdout}\n${wired.stderr}`)
+    assert(wired.stdout.includes('WIRED headless: @dsh-wfxm/media'),
+      `headless media wired: ${wired.stdout}${wired.stderr}`)
+    const rootFixture = fixtureRoot('doctor-resolve')
+    const healthy = JSON.parse(runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env).stdout)
+    equal(healthy.checks.find((item) => item.id === 'profile-headless')?.status, 'PASS',
+      `healthy profile: ${JSON.stringify(healthy.checks.find((item) => item.id === 'profile-headless'))}`)
+    equal(healthy.checks.find((item) => item.id === 'profile-bundles-resolve')?.status, 'PASS',
+      `healthy links pass: ${JSON.stringify(healthy.checks.find((item) => item.id === 'profile-bundles-resolve'))}`)
+
+    // A version upgrade removes the old release dir; the profile link keeps
+    // pointing there and dsh silently skips the bundle.
+    const link = join(home, '.dsh', 'profiles', 'headless', 'node_modules', '@dsh-wfxm', 'media')
+    unlinkSync(link)
+    symlinkSync(join(home, 'app', 'dsh-wfxm-removed', 'plugins', 'media'), link, 'dir')
+    const broken = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(broken.status, 1, `broken link fails doctor: ${broken.stdout}`)
+    const brokenCheck = JSON.parse(broken.stdout).checks.find((item) => item.id === 'profile-bundles-resolve')
+    equal(brokenCheck.status, 'FAIL', 'stale link is a FAIL')
+    assert(/headless: @dsh-wfxm\/media/.test(brokenCheck.detail), `names the bundle: ${brokenCheck.detail}`)
+    assert(/install-profiles\.mjs --fix/.test(brokenCheck.remediation), 'remediation re-points the link')
+
+    const repaired = spawnSync(process.execPath, [script, '--fix', '--profile', 'all'], {
+      cwd: root, env, encoding: 'utf8', timeout: 60_000,
+    })
+    equal(repaired.status, 0, `repair: ${repaired.stdout}\n${repaired.stderr}`)
+    const healed = JSON.parse(runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env).stdout)
+    equal(healed.checks.find((item) => item.id === 'profile-bundles-resolve')?.status, 'PASS', 'repaired link passes')
   })
 
   check('doctor resolves the configured provider against credential refs', () => {
