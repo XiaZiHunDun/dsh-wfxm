@@ -80,6 +80,8 @@ const SUITES = [
   { name: 'decision-golden', file: 'scripts/verify-decision-golden.mjs', ci: true },
   { name: 'butler-prompt', file: 'scripts/verify-butler-prompt.mjs', ci: true },
   { name: 'butler-intake', file: 'scripts/verify-butler-intake.mjs', ci: true },
+  // S-AO: 纯函数部分（选样/判定/发送输出解析）；真机运行见 manual 的 l3-live。
+  { name: 'l3-live-lib', file: 'scripts/verify-l3-live.mjs', ci: true },
   { name: 'semantic', file: 'plugins/orchestrator/scripts/verify-semantic.mjs', ci: true },
   { name: 'redact', file: 'plugins/redact/scripts/verify-redact.mjs', ci: true },
   { name: 'reminder', file: 'plugins/reminder/scripts/verify-reminder.mjs', ci: true },
@@ -120,6 +122,8 @@ const SUITES = [
   { name: 'upgrade', file: 'scripts/verify-upgrade.mjs', ci: true },
   { name: 'update', file: 'scripts/verify-update.mjs', ci: true },
   { name: 'upgrade-drill', file: 'scripts/verify-upgrade-drill.mjs', ci: false, manual: true },
+  // S-AO: 真机 L3 回归（需 lark-cli 用户授权、生产库与网络），manual-only。
+  { name: 'l3-live', file: 'scripts/l3-live.mjs', ci: false, manual: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },
   { name: 'live', file: 'scripts/verify-live.mjs', ci: false, env: {
