@@ -70,7 +70,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 21)
+  assert.equal(row.version, 22)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -108,7 +108,7 @@ await check('v20: tasks.source_text persists the owner wording and defaults to n
     riskLevel: 'R1',
   })
   const plain = store.createTask({ intent: '看日志', riskLevel: 'R1' })
-  return row.version === 21
+  return row.version === 22
     && columns.includes('source_text')
     && task.sourceText === sourceWording
     && store.getTask(task.id).sourceText === sourceWording
@@ -204,7 +204,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 21
+    && version.version === 22
     && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text', 'scope_json', 'mode']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
@@ -336,7 +336,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 21
+    && version.version === 22
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -565,6 +565,29 @@ await check('calendar_event survives the v12 CHECK constraint on real rows', () 
     store.addAssertion(task.id, prepared)
   }
   return store.listAssertions(task.id).map((row) => row.kind).join(',') === 'calendar_event'
+})
+
+await check('im_sent takes a default minCount and rejects 0', () => {
+  const prepared = prepareAssertions([{ kind: 'im_sent' }])
+  const custom = prepareAssertions([{ kind: 'im_sent', minCount: 2 }])
+  let bad = false
+  try {
+    prepareAssertions([{ kind: 'im_sent', minCount: 0 }])
+  } catch {
+    bad = true
+  }
+  return prepared.length === 1 && prepared[0].kind === 'im_sent'
+    && prepared[0].spec.minCount === 1
+    && custom[0].spec.minCount === 2
+    && bad
+})
+
+await check('im_sent survives the v22 CHECK constraint on real rows', () => {
+  const task = store.createTask({ intent: 'im row', riskLevel: 'R3' })
+  for (const prepared of prepareAssertions([{ kind: 'im_sent' }])) {
+    store.addAssertion(task.id, prepared)
+  }
+  return store.listAssertions(task.id).map((row) => row.kind).join(',') === 'im_sent'
 })
 
 await check('duplicate assertions are rejected', () => {
@@ -2369,6 +2392,85 @@ await check('calendar_event counts a future window and skips without an adapter'
     && unavailable.status === 'skipped' && unavailable.evidence.transient === true
     && noAdapter.status === 'skipped'
     && windows[0] === 7
+})
+
+await check('im_sent counts this task ledger rows and skips without an adapter', async () => {
+  const seen = []
+  const pass = await evaluateAssertion(
+    { kind: 'im_sent', spec: { minCount: 1 } },
+    {
+      taskId: 'task-im',
+      imSentCount: async (taskId) => {
+        seen.push(taskId)
+        return 1
+      },
+    },
+  )
+  const empty = await evaluateAssertion(
+    { kind: 'im_sent', spec: { minCount: 1 } },
+    { taskId: 'task-im', imSentCount: async () => 0 },
+  )
+  const unavailable = await evaluateAssertion(
+    { kind: 'im_sent', spec: { minCount: 1 } },
+    { taskId: 'task-im', imSentCount: async () => null },
+  )
+  const noAdapter = await evaluateAssertion(
+    { kind: 'im_sent', spec: { minCount: 1 } },
+    { taskId: 'task-im' },
+  )
+  const noTask = await evaluateAssertion(
+    { kind: 'im_sent', spec: { minCount: 1 } },
+    { imSentCount: async () => 1 },
+  )
+  return pass.status === 'pass' && pass.evidence.observed === 1
+    && seen[0] === 'task-im'
+    && empty.status === 'fail'
+    && unavailable.status === 'skipped' && unavailable.evidence.transient === true
+    && noAdapter.status === 'skipped'
+    && noTask.status === 'skipped'
+})
+
+await check('R3 im send completes only with a ledger row for this task', async () => {
+  const imStore = createTaskStore(join(dir, 'verifier-im.sqlite'))
+  const task = imStore.createTask({ intent: 'send im', riskLevel: 'R3' })
+  for (const prepared of prepareAssertions([{ kind: 'im_sent' }])) {
+    imStore.addAssertion(task.id, prepared)
+  }
+  const worker = createTaskWorker({
+    store: imStore,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    snapshot: { capture: () => ({ snapshotId: 'snap_im', baselineRef: 'HEAD' }) },
+    verify: { imSentCount: async () => 1 },
+    execute: () => ({ status: 'succeeded', summary: 'sent 1 IM message' }),
+  })
+  const report = await worker.runOnce()
+  const row = imStore.getTask(task.id)
+
+  const bareStore = createTaskStore(join(dir, 'verifier-im-bare.sqlite'))
+  const bare = bareStore.createTask({ intent: 'send im', riskLevel: 'R3' })
+  for (const prepared of prepareAssertions([{ kind: 'im_sent' }])) {
+    bareStore.addAssertion(bare.id, prepared)
+  }
+  const bareWorker = createTaskWorker({
+    store: bareStore,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    snapshot: { capture: () => ({ snapshotId: 'snap_im_bare', baselineRef: 'HEAD' }) },
+    execute: () => ({ status: 'succeeded', summary: 'sent 1 IM message' }),
+  })
+  const bareReport = await bareWorker.runOnce()
+  const bareRow = bareStore.getTask(bare.id)
+  imStore.close()
+  bareStore.close()
+  return report.outcome === 'succeeded'
+    && row.status === 'succeeded'
+    && bareReport.outcome === 'failed'
+    && bareRow.status === 'failed'
 })
 
 await check('R2 mail archive completes only when the Mail probe is mounted', async () => {

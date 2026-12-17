@@ -47,6 +47,11 @@ export interface VerifyContext {
   /** Filled by `verifyTask` from `task.startedAt`; baseline for `unit_restarted`. */
   taskStartedAt?: string | null
   /**
+   * Filled by `verifyTask` from the task row; `im_sent` counts this task's IM
+   * send ledger rows.
+   */
+  taskId?: string | null
+  /**
    * Adapter hook for mail folder assertions (`mail_archived` / `mail_sent` /
    * `mail_drafted`): read-only SELECT of the folder and its EXISTS count.
    * `folder` null means the adapter default for `purpose`; returning null =
@@ -62,6 +67,12 @@ export interface VerifyContext {
    * created, missing scope, API error).
    */
   calendarEventCount?: (windowDays: number) => Promise<number | null>
+  /**
+   * Adapter hook for `im_sent`: rows in the local IM send ledger written by the
+   * `im_send` tool for this task. Returning null = undecidable (ledger
+   * unreadable); a missing row is a real `fail`, never "maybe sent".
+   */
+  imSentCount?: (taskId: string) => Promise<number | null>
   /** Adapter hook for `page_contains` (Browser). */
   browserContains?: (input: { url: string; selector: string; expect: string }) => Promise<boolean | null>
   /** Adapter hook for `git_diff_matches`; defaults to a read-only `git diff`. */
@@ -338,6 +349,34 @@ export async function evaluateAssertion(
       }
     }
 
+    case 'im_sent': {
+      const expected = Number(spec.minCount ?? 1)
+      const taskId = context.taskId ?? null
+      if (context.imSentCount === undefined) {
+        return {
+          status: 'skipped',
+          evidence: { evaluator: 'im_sent', taskId, reason: 'no IM adapter mounted' },
+        }
+      }
+      if (taskId === null || taskId === '') {
+        return {
+          status: 'skipped',
+          evidence: { evaluator: 'im_sent', taskId, reason: 'task has no id to match ledger rows' },
+        }
+      }
+      const observed = await context.imSentCount(taskId)
+      if (observed === null || !Number.isFinite(observed)) {
+        return {
+          status: 'skipped',
+          evidence: { evaluator: 'im_sent', taskId, observed: 'unavailable', transient: true },
+        }
+      }
+      return {
+        status: observed >= expected ? 'pass' : 'fail',
+        evidence: { evaluator: 'im_sent', taskId, expected, observed },
+      }
+    }
+
     case 'http_status': {
       const url = String(spec.url)
       const expected = Number(spec.expected)
@@ -458,7 +497,7 @@ export async function verifyTask(
   const now = context.now ?? (() => new Date())
   // `unit_restarted` compares the unit's last `active` entry against task start,
   // so a "restart" that never happened can no longer pass on `activeState` alone.
-  const resolved: VerifyContext = { ...context, taskStartedAt: task.startedAt }
+  const resolved: VerifyContext = { ...context, taskStartedAt: task.startedAt, taskId: task.id }
   const assertions = store.listAssertions(taskId)
 
   const results: AssertionReport[] = []

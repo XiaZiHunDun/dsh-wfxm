@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 
-const { isCalendarWriteIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk, planTaskRiskForTexts } = await import('../lib/index.js')
+const { isCalendarWriteIntent, isImSendIntent, isMailArchiveIntent, isMailDraftIntent, isMailSendIntent, managedUnitFor, planTaskRisk, planTaskRiskForTexts } = await import('../lib/index.js')
 
 let pass = 0
 let fail = 0
@@ -187,6 +187,32 @@ check('日程只读与问句不升级', () => {
   ]) {
     assert.equal(planTaskRisk(text, 'R1').risk, 'R1', text)
     assert.equal(isCalendarWriteIntent(text), false, text)
+  }
+  return true
+})
+
+check('「给团队发消息」升 R3，并带 im_sent（S-AX）', () => {
+  const plan = planTaskRisk('给团队发消息：明天10点开会，请确认。', 'R1')
+  assert.equal(plan.risk, 'R3')
+  assert.deepEqual(plan.reasons, ['im-send'])
+  assert.deepEqual(plan.assertions.map((item) => item.kind), ['im_sent'])
+  assert.equal(plan.assertions[0].spec.minCount, 1)
+  assert.equal(isImSendIntent('把旅行行程同步给同行人'), true)
+  assert.equal(isImSendIntent('用 im 给会话 oc_fbe1335bb4d26ea1803f9f7e5339cf7c 发一条消息：测试'), true)
+  assert.equal(isImSendIntent('发消息给团队'), true)
+  return true
+})
+
+check('发消息的问句 / 否定 / 原则陈述不升级', () => {
+  for (const text of [
+    '查看已发送消息',
+    '发送记录里有什么',
+    '怎么发消息',
+    '不要发消息给团队',
+    '执行删除、迁移、部署、发消息、付款前必须让我确认。',
+  ]) {
+    assert.equal(planTaskRisk(text, 'R1').risk, 'R1', text)
+    assert.equal(isImSendIntent(text), false, text)
   }
   return true
 })

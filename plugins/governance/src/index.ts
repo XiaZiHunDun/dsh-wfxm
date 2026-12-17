@@ -162,7 +162,7 @@ export function apply(ctx: ContextLike): void {
   // 直接返回 allowed-once；其余工具仍 fail-closed（delegate 到 unavailable）。
   const approvedLevel = process.env.DSH_WFXM_APPROVED_LEVEL
   if (process.env.DSH_WFXM_TASK_ID !== undefined && (approvedLevel === 'R2' || approvedLevel === 'R3')) {
-    // 已批准任务下沉到工具级闸门：服务写操作、邮件写入与日程写入都只放行这一次。
+    // 已批准任务下沉到工具级闸门：服务写操作、邮件写入、日程写入与 IM 发送都只放行这一次。
     const approvedWriteTools = new Set([
       'mail_archive',
       'mail_draft',
@@ -170,6 +170,9 @@ export function apply(ctx: ContextLike): void {
       'calendar_create',
       'calendar_update',
       'calendar_shift',
+      // S-AX: `im_send` 的任务层 R3 审批已由 owner 卡片完成；工具层再要一次
+      // 只会拿到 unavailable（2026-12-17 真机），消息发不出去。
+      'im_send',
     ])
     ctx.on(
       'approval/request',
@@ -181,7 +184,7 @@ export function apply(ctx: ContextLike): void {
       },
       { global: true },
     )
-    ctx.logger?.info?.(`[governance] approved ${approvedLevel} task answers svc_*/mail_*/calendar_* tool gates`)
+    ctx.logger?.info?.(`[governance] approved ${approvedLevel} task answers svc_*/mail_*/calendar_*/im_send tool gates`)
   }
 
   // ③ 管理面（AR26）：只在 Web 渠道挂路由；模型工具面拿不到授予/撤销。

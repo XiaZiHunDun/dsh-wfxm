@@ -124,7 +124,8 @@ check('L0: approvalLayer 只允许 task/tool/merge 且只出现在 T 行', () =>
 
 // S-AQ: S-U 只读查询上线后，L05/L19/L22/L44/L55/L72 六条「任务层」行实际由前台 query
 // 直答，改判 A（T 86 → 80、A 44 → 50，总覆盖不变）。
-// S-AW: `im_send` 上线后 L23/L79 由 P 翻 T（任务层工具 + 工具级 R3 审批）。
+// S-AW: `im_send` 上线后 L23/L79 由 P 翻 T；S-AX 起审批层归任务层
+// （规则层升 R3 + `im_sent`，工具层只做一次放行），语料 approvalLayer = 'task'。
 check('L0: 分布为 A=50 / T=82 / P=17 / X=1', () => tiers.A === 50
   && tiers.T === 82 && tiers.P === 17 && tiers.X === 1)
 

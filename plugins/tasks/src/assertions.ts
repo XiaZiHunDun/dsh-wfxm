@@ -1,9 +1,9 @@
 /**
  * Assertion DSL and static validation (17 §8.1 / §8.4).
  *
- * Eight kinds, parameters only. Every model-generated assertion must pass this
- * whitelist before it can reach `task_assertions`; adding a kind means changing
- * both docs/15's CHECK constraint and this file (17 §8.1).
+ * Closed set of kinds, parameters only. Every model-generated assertion must
+ * pass this whitelist before it can reach `task_assertions`; adding a kind
+ * means changing both docs/15's CHECK constraint and this file (17 §8.1).
  */
 
 import { isAbsolute, resolve, sep } from 'node:path'
@@ -231,6 +231,16 @@ export function prepareAssertion(
         invalid('calendar_event.windowDays must be an integer in 1..31')
       }
       return { kind: 'calendar_event', spec: { minCount, windowDays } }
+    }
+    case 'im_sent': {
+      // S-AX: counts this task's rows in the IM send ledger. The recipient is
+      // decided at send time (the owner may have to supply an address), so the
+      // rule layer cannot pin it at submit time.
+      const minCount = raw.minCount === undefined ? 1 : raw.minCount
+      if (typeof minCount !== 'number' || !Number.isInteger(minCount) || minCount < 1 || minCount > 10_000) {
+        invalid('im_sent.minCount must be an integer in 1..10000')
+      }
+      return { kind: 'im_sent', spec: { minCount } }
     }
   }
   return invalid('unreachable assertion kind')

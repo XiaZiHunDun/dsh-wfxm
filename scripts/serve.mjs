@@ -84,6 +84,8 @@ import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanc
 // Slice S-U: 只读查询层直连本地账本/清单，不经过任务层。
 import { createHealthStore, createHealthWaterPort, summarizeHealth, validateSummaryArgs } from '@dsh-wfxm/health'
 import { createHomeStore, listPantry, validateListPantryArgs } from '@dsh-wfxm/home'
+// Slice S-AX：任务层 `im_sent` 判据读 `im_send` 写的本地台账（只读计数）。
+import { countImSends, imLedgerPath } from '@dsh-wfxm/im'
 // Slice S-AJ: 天气条件提醒的预报查询，复用任务层同一个免密钥只读函数。
 import { weatherForecast } from '@dsh-wfxm/media'
 import {
@@ -769,6 +771,16 @@ async function main() {
               calendarEventCount: (windowDays) => {
                 try {
                   return countCalendarEvents({ store: calendarStore, windowDays })
+                } catch {
+                  return null
+                }
+              },
+              // IM 发送台账只读计数（Slice S-AX）：`im_send` 成功后逐行写
+              // `<dataDir>/im-sends.jsonl`，这里只数本任务的行；文件读不了 →
+              // null（skipped，完成被拒），没有行 → 0（`im_sent` fail）。
+              imSentCount: (taskId) => {
+                try {
+                  return countImSends({ path: imLedgerPath(), taskId })
                 } catch {
                   return null
                 }

@@ -13,8 +13,10 @@
  * v3 template: archiving mail → R2 + `mail_archived` (the archive folder is
  * readable and non-empty). v4 template: sending mail → R3 + `mail_sent`;
  * drafting mail → R2 + `mail_drafted`. v5 template: creating/updating a
- * calendar event → R2 + `calendar_event`. Matching templates stack: a combined
- * intent keeps both assertions instead of silently dropping one.
+ * calendar event → R2 + `calendar_event`. v6 template: an addressed IM send
+ * (给X发消息 / 发消息给X / 把X同步给某人) → R3 + `im_sent`. Matching templates
+ * stack: a combined intent keeps both assertions instead of silently dropping
+ * one.
  * Anything without a derivable assertion stays at its baseline risk, so the
  * "no criteria, no R2+" invariant is never bypassed.
  *
@@ -151,6 +153,42 @@ export function isMailDraftIntent(intent: string): boolean {
   return MAIL_DRAFT_OP.some((pattern) => pattern.test(intent))
 }
 
+/**
+ * IM（飞书）主动发消息。名称与地址不在这里解析（机器人没有群列表权限），
+ * 模板只看「定向发消息」的句式：给某人发消息 / 发消息给某人 / 把 X 同步给某人。
+ * 走任务层 R3 是因为 `im_send` 的工具级审批在裸运行时恒为 unavailable
+ * （2026-12-17 真机：审批端返回 unavailable，消息没发出）。
+ */
+const IM_MESSAGE_NOUN = '(?:消息|私信)'
+const IM_RECIPIENT = '(?:同行人|同事|客户|团队|群|他们|大家|朋友|家人)'
+const IM_SEND_OP: readonly RegExp[] = [
+  // 「给团队发消息」「用 im 给会话 oc_… 发一条消息」（地址可达 40 字符）
+  new RegExp(
+    `(?:给|向|和|跟|对)[^。；;，,]{0,40}?(?:发送|发出|发|转发|推送)(?:一下|一条|一个|个|条)?[^。；;，,]{0,6}?${IM_MESSAGE_NOUN}`,
+    'i',
+  ),
+  // 「发消息给团队」「把消息发到群里」
+  new RegExp(
+    `(?:发送|发出|发|转发|推送)(?:一下|一条|一个|个|条)?[^。；;，,]{0,10}?${IM_MESSAGE_NOUN}[^。；;，,]{0,6}?(?:给|到)`,
+    'i',
+  ),
+  // 「把消息发到群里」
+  new RegExp(
+    `(?:把|将)[^。；;，,]{0,10}?${IM_MESSAGE_NOUN}[^。；;，,]{0,6}?(?:发送|发出|发|转发|推送)[^。；;，,]{0,6}?(?:到|给)`,
+    'i',
+  ),
+  // 「把行程同步给同行人」
+  new RegExp(`(?:同步|转发|推送)(?:一下)?给[^。；;，,]{0,20}?${IM_RECIPIENT}`, 'i'),
+]
+const IM_SEND_READ =
+  /(查看|看看|看一下|看下|列出|显示|搜索|查找|发送记录|发送历史|已发送|有没有(?:已)?发送|怎么发|如何发|能不能发|能否发送|可以发吗|要不要发|该不该发)/i
+const IM_SEND_NEGATION = /(不要|别|无需|不用|禁止)\s*(?:再)?\s*(?:发送|发出|发|转发|同步)/i
+
+export function isImSendIntent(intent: string): boolean {
+  if (IM_SEND_READ.test(intent) || IM_SEND_NEGATION.test(intent)) return false
+  return IM_SEND_OP.some((pattern) => pattern.test(intent))
+}
+
 /** 日程/日历写操作；只读与问句不升级。 */
 const CALENDAR_TOKEN = /(日程|日历|calendar)/i
 const CALENDAR_WRITE_OP =
@@ -201,13 +239,15 @@ export function planTaskRisk(intent: string, baseline: RiskLevel): RiskPlan {
   const archive = isMailArchiveIntent(intent)
   const draft = isMailDraftIntent(intent)
   const send = isMailSendIntent(intent)
+  const im = isImSendIntent(intent)
   const calendar = isCalendarWriteIntent(intent)
   const file = writtenFileFor(intent)
-  if (archive || draft || send || calendar || file !== null) {
+  if (archive || draft || send || im || calendar || file !== null) {
     // Templates stack: a combined "archive the mail and write a report to
     // /abs/path.txt" intent must keep both proofs, not silently drop one.
     const reasons = [
       ...(send ? ['mail-send'] : []),
+      ...(im ? ['im-send'] : []),
       ...(draft ? ['mail-draft'] : []),
       ...(archive ? ['mail-archive'] : []),
       ...(calendar ? ['calendar-write'] : []),
@@ -215,12 +255,13 @@ export function planTaskRisk(intent: string, baseline: RiskLevel): RiskPlan {
     ]
     const raw: unknown[] = [
       ...(send ? [{ kind: 'mail_sent' }] : []),
+      ...(im ? [{ kind: 'im_sent', minCount: 1 }] : []),
       ...(draft ? [{ kind: 'mail_drafted' }] : []),
       ...(archive ? [{ kind: 'mail_archived' }] : []),
       ...(calendar ? [{ kind: 'calendar_event', minCount: 1, windowDays: 7 }] : []),
       ...(file === null ? [] : [{ kind: 'file_exists', path: file }]),
     ]
-    return { risk: send ? 'R3' : 'R2', reasons, assertions: prepareAssertions(raw) }
+    return { risk: send || im ? 'R3' : 'R2', reasons, assertions: prepareAssertions(raw) }
   }
   return { risk: baseline, reasons: [], assertions: [] }
 }

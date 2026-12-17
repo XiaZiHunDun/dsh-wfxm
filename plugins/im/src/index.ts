@@ -14,6 +14,13 @@ export type {
   ImSendResult,
 } from './send.js'
 export {
+  IM_LEDGER_FILE,
+  countImSends,
+  imLedgerPath,
+  recordImSend,
+} from './ledger.js'
+export type { ImSendLedgerEntry } from './ledger.js'
+export {
   IM_TOOL_PORT,
   IM_TOOL_RISK,
   apply,

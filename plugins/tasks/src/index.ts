@@ -43,6 +43,7 @@ export { MAX_ASSERTIONS, prepareAssertion, prepareAssertions } from './assertion
 export type { RiskPlan } from './risk.js'
 export {
   isCalendarWriteIntent,
+  isImSendIntent,
   isMailArchiveIntent,
   isMailDraftIntent,
   isMailSendIntent,

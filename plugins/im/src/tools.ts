@@ -5,6 +5,9 @@
  * deployment has no chat-directory scope, so「团队」「同行人」cannot be resolved
  * to a conversation. Missing or ambiguous addressing fails closed with a
  * readable error instead of guessing a target.
+ *
+ * S-AX: every successful send appends one row to the local ledger so the task's
+ * `im_sent` assertion has a read-only proof (see `ledger.ts`).
  */
 
 import { randomUUID } from 'node:crypto'
@@ -23,6 +26,7 @@ import {
   type ImSendRequest,
   type ImSendResult,
 } from './send.js'
+import { recordImSend, type ImSendLedgerEntry } from './ledger.js'
 
 export const name = 'dsh-wfxm-im'
 
@@ -76,6 +80,10 @@ export interface ImToolsDeps {
   approval?: () => ApprovalServiceLike | undefined
   /** Tests pin the idempotency key; production uses `crypto.randomUUID()`. */
   uuid?: () => string
+  /** Tests pin the task id; production reads `DSH_WFXM_TASK_ID` from the env. */
+  taskId?: () => string | undefined
+  /** Tests pin the ledger sink; production appends to the local JSONL ledger. */
+  record?: (entry: ImSendLedgerEntry) => void
 }
 
 /** `chat_id` starts with `oc_`, `open_id` with `ou_`; anything else is refused. */
@@ -184,6 +192,32 @@ export function registerImTools(ctx: ContextLike, deps: ImToolsDeps = {}): void 
   const credentialsOf = deps.credentials ?? (() => readImCredentials())
   const doSend = deps.send ?? (async (request, options) => sendImMessage(request, options))
   const approverOf = deps.approval ?? (() => ctx.get?.('approval') as ApprovalServiceLike | undefined)
+  const taskIdOf = deps.taskId ?? (() => process.env.DSH_WFXM_TASK_ID)
+  const recordSend = deps.record ?? ((entry: ImSendLedgerEntry) => recordImSend(entry))
+
+  /**
+   * S-AX: the ledger row is the evidence `im_sent` counts. A write failure is
+   * logged and swallowed — the message is already out, and the only cost is a
+   * task whose completion is refused (fail-closed), never a false "sent".
+   */
+  const ledger = (result: ImSendResult): void => {
+    const taskId = (taskIdOf() ?? '').trim()
+    if (taskId === '') return
+    try {
+      recordSend({
+        taskId,
+        receiveId: result.receiveId,
+        receiveIdType: result.receiveIdType,
+        messageId: result.messageId,
+        uuid: result.uuid,
+        sentAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      ctx.logger?.warn?.(
+        `[im] send ledger write failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
 
   // One SDK client per registration (it caches the tenant token); a failure is
   // not cached so a fixed credential works on the next call.
@@ -236,7 +270,9 @@ export function registerImTools(ctx: ContextLike, deps: ImToolsDeps = {}): void 
         approverOf(),
         `im_send: 收件人=${request.receiveIdType}:${request.receiveId}；正文=${preview(request.text, 120)}`,
       )
-      return doSend(request, { client })
+      const result = await doSend(request, { client })
+      ledger(result)
+      return result
     },
   }))
 }

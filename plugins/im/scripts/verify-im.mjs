@@ -12,7 +12,10 @@ import {
   IM_TOOL_RISK,
   ImError,
   MAX_IM_TEXT,
+  countImSends,
+  imLedgerPath,
   readImCredentials,
+  recordImSend,
   registerImTools,
   sendImMessage,
   validateSendArgs,
@@ -318,6 +321,83 @@ await check('a failed client construction is not cached', async () => {
     .catch((error) => error)
   return first?.code === 'config' && second?.code === 'config'
     && first.message.includes('attempt 1') && second.message.includes('attempt 2')
+})
+
+// ---- S-AX: 发送台账（任务层 `im_sent` 的证据） ---------------------------------------
+
+await check('a successful send appends one ledger row for the task', async () => {
+  const rows = []
+  const { tool, exec } = harness({
+    deps: {
+      client: async () => fakeClient([], okResponse('om_ledger')),
+      approval: () => ({ request: async () => 'allowed-once' }),
+      taskId: () => 'task-1',
+      record: (entry) => rows.push(entry),
+    },
+  })
+  const value = await tool.execute({ chat_id: CHAT_ID, text: '明天10点开会', uuid: 'u-ledger' }, exec)
+  return rows.length === 1
+    && rows[0].taskId === 'task-1'
+    && rows[0].messageId === 'om_ledger'
+    && rows[0].uuid === 'u-ledger'
+    && rows[0].receiveId === CHAT_ID
+    && rows[0].receiveIdType === 'chat_id'
+    && typeof rows[0].sentAt === 'string' && !Number.isNaN(Date.parse(rows[0].sentAt))
+    && value.messageId === 'om_ledger'
+})
+
+await check('no task id means no ledger row; a failed write never blocks the send', async () => {
+  const rows = []
+  const anonymous = harness({
+    deps: {
+      client: async () => fakeClient([], okResponse('om_none')),
+      approval: () => ({ request: async () => 'allowed-once' }),
+      taskId: () => undefined,
+      record: (entry) => rows.push(entry),
+    },
+  })
+  const sent = await anonymous.tool.execute({ chat_id: CHAT_ID, text: 'x' }, anonymous.exec)
+
+  const broken = harness({
+    deps: {
+      client: async () => fakeClient([], okResponse('om_broken')),
+      approval: () => ({ request: async () => 'allowed-once' }),
+      taskId: () => 'task-2',
+      record: () => {
+        throw new Error('disk full')
+      },
+    },
+  })
+  const value = await broken.tool.execute({ chat_id: CHAT_ID, text: 'x' }, broken.exec)
+  return rows.length === 0 && sent.messageId === 'om_none' && value.messageId === 'om_broken'
+})
+
+await check('ledger rows are counted per task; a missing file counts as zero', () => {
+  const ledgerDir = mkdtempSync(join(tmpdir(), 'dsh-im-ledger-'))
+  const ledger = join(ledgerDir, 'im-sends.jsonl')
+  const row = (taskId, messageId) => ({
+    taskId,
+    receiveId: CHAT_ID,
+    receiveIdType: 'chat_id',
+    messageId,
+    uuid: 'u',
+    sentAt: '2026-12-17T00:00:00.000Z',
+  })
+  recordImSend(row('task-a', 'om_1'), ledger)
+  recordImSend(row('task-b', 'om_2'), ledger)
+  recordImSend(row('task-a', 'om_3'), ledger)
+  const a = countImSends({ path: ledger, taskId: 'task-a' })
+  const b = countImSends({ path: ledger, taskId: 'task-b' })
+  const none = countImSends({ path: ledger, taskId: 'task-x' })
+  const missing = countImSends({ path: join(ledgerDir, 'absent.jsonl'), taskId: 'task-a' })
+  const explicit = imLedgerPath({ DSH_WFXM_IM_LEDGER: ledger, DSH_WFXM_DATA_DIR: '/data' })
+  const data = imLedgerPath({ DSH_WFXM_DATA_DIR: '/data' })
+  const home = imLedgerPath({ DSH_HOME: '/home/x' })
+  rmSync(ledgerDir, { recursive: true, force: true })
+  return a === 2 && b === 1 && none === 0 && missing === 0
+    && explicit === ledger
+    && data === '/data/im-sends.jsonl'
+    && home === '/home/x/im-sends.jsonl'
 })
 
 rmSync(dir, { recursive: true, force: true })

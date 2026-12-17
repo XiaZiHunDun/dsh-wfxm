@@ -60,6 +60,7 @@ export type AssertionKind =
   | 'mail_sent'
   | 'mail_drafted'
   | 'calendar_event'
+  | 'im_sent'
 
 export type AssertionStatus = 'pending' | 'pass' | 'fail' | 'skipped'
 
@@ -327,6 +328,7 @@ export const ASSERTION_KINDS: readonly AssertionKind[] = [
   'mail_sent',
   'mail_drafted',
   'calendar_event',
+  'im_sent',
 ]
 
 /**
