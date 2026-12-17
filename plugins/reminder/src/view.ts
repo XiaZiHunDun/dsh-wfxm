@@ -5,7 +5,12 @@
  * 这样决策包与确认文案都不需要再做时区计算。
  */
 
-import type { Reminder, ReminderConditionKind, ReminderStore } from './store.js'
+import type {
+  Reminder,
+  ReminderCondition,
+  ReminderPrecipitation,
+  ReminderStore,
+} from './store.js'
 import type { Todo, TodoStore } from './todos.js'
 import {
   formatReminderDue,
@@ -38,13 +43,21 @@ export interface ReminderView {
   condition?: ReminderConditionView
 }
 
-/** S-R：条件提醒的展示视图（`fallbackWhen` 与 `when` 同一套格式化）。 */
-export interface ReminderConditionView {
-  kind: ReminderConditionKind
-  fallbackAt: string
-  /** 展示用顺延时刻，例如「今天 21:30」。 */
-  fallbackWhen: string
-}
+/** S-R/S-AJ：条件提醒的展示视图。 */
+export type ReminderConditionView =
+  | {
+      kind: 'calendar-busy'
+      fallbackAt: string
+      /** 展示用顺延时刻，例如「今天 21:30」。 */
+      fallbackWhen: string
+    }
+  | {
+      kind: 'weather'
+      location: string
+      precipitation: ReminderPrecipitation
+      /** 目标日期 `YYYY-MM-DD`。 */
+      date: string
+    }
 
 /** 前台创建提醒的入参；`leadMinutes` 只对一次性提醒生效（周期重复不做展开）。 */
 export interface ReminderCreateRequest {
@@ -55,8 +68,8 @@ export interface ReminderCreateRequest {
   sourceMsgId: string | null
   /** 提前量（分钟），最多 3 个；`0` 或已过时刻的提前量会被跳过。 */
   leadMinutes?: readonly number[]
-  /** S-R：条件提醒；`fallbackAt` 必须带时区偏移且晚于 `dueAt`。 */
-  condition?: { kind: ReminderConditionKind; fallbackAt: string }
+  /** S-R/S-AJ：条件提醒；条件入参与创建时一致。 */
+  condition?: ReminderCondition
 }
 
 export interface ReminderPort {
@@ -66,13 +79,7 @@ export interface ReminderPort {
 }
 
 export function toReminderView(item: Reminder, now: Date): ReminderView {
-  const condition = item.conditionKind === null || item.fallbackAt === null
-    ? null
-    : {
-        kind: item.conditionKind,
-        fallbackAt: item.fallbackAt,
-        fallbackWhen: formatReminderDue(item.fallbackAt, now),
-      }
+  const condition = conditionViewOf(item, now)
   return {
     id: item.id,
     text: item.text,
@@ -82,6 +89,29 @@ export function toReminderView(item: Reminder, now: Date): ReminderView {
     repeatLabel: repeatSuffix(item.repeat),
     ...condition === null ? {} : { condition },
   }
+}
+
+function conditionViewOf(item: Reminder, now: Date): ReminderConditionView | null {
+  if (item.conditionKind === 'calendar-busy') {
+    if (item.fallbackAt === null) return null
+    return {
+      kind: 'calendar-busy',
+      fallbackAt: item.fallbackAt,
+      fallbackWhen: formatReminderDue(item.fallbackAt, now),
+    }
+  }
+  if (item.conditionKind === 'weather') {
+    if (item.conditionLocation === null || item.conditionPrecip === null || item.conditionDate === null) {
+      return null
+    }
+    return {
+      kind: 'weather',
+      location: item.conditionLocation,
+      precipitation: item.conditionPrecip,
+      date: item.conditionDate,
+    }
+  }
+  return null
 }
 
 /** 一条提醒最多挂 3 个提前量，避免一句话刷出十几条。 */

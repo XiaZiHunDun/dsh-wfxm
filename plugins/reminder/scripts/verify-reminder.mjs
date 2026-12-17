@@ -19,6 +19,8 @@ import {
   leadLabel,
   nextDueAt,
   repeatSuffix,
+  weatherConditionHolds,
+  weatherMatches,
 } from '../lib/index.js'
 
 let pass = 0
@@ -308,15 +310,16 @@ await check('lead minutes create earlier one-off rows and are skipped for repeat
 
 // ---- S-R 条件提醒（docs/34 §四 `reminder.conditional.calendar`）----------------------
 
-await check('reminder migration v5 adds condition_kind / fallback_at / fallback_used', () => {
+await check('reminder migration v6 adds condition kind / fallback / weather columns', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   try {
     const columns = db.prepare('PRAGMA table_info(reminders)').all().map((row) => row.name)
     const version = db
       .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
       .get().version
-    return version === 5
-      && ['condition_kind', 'fallback_at', 'fallback_used'].every((name) => columns.includes(name))
+    return version === 6
+      && ['condition_kind', 'fallback_at', 'fallback_used', 'condition_location', 'condition_precip', 'condition_date']
+        .every((name) => columns.includes(name))
   } finally {
     db.close()
   }
@@ -408,9 +411,106 @@ await check('invalid conditions are rejected', () => {
     }))
 })
 
+// ---- S-AJ 天气条件提醒（docs/34 §四 `reminder.conditional.weather`）------------------
+
+await check('a weather conditional reminder stores city / precipitation / date', () => {
+  const port = createReminderPort(store, () => base)
+  const view = port.create({
+    threadId: 'thread-cond',
+    text: '带伞',
+    dueAt: '2026-11-19T00:00:00.000Z',
+    repeat: 'none',
+    sourceMsgId: 'om_weather',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-19' },
+  })
+  const item = store.get(view.id)
+  return view.condition?.kind === 'weather'
+    && view.condition.location === '北京'
+    && view.condition.precipitation === 'rain'
+    && view.condition.date === '2026-11-19'
+    && item?.conditionKind === 'weather'
+    && item.conditionLocation === '北京'
+    && item.conditionPrecip === 'rain'
+    && item.conditionDate === '2026-11-19'
+    && item.fallbackAt === null
+    && item.fallbackUsed === false
+})
+
+await check('weather conditions are validated', () => {
+  const dueAt = '2026-11-19T00:00:00.000Z'
+  const shape = { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-19' }
+  return throwsReminder(() => store.create({
+    threadId: 't',
+    text: 'x',
+    dueAt,
+    condition: { ...shape, location: '   ' },
+  }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      condition: { ...shape, precipitation: 'hail' },
+    }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      // 不存在的日期必须拒绝，不能落到 3 月 3 日。
+      condition: { ...shape, date: '2026-02-31' },
+    }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      repeat: 'daily',
+      // 目标日期写死，周期重复会对着同一天反复判定。
+      condition: shape,
+    }))
+    && throwsReminder(() => store.create({
+      threadId: 't',
+      text: 'x',
+      dueAt,
+      condition: { ...shape, fallbackAt: '2026-11-19T01:00:00.000Z' },
+    }))
+})
+
+await check('weatherMatches reads the Chinese forecast text', () => {
+  const day = (weather, precipProbability = 0) => ({ date: '2026-11-19', weather, precipProbability })
+  return weatherMatches(day('雨'), 'rain')
+    && weatherMatches(day('阵雨'), 'rain')
+    && weatherMatches(day('雷雨'), 'rain')
+    && !weatherMatches(day('雨'), 'snow')
+    && weatherMatches(day('雪'), 'snow')
+    && weatherMatches(day('阵雪'), 'snow')
+    && !weatherMatches(day('多云'), 'any')
+    && weatherMatches(day('多云', 60), 'any')
+    && weatherMatches(day('雨'), 'any')
+})
+
+await check('weatherConditionHolds: match / miss / unknown', async () => {
+  const created = store.create({
+    threadId: 'thread-cond',
+    text: '带伞',
+    dueAt: '2026-11-19T00:00:00.000Z',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-19' },
+    now: base,
+  })
+  const item = store.get(created.id)
+  const rainy = async () => [{ date: '2026-11-19', weather: '小雨', precipProbability: 80 }]
+  const sunny = async () => [{ date: '2026-11-19', weather: '晴', precipProbability: 5 }]
+  const otherDay = async () => [{ date: '2026-11-20', weather: '雨', precipProbability: 80 }]
+  const failing = async () => { throw new Error('network') }
+  return await weatherConditionHolds(item, rainy) === true
+    && await weatherConditionHolds(item, sunny) === false
+    && await weatherConditionHolds(item, otherDay) === null
+    && await weatherConditionHolds(item, failing) === null
+    && await weatherConditionHolds(item, null) === null
+    && await weatherConditionHolds({ ...item, conditionKind: 'calendar-busy' }, rainy) === null
+})
+
 // ---- S-O 待办元数据与按文操作（docs/34 §四 todo.meta / match / update / query）--------
 
-await check('todo migration v4 adds priority / due_at / note / updated_at (module head v5)', () => {
+await check('todo migration v4 adds priority / due_at / note / updated_at (module head v6)', () => {
   const db = new DatabaseConstructor(todoPath, { readonly: true })
   try {
     const columns = db.prepare('PRAGMA table_info(todos)').all().map((row) => row.name)
@@ -420,7 +520,7 @@ await check('todo migration v4 adds priority / due_at / note / updated_at (modul
     const index = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_todos_owner_due'")
       .get()
-    return version === 5
+    return version === 6
       && ['priority', 'due_at', 'note', 'updated_at'].every((name) => columns.includes(name))
       && index !== undefined
   } finally {

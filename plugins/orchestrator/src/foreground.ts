@@ -70,12 +70,21 @@ export interface ReminderView {
   condition?: ReminderConditionView
 }
 
-/** S-R：条件提醒的展示视图；`fallbackWhen` 由宿主按 `Asia/Shanghai` 格式化。 */
-export interface ReminderConditionView {
-  kind: 'calendar-busy'
-  fallbackAt: string
-  fallbackWhen: string
-}
+/** S-R/S-AJ：条件提醒的展示视图（本包不 import reminder，保持端口无关）。 */
+export type ReminderConditionView =
+  | {
+      kind: 'calendar-busy'
+      fallbackAt: string
+      fallbackWhen: string
+    }
+  | {
+      kind: 'weather'
+      /** 城市名。 */
+      location: string
+      precipitation: 'rain' | 'snow' | 'any'
+      /** 目标日期 `YYYY-MM-DD`。 */
+      date: string
+    }
 
 /** 前台能做的提醒写入，仅此三项；端口缺失即能力不存在。 */
 export interface ReminderPort {
@@ -87,8 +96,10 @@ export interface ReminderPort {
     sourceMsgId: string | null
     /** 提前量（分钟）；端口只对一次性提醒展开。 */
     leadMinutes?: readonly number[]
-    /** S-R：到点日历正忙就顺延到 `fallbackAt`（只顺延一次）。 */
-    condition?: { kind: 'calendar-busy'; fallbackAt: string }
+    /** S-R/S-AJ：条件提醒（日历顺延 / 天气）。 */
+    condition?:
+      | { kind: 'calendar-busy'; fallbackAt: string }
+      | { kind: 'weather'; location: string; precipitation: 'rain' | 'snow' | 'any'; date: string }
   }): ReminderView
   listPending(threadId: string, limit?: number): ReminderView[]
   cancel(id: string): ReminderView | null

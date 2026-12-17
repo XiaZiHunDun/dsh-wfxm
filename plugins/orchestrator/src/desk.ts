@@ -37,8 +37,20 @@ export type DeskMatch =
       /**
        * `reminder.conditional.calendar`（docs/34 §四 L06）：到点若日历正忙，
        * 顺延到 `fallbackAt` 再提醒一次；只顺延一次，由宿主点火时判定。
+       *
+       * `reminder.conditional.weather`（L34/L36 的原语）：到点用注入的预报端口
+       * 判定「该城市目标日期有没有雨/雪」，命中才投递，明确不命中就跳过。
        */
-      condition?: { kind: 'calendar-busy'; fallbackAt: string }
+      condition?:
+        | { kind: 'calendar-busy'; fallbackAt: string }
+        | {
+            kind: 'weather'
+            /** 城市名（2..10 个汉字，句子里显式给出）。 */
+            location: string
+            precipitation: 'rain' | 'snow' | 'any'
+            /** 目标日期 `YYYY-MM-DD`（与提醒时刻同一上海日期）。 */
+            date: string
+          }
     }
   /** 含「提醒」但没有可解析的时间：前台追问具体时间。 */
   | { kind: 'reminder-need-time' }
@@ -653,7 +665,12 @@ function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | nu
   if (!REMINDER_CUE.test(text)) return undefined
 
   const time = parseTime(text, wall, now)
-  if (time === null) return { kind: 'reminder-need-time' }
+  if (time === null) {
+    // S-AJ: 「明天下雪的话，提醒我…」没有可解析的钟点，真正缺的是天气条件的
+    // 落点（城市/钟点都没有）。不再追问时间，交回模型按任务处理。
+    if (WEATHER_PRECIP_WORD.test(text)) return null
+    return { kind: 'reminder-need-time' }
+  }
 
   const leads = matchLeads(text)
   const body = cleanReminderText(text, time, leads.spans)
@@ -706,6 +723,49 @@ function matchConditionalReminder(
   const fallbackAt = fallbackIso(m[2], m[3], base.at)
   if (fallbackAt === null) return null
   return { ...base, condition: { kind: 'calendar-busy', fallbackAt } }
+}
+
+/** S-AJ: 天气条件里的降水词；用于「没有钟点就不追问」的窄守卫。 */
+const WEATHER_PRECIP_WORD = /(下雨|下雪|有雨|有雪)/
+
+/** 时间词之后的条件从句：`如果 <城市> 下雨/下雪[的话]，提醒我 <正文>`。 */
+const WEATHER_CONDITION_REST =
+  /^\s*(?:如果|要是)?\s*([\u4e00-\u9fa5]{2,10})\s*(下雨|下雪|有雨|有雪)(?:的话)?\s*[，,]\s*(?:就\s*)?(?:提醒我|提醒一下|提醒)\s*(.+)$/
+
+/**
+ * `reminder.conditional.weather`（docs/34 §四 L34/L36 的原语）：
+ * 「明天早上8点如果北京下雨，提醒我带伞」。
+ *
+ * 句子里必须同时给出**可解析的钟点**与**城市名**：钟点既是要提醒的时刻，
+ * 也是条件的目标日期（同一天）；城市交给预报端口解析，本函数不猜默认城市。
+ * 只有时段没有钟点、或没有城市（L34/L36 的口语原句）一律返回 null，交模型。
+ */
+function matchWeatherConditionalReminder(
+  text: string,
+  wall: WallClock,
+  now: Date,
+): DeskMatch | null {
+  const time = parseTime(text, wall, now)
+  if (time === null || time.repeat !== 'none') return null
+  const m = WEATHER_CONDITION_REST.exec(text.slice(time.end))
+  if (m === null) return null
+  const body = cleanReminderText(m[3], { at: '', repeat: 'none', start: 0, end: 0 })
+    .replace(/^[就便]\s*/, '')
+  if (body === '' || body.length > MAX_DESK_TEXT) return null
+  const due = new Date(time.at)
+  if (Number.isNaN(due.getTime())) return null
+  return {
+    kind: 'reminder-create',
+    at: time.at,
+    text: body,
+    repeat: 'none',
+    condition: {
+      kind: 'weather',
+      location: m[1].trim(),
+      precipitation: /雪/.test(m[2]) ? 'snow' : 'rain',
+      date: wallDate(shanghaiWall(due)),
+    },
+  }
 }
 
 /**
@@ -1128,6 +1188,8 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   if (compose !== null) return compose
   const conditional = matchConditionalReminder(trimmed, wall, now)
   if (conditional !== null) return conditional
+  const weatherConditional = matchWeatherConditionalReminder(trimmed, wall, now)
+  if (weatherConditional !== null) return weatherConditional
   const reminder = matchReminder(trimmed, wall, now)
   if (reminder !== undefined) return reminder
   const water = matchHealthWater(trimmed, wall)

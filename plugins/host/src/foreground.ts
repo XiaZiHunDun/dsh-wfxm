@@ -65,12 +65,19 @@ export type ForegroundOutcome = (
       repeatLabel: string
       /** 提前量提醒（`reminder.lead`）；没有时省略。 */
       leads?: readonly { when: string; label: string }[]
-      /** S-R：条件提醒（`reminder.conditional.calendar`）；没有条件时省略。 */
-      condition?: {
-        kind: 'calendar-busy'
-        fallbackAt: string
-        fallbackWhen: string
-      }
+      /** S-R/S-AJ：条件提醒（日历顺延 / 天气）；没有条件时省略。 */
+      condition?:
+        | {
+            kind: 'calendar-busy'
+            fallbackAt: string
+            fallbackWhen: string
+          }
+        | {
+            kind: 'weather'
+            location: string
+            precipitation: 'rain' | 'snow' | 'any'
+            date: string
+          }
       threadId: string
       note?: string
     }

@@ -84,6 +84,8 @@ import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanc
 // Slice S-U: 只读查询层直连本地账本/清单，不经过任务层。
 import { createHealthStore, createHealthWaterPort, summarizeHealth, validateSummaryArgs } from '@dsh-wfxm/health'
 import { createHomeStore, listPantry, validateListPantryArgs } from '@dsh-wfxm/home'
+// Slice S-AJ: 天气条件提醒的预报查询，复用任务层同一个免密钥只读函数。
+import { weatherForecast } from '@dsh-wfxm/media'
 import {
   FRONT_DESK_QUERY_TOOLS,
   createDecisionRunner,
@@ -657,6 +659,12 @@ async function main() {
           // Slice S-R：条件提醒「那时在开会就顺延」在宿主点火时判定。
           // 同一份日历正本（上面已初始化），只看该时刻是否落在一个日程里。
           calendarBusyAt: (ms) => calendarStore.listEvents({ startMs: ms, endMs: ms + 1 }).length > 0,
+          // Slice S-AJ：天气条件提醒到点判定。只查三天（今天/明天/后天），
+          // 查询失败由宿主降级成普通提醒（不因为查不到天气就丢一条提醒）。
+          weatherLookup: async (location) => {
+            const forecast = await weatherForecast({ location, days: 3 })
+            return forecast.days
+          },
           changes: stores.changes,
           // P2-2: `/eval` 落库；`/eval run l2` 只有开发机设置了 AGENT_EVAL_ROOT 才可用。
           eval: {

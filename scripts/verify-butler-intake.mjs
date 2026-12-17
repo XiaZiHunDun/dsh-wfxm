@@ -36,8 +36,9 @@ const CAPABILITIES = new Set([
   'reminder.repeat.weekday',
   'reminder.repeat.monthly',
   'reminder.lead',
-  // S-R: 条件提醒拆成两项 —— 日历忙（已落地）与活动/设备信号（待建）。
+  // S-R: 条件提醒拆成三项 —— 日历忙、天气、活动/设备信号（后两项待建/已落）。
   'reminder.conditional.calendar',
+  'reminder.conditional.weather',
   'reminder.conditional.idle',
   'reminder.filter',
   'todo.meta',
@@ -121,8 +122,8 @@ check('L0: approvalLayer 只允许 task/tool/merge 且只出现在 T 行', () =>
   return ['task', 'tool', 'merge'].includes(row.approvalLayer) && row.tier === 'T'
 }))
 
-check('L0: 分布为 A=44 / T=84 / P=21 / X=1', () => tiers.A === 44
-  && tiers.T === 84 && tiers.P === 21 && tiers.X === 1)
+check('L0: 分布为 A=44 / T=86 / P=19 / X=1', () => tiers.A === 44
+  && tiers.T === 86 && tiers.P === 19 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 

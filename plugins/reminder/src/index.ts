@@ -2,12 +2,15 @@ export type {
   CreateReminderInput,
   MarkReminderFiredInput,
   Reminder,
+  ReminderCondition,
   ReminderConditionKind,
+  ReminderPrecipitation,
   ReminderStatus,
   ReminderStore,
 } from './store.js'
 export { ReminderError, createReminderStore } from './store.js'
-export { deferFallback } from './condition.js'
+export { deferFallback, weatherConditionHolds, weatherMatches } from './condition.js'
+export type { ReminderWeatherDay, ReminderWeatherLookup } from './condition.js'
 export type { ReminderRepeat } from './time.js'
 export {
   REMINDER_TIME_ZONE,

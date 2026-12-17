@@ -2064,6 +2064,121 @@ await check('S-R: a conditional reminder fires on time when the calendar is free
     && texts.filter((text) => text === '提醒：给妈妈打电话').length === 1
 })
 
+await check('S-AJ: a weather conditional reminder fires when the forecast matches', async () => {
+  const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  const clockMs = Date.parse('2026-11-10T13:00:00.000Z')
+  const asked = []
+  const { host, transport } = makeHost({
+    options: {
+      reminders,
+      now: () => new Date(clockMs),
+      weatherLookup: async (location) => {
+        asked.push(location)
+        return [{ date: '2026-11-10', weather: '小雨', precipProbability: 80 }]
+      },
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const item = reminders.create({
+    threadId: result.result.thread?.id ?? null,
+    text: '带伞',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-10' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const report = await host.pump()
+  const after = reminders.get(item.id)
+  const texts = transport.sent.map((entry) => entry.payload?.text ?? '')
+  host.close()
+  reminders.close()
+  return report.reminders === 1
+    && after?.status === 'done'
+    && after.fallbackUsed === false
+    && asked.length === 1 && asked[0] === '北京'
+    && texts.filter((text) => text === '提醒：带伞').length === 1
+})
+
+await check('S-AJ: a weather conditional reminder is skipped when the forecast disagrees', async () => {
+  const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  const clockMs = Date.parse('2026-11-10T13:00:00.000Z')
+  const { host, transport } = makeHost({
+    options: {
+      reminders,
+      now: () => new Date(clockMs),
+      weatherLookup: async () => [{ date: '2026-11-10', weather: '晴', precipProbability: 5 }],
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '你好')
+  const item = reminders.create({
+    threadId: result.result.thread?.id ?? null,
+    text: '带伞',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-10' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const report = await host.pump()
+  const after = reminders.get(item.id)
+  const texts = transport.sent.map((entry) => entry.payload?.text ?? '')
+  host.close()
+  reminders.close()
+  return report.reminders === 0
+    && after?.status === 'done'
+    && after.fallbackUsed === true
+    && !texts.includes('提醒：带伞')
+})
+
+await check('S-AJ: an undecidable weather condition degrades to a normal reminder', async () => {
+  const clockMs = Date.parse('2026-11-10T13:00:00.000Z')
+  const withoutPort = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  const noPort = makeHost({ options: { reminders: withoutPort, now: () => new Date(clockMs) } })
+  await pair(noPort.host)
+  const firstThread = (await say(noPort.host, '你好')).result.result.thread?.id ?? null
+  const first = withoutPort.create({
+    threadId: firstThread,
+    text: '带伞',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-10' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const noPortReport = await noPort.host.pump()
+  const noPortTexts = noPort.transport.sent.map((entry) => entry.payload?.text ?? '')
+  const firstStatus = withoutPort.get(first.id)?.status ?? null
+  noPort.host.close()
+  withoutPort.close()
+
+  const failing = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
+  const failingHost = makeHost({
+    options: {
+      reminders: failing,
+      now: () => new Date(clockMs),
+      weatherLookup: async () => { throw new Error('network down') },
+    },
+  })
+  await pair(failingHost.host)
+  const secondThread = (await say(failingHost.host, '你好')).result.result.thread?.id ?? null
+  const second = failing.create({
+    threadId: secondThread,
+    text: '带伞',
+    dueAt: '2026-11-10T13:00:00.000Z',
+    condition: { kind: 'weather', location: '北京', precipitation: 'rain', date: '2026-11-10' },
+    now: new Date('2026-11-10T12:00:00.000Z'),
+  })
+  const failingReport = await failingHost.host.pump()
+  const failingTexts = failingHost.transport.sent.map((entry) => entry.payload?.text ?? '')
+  const secondStatus = failing.get(second.id)?.status ?? null
+  failingHost.host.close()
+  failing.close()
+
+  return noPortReport.reminders === 1
+    && firstStatus === 'done'
+    && noPortTexts.filter((text) => text === '提醒：带伞').length === 1
+    && failingReport.reminders === 1
+    && secondStatus === 'done'
+    && failingTexts.filter((text) => text === '提醒：带伞').length === 1
+})
+
 await check('a reminder for a missing thread is dropped without guessing a chat', async () => {
   const reminders = createReminderStore(join(dir, `reminders-${hostSeq + 1}.sqlite`))
   const { host, transport } = makeHost({ options: { reminders } })

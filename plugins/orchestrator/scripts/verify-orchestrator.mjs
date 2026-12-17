@@ -2968,6 +2968,55 @@ await check('desk: a conditional reminder turn acks both times without the model
     && texts.some((text) => text.includes('如果那时在开会，会顺延到 今天 21:30 再提醒你。'))
 })
 
+await check('desk: a weather conditional reminder carries city / precipitation / date', () => {
+  const at = new Date('2026-12-16T02:00:00.000Z') // 上海 12-16 周三 10:00
+  const rain = matchDeskAction('明天早上8点如果北京下雨，提醒我带伞。', at)
+  const snow = matchDeskAction('如果明天早上8点上海下雪，提醒我提前出门。', at)
+  // 没城市（L34/L36 的口语原句）与只有时段都不猜，交模型。
+  const noCity = matchDeskAction('明天下雪的话，提醒我提前半小时出门。', at)
+  const noClock = matchDeskAction('如果下午下雨，就把跑步改到室内，并提醒我。', at)
+  return rain?.kind === 'reminder-create'
+    && rain.at === '2026-12-17T00:00:00.000Z'
+    && rain.text === '带伞'
+    && rain.condition?.kind === 'weather'
+    && rain.condition.location === '北京'
+    && rain.condition.precipitation === 'rain'
+    && rain.condition.date === '2026-12-17'
+    && snow?.kind === 'reminder-create'
+    && snow.condition?.kind === 'weather'
+    && snow.condition.location === '上海'
+    && snow.condition.precipitation === 'snow'
+    && noCity === null
+    && noClock === null
+})
+
+await check('desk: a weather conditional turn acks the condition without the model', async () => {
+  let decided = 0
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到这里"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '明天早上8点如果北京下雨，提醒我带伞。')
+  await host.pump()
+  const threadId = result.result.thread.id
+  const pending = reminders.listPending(threadId)
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  host.close()
+  return decided === 0
+    && result.foreground?.action === 'reminder-created'
+    && result.foreground.condition?.kind === 'weather'
+    && result.foreground.condition.location === '北京'
+    && result.foreground.condition.precipitation === 'rain'
+    && pending.length === 1
+    && pending[0].conditionKind === 'weather'
+    && pending[0].conditionLocation === '北京'
+    && pending[0].conditionDate === '2026-11-12'
+    && texts.some((text) => text.includes('只有 北京 2026-11-12 有雨 才会提醒你。'))
+})
+
 // ---- S1 原子动作：个人待办 -----------------------------------------------------------
 
 await check('desk: todo add / list / done round-trip without touching the task kernel', async () => {

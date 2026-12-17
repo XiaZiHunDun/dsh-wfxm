@@ -19,8 +19,33 @@ const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migr
 
 export type ReminderStatus = 'pending' | 'done' | 'cancelled'
 
-/** S-R：条件类型。当前只有「那时日历正忙」一种，判断在宿主点火时做一次。 */
-export type ReminderConditionKind = 'calendar-busy'
+/**
+ * S-R/S-AJ：条件类型。判断都在宿主点火时做一次。
+ *
+ * - `calendar-busy`：那时日历正忙，顺延到 `fallbackAt`（只顺延一次）；
+ * - `weather`：该城市目标日期有雨/雪时才提醒（天气查询在宿主注入的端口里）。
+ */
+export type ReminderConditionKind = 'calendar-busy' | 'weather'
+
+/** S-AJ：天气条件的降水类型；`any` = 雨或雪都算命中。 */
+export type ReminderPrecipitation = 'rain' | 'snow' | 'any'
+
+/**
+ * S-R/S-AJ：创建时约定的条件。
+ *
+ * 天气条件只允许一次性提醒（`repeat` 必须是 `none`）：目标日期写死，
+ * 周期重复会对着同一个日期反复判定。
+ */
+export type ReminderCondition =
+  | { kind: 'calendar-busy'; fallbackAt: string }
+  | {
+      kind: 'weather'
+      /** 城市名，1..30 字；交给注入的预报端口解析。 */
+      location: string
+      precipitation: ReminderPrecipitation
+      /** 目标日期 `YYYY-MM-DD`（上海日期）。 */
+      date: string
+    }
 
 export interface Reminder {
   id: string
@@ -39,6 +64,12 @@ export interface Reminder {
   fallbackAt: string | null
   /** S-R：是否已经顺延过一次（「只顺延一次」）。 */
   fallbackUsed: boolean
+  /** S-AJ：天气条件的城市；非天气条件为 `null`。 */
+  conditionLocation: string | null
+  /** S-AJ：天气条件的降水类型；非天气条件为 `null`。 */
+  conditionPrecip: ReminderPrecipitation | null
+  /** S-AJ：天气条件的目标日期 `YYYY-MM-DD`；非天气条件为 `null`。 */
+  conditionDate: string | null
 }
 
 export interface CreateReminderInput {
@@ -49,8 +80,8 @@ export interface CreateReminderInput {
   repeat?: ReminderRepeat
   sourceMsgId?: string | null
   now?: Date
-  /** S-R：条件提醒；`fallbackAt` 必须带时区偏移且晚于 `dueAt`。 */
-  condition?: { kind: ReminderConditionKind; fallbackAt: string }
+  /** S-R/S-AJ：条件提醒；日历顺延时刻必须带时区偏移且晚于 `dueAt`。 */
+  condition?: ReminderCondition
 }
 
 export interface MarkReminderFiredInput {
@@ -75,6 +106,11 @@ export interface ReminderStore {
   defer(id: string, fallbackAt: string, now?: Date): Reminder | null
   /** 只能取消 `pending`；不存在或已结束返回 `null`。 */
   cancel(id: string): Reminder | null
+  /**
+   * S-AJ：天气条件明确不成立（或判定不了按跳过处理）时结束这条提醒：
+   * `status='done'`、`fired_at=now`、`fallback_used=1`，**不产生任何投递**。
+   */
+  skip(id: string, now?: Date): Reminder | null
   close(): void
 }
 
@@ -99,6 +135,9 @@ interface ReminderRow {
   condition_kind: ReminderConditionKind | null
   fallback_at: string | null
   fallback_used: number
+  condition_location: string | null
+  condition_precip: ReminderPrecipitation | null
+  condition_date: string | null
 }
 
 function toReminder(row: ReminderRow): Reminder {
@@ -115,6 +154,9 @@ function toReminder(row: ReminderRow): Reminder {
     conditionKind: row.condition_kind,
     fallbackAt: row.fallback_at,
     fallbackUsed: row.fallback_used === 1,
+    conditionLocation: row.condition_location,
+    conditionPrecip: row.condition_precip,
+    conditionDate: row.condition_date,
   }
 }
 
@@ -142,6 +184,18 @@ function offsetIso(value: unknown, field: string): string {
   return new Date(ms).toISOString()
 }
 
+/** S-AJ：目标日期 `YYYY-MM-DD`，必须是真实存在的日期（`2026-02-31` 拒绝）。 */
+function localDate(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new ReminderError(`${field} must be a YYYY-MM-DD date`)
+  }
+  const ms = Date.parse(`${value}T00:00:00Z`)
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== value) {
+    throw new ReminderError(`${field} is not a valid date`)
+  }
+  return value
+}
+
 export function createReminderStore(dbPath: string): ReminderStore {
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseConstructor(dbPath)
@@ -152,8 +206,9 @@ export function createReminderStore(dbPath: string): ReminderStore {
   const insert = db.prepare(`
     INSERT INTO reminders(
       id, thread_id, text, due_at, repeat, status, source_msg_id, created_at, fired_at,
-      condition_kind, fallback_at, fallback_used
-    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, 0)
+      condition_kind, fallback_at, fallback_used,
+      condition_location, condition_precip, condition_date
+    ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, ?, ?, 0, ?, ?, ?)
   `)
   const select = db.prepare('SELECT * FROM reminders WHERE id = ?')
   const listPending = db.prepare(`
@@ -187,6 +242,11 @@ export function createReminderStore(dbPath: string): ReminderStore {
        SET due_at = ?, fallback_used = 1
      WHERE id = ? AND status = 'pending' AND fallback_used = 0
   `)
+  const skipStmt = db.prepare(`
+    UPDATE reminders
+       SET status = 'done', fired_at = ?, fallback_used = 1
+     WHERE id = ? AND status = 'pending'
+  `)
 
   return {
     create(input) {
@@ -199,19 +259,45 @@ export function createReminderStore(dbPath: string): ReminderStore {
       const due = input.dueAt instanceof Date ? input.dueAt : new Date(input.dueAt)
       if (Number.isNaN(due.getTime())) throw new ReminderError('dueAt is not a valid date')
 
-      // S-R：条件与顺延时刻一起落库；顺延时刻必须严格晚于到点时刻。
+      // S-R/S-AJ：条件落库。日历条件要求顺延时刻严格晚于到点；天气条件只允许
+      // 一次性提醒，并记下城市 / 降水类型 / 目标日期三列。
       let conditionKind: ReminderConditionKind | null = null
       let fallbackAt: string | null = null
+      let conditionLocation: string | null = null
+      let conditionPrecip: ReminderPrecipitation | null = null
+      let conditionDate: string | null = null
       if (input.condition !== undefined) {
-        if (input.condition.kind !== 'calendar-busy') {
-          throw new ReminderError(`condition.kind must be calendar-busy, got ${String(input.condition.kind)}`)
+        const condition = input.condition
+        if (condition.kind === 'calendar-busy') {
+          const fallback = offsetIso(condition.fallbackAt, 'condition.fallbackAt')
+          if (Date.parse(fallback) <= due.getTime()) {
+            throw new ReminderError('condition.fallbackAt must be later than dueAt')
+          }
+          conditionKind = 'calendar-busy'
+          fallbackAt = fallback
+        } else if (condition.kind === 'weather') {
+          if ('fallbackAt' in condition) {
+            throw new ReminderError('weather condition cannot carry fallbackAt')
+          }
+          if (repeat !== 'none') {
+            throw new ReminderError('weather condition only supports one-off reminders')
+          }
+          if (condition.precipitation !== 'rain'
+            && condition.precipitation !== 'snow'
+            && condition.precipitation !== 'any') {
+            throw new ReminderError(
+              `condition.precipitation must be rain|snow|any, got ${String(condition.precipitation)}`,
+            )
+          }
+          conditionKind = 'weather'
+          conditionLocation = requiredText(condition.location, 'condition.location', 30)
+          conditionPrecip = condition.precipitation
+          conditionDate = localDate(condition.date, 'condition.date')
+        } else {
+          throw new ReminderError(
+            `condition.kind must be calendar-busy|weather, got ${String((condition as { kind?: unknown }).kind)}`,
+          )
         }
-        const fallback = offsetIso(input.condition.fallbackAt, 'condition.fallbackAt')
-        if (Date.parse(fallback) <= due.getTime()) {
-          throw new ReminderError('condition.fallbackAt must be later than dueAt')
-        }
-        conditionKind = 'calendar-busy'
-        fallbackAt = fallback
       }
 
       const now = input.now ?? new Date()
@@ -228,6 +314,9 @@ export function createReminderStore(dbPath: string): ReminderStore {
         condition_kind: conditionKind,
         fallback_at: fallbackAt,
         fallback_used: 0,
+        condition_location: conditionLocation,
+        condition_precip: conditionPrecip,
+        condition_date: conditionDate,
       }
       insert.run(
         row.id,
@@ -239,6 +328,9 @@ export function createReminderStore(dbPath: string): ReminderStore {
         row.created_at,
         row.condition_kind,
         row.fallback_at,
+        row.condition_location,
+        row.condition_precip,
+        row.condition_date,
       )
       return toReminder(row)
     },
@@ -281,6 +373,13 @@ export function createReminderStore(dbPath: string): ReminderStore {
       // 已经过去的顺延时刻没有意义（下一次 pump 会立刻发出来），当成无条件可用。
       if (Date.parse(target) <= now.getTime()) return null
       const changed = deferStmt.run(target, id).changes
+      if (changed === 0) return null
+      const row = select.get(id) as ReminderRow | undefined
+      return row === undefined ? null : toReminder(row)
+    },
+
+    skip(id, now = new Date()) {
+      const changed = skipStmt.run(now.toISOString(), id).changes
       if (changed === 0) return null
       const row = select.get(id) as ReminderRow | undefined
       return row === undefined ? null : toReminder(row)

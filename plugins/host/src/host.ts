@@ -108,7 +108,13 @@ import {
   searchMail,
   writeDigestState,
 } from '@dsh-wfxm/mail'
-import { deferFallback, nextDueAt as advanceReminder, type ReminderStore } from '@dsh-wfxm/reminder'
+import {
+  deferFallback,
+  nextDueAt as advanceReminder,
+  weatherConditionHolds,
+  type ReminderStore,
+  type ReminderWeatherLookup,
+} from '@dsh-wfxm/reminder'
 import {
   createAgentRagReporter,
   createTaskStore,
@@ -196,6 +202,13 @@ function todoMetaLabel(
 /** S-Q: 金额（分）→「800.00」，与 finance 回执文案保持同一格式。 */
 function yuanOf(cents: number): string {
   return (cents / 100).toFixed(2)
+}
+
+/** S-AJ: 天气条件的降水文案（回执用）。 */
+function weatherPrecipLabel(precipitation: 'rain' | 'snow' | 'any'): string {
+  if (precipitation === 'rain') return '有雨'
+  if (precipitation === 'snow') return '有雪'
+  return '有雨或雪'
 }
 
 /** L4: user-facing words for ⑤'s lifecycle statuses (never raw enums). */
@@ -556,6 +569,11 @@ export interface WfxmHostOptions {
    * 与「没有日历」时的行为一致，提醒按原时刻发出。
    */
   calendarBusyAt?: ((ms: number) => boolean) | null
+  /**
+   * Slice S-AJ: 天气条件提醒（`reminder.conditional.weather`）的预报查询。
+   * 省略/null 表示判定不了：按普通提醒发出（不因为查询不到就丢一条提醒）。
+   */
+  weatherLookup?: ReminderWeatherLookup | null
   /** Slice BD (J2): 每日摘要；null/省略 = 不调度。 */
   mailDigest?: HostMailDigestOptions | null
   /**
@@ -890,6 +908,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   const reminders = options.reminders ?? null
   // Slice S-R: 没有日历（或没接线）时永远不忙，提醒按原时刻发。
   const calendarBusyAt = options.calendarBusyAt ?? null
+  const weatherLookup = options.weatherLookup ?? null
   const changes = options.changes ?? null
   const restoreWorkspace = options.restoreWorkspace ?? null
   const haltFile = options.haltFile ?? null
@@ -1371,7 +1390,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
    *
    * 目标线程不可寻址时不猜 chat：直接结束并留 warn（不反复堆积）。
    */
-  function fireDueReminders(): number {
+  async function fireDueReminders(): Promise<number> {
     if (reminders === null) return 0
     // H4: due reminders stay pending; a resume fires them (still-due rows are
     // returned by `listDue`), so stopping never loses a reminder.
@@ -1386,11 +1405,26 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       }
       // Slice S-R：条件提醒「只顺延一次」。到点日历正忙就挪到创建时约定的
       // fallbackAt，这一轮不发；顺延后再到点不再看日历，按普通提醒发出。
-      const fallbackAt = deferFallback(item, at.getTime(), calendarBusyAt ?? (() => false))
-      if (fallbackAt !== null) {
-        reminders.defer(item.id, fallbackAt, at)
-        logger?.info?.(`reminder ${item.id}: deferred to ${fallbackAt} (calendar busy)`)
-        continue
+      if (item.conditionKind === 'calendar-busy') {
+        const fallbackAt = deferFallback(item, at.getTime(), calendarBusyAt ?? (() => false))
+        if (fallbackAt !== null) {
+          reminders.defer(item.id, fallbackAt, at)
+          logger?.info?.(`reminder ${item.id}: deferred to ${fallbackAt} (calendar busy)`)
+          continue
+        }
+      }
+      // Slice S-AJ：天气条件在点火时判定一次。明确不命中（预报说那天没有雨/雪）
+      // 就结束这条提醒、不投递；判定不了（无端口/查询失败）按普通提醒发出。
+      if (item.conditionKind === 'weather') {
+        const holds = await weatherConditionHolds(item, weatherLookup)
+        if (holds === false) {
+          reminders.skip(item.id, at)
+          logger?.info?.(`reminder ${item.id}: weather condition not met; skipped`)
+          continue
+        }
+        if (holds === null) {
+          logger?.warn?.(`reminder ${item.id}: weather condition unknown; delivered as a normal reminder`)
+        }
       }
       try {
         gateway.enqueueOutbox({
@@ -1477,7 +1511,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     const expired = expireOverdueApprovals()
     const inputRequests = askForInput()
     // Slice AT: 到期提醒在派发前入队，同一轮就能发出去。
-    const remindersFired = fireDueReminders()
+    const remindersFired = await fireDueReminders()
     // Slice BD: 每日摘要同样先入 outbox，再让 dispatcher 在同一轮送出。
     const digest = await fireDailyDigest()
     const receipts = receiptRelay.pump()
@@ -2780,10 +2814,13 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       const leadLine = leads.length === 0
         ? ''
         : `\n另外会在 ${leads.map((lead) => `${lead.when}（提前 ${lead.label}）`).join('、')} 再提醒你。`
-      // S-R: 条件提醒同样单独成行，明说「只有那时在开会才顺延，且只顺延一次」。
+      // S-R/S-AJ: 条件提醒同样单独成行：日历顺延说清「只顺延一次」，天气条件
+      // 说清「只有那天有雨/雪才提醒」（判定不了时按普通提醒发出，不额外承诺）。
       const conditionLine = turn.condition === undefined
         ? ''
-        : `\n如果那时在开会，会顺延到 ${turn.condition.fallbackWhen} 再提醒你。`
+        : turn.condition.kind === 'calendar-busy'
+          ? `\n如果那时在开会，会顺延到 ${turn.condition.fallbackWhen} 再提醒你。`
+          : `\n只有 ${turn.condition.location} ${turn.condition.date} ${weatherPrecipLabel(turn.condition.precipitation)} 才会提醒你。`
       gateway.enqueueOutbox({
         topic: 'say',
         payload: {
