@@ -26,6 +26,7 @@ import { EXPERT_USAGE, isSupplementForLiveInput, parseExpertDirective } from '@d
 import type { TaskPort, TaskStore } from '@dsh-wfxm/tasks'
 import {
   DEFAULT_MAX_INTENT_CHARS,
+  DEFAULT_MAX_REPLY_CHARS,
   MAX_EVIDENCE_REFS,
   parseDecision,
   type Decision,
@@ -438,6 +439,28 @@ export function queryFailedReply(tool: string): string {
 export const QUERY_SECOND_HOP_REPLY = '查询完成了，但整理回答失败，请再问一次。'
 
 /**
+ * Slice S-AP: 模型偶尔在第一跳/第二跳直接写了一段回答而不是 JSON。
+ *
+ * 第二跳时工具已经查完，这段文本就是用户要的内容，所以 `not-json` 时按
+ * `answer` 兜底；括号开头的仍视为 JSON 片段，不兜底（避免把残片当回答）。
+ */
+export function plainTextAnswer(raw: string, maxChars: number): string | null {
+  let text = raw.trim()
+  if (text.startsWith('```')) {
+    const lines = text.split('\n')
+    if (lines.length >= 2 && lines[lines.length - 1].trim().startsWith('```')) lines.pop()
+    text = lines.slice(1).join('\n').trim()
+  }
+  if (text === '' || text.startsWith('{') || text.startsWith('[')) return null
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}…`
+}
+
+/** Slice S-AP: 只有格式问题的解析失败才值得重跑一次模型，策略拒绝不重试。 */
+export function shouldRetryDecision(reason: string): boolean {
+  return reason === 'not-json' || reason === 'not-an-object' || reason === 'missing-action'
+}
+
+/**
  * Slice S-U: 第二跳提示 = 原提示 + 一段**显式标记为不受信**的结果块。
  * 结果超过 8 KiB 时只留截断标记（端口应当已经截断），绝不让一段大 JSON
  * 顶掉整份上下文。
@@ -454,8 +477,35 @@ export function buildQuerySecondHopPrompt(prompt: string, tool: string, rows: nu
     `<tool_result tool="${tool}" rows="${rows}">`,
     body,
     '</tool_result>',
-    '只输出 answer 或 ask；不得输出 query/accept/attach/stop，不得调用工具。',
+    '只输出一个 JSON 对象，action 只能是 answer 或 ask；'
+      + '例如 {"action":"answer","text":"本周有 3 个日程"}。'
+      + '不得输出纯文本，不得输出 query/accept/attach/stop，不得调用工具。',
   ].join('\n')
+}
+
+/**
+ * Slice S-AP: 第二跳的统一出口（正常 JSON 与纯文本兜底共用），
+ * 保证证据引用、空结果 note 与 prompt 版本一致。
+ */
+function finishSecondHop(
+  threadId: string,
+  text: string,
+  refsIn: readonly string[],
+  evidenceRef: string | undefined,
+  tool: string,
+  rows: number,
+  trimmed: readonly ContextBlockId[],
+): ForegroundOutcome {
+  const refs = [...refsIn]
+  if (evidenceRef !== undefined && evidenceRef !== '' && !refs.includes(evidenceRef)) refs.push(evidenceRef)
+  return {
+    action: 'reply',
+    text,
+    threadId,
+    ...refs.length === 0 ? {} : { evidenceRefs: refs.slice(0, MAX_EVIDENCE_REFS) },
+    note: withContextTrim(rows === 0 ? queryEmptyReason(tool) : queryReason(tool), trimmed),
+    promptVersion: DECISION_PROMPT_STAMP,
+  }
 }
 
 /**
@@ -941,7 +991,15 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
         ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
       })
-      if (!parsed.ok) return invalidSecondHop(threadId, parsed.reason, trimmed)
+      if (!parsed.ok) {
+        // S-AP: 工具已经查完，模型却直接写了回答——这段文本就是用户要的。
+        const fallback = parsed.reason === 'not-json'
+          ? plainTextAnswer(raw, options.maxReplyChars ?? DEFAULT_MAX_REPLY_CHARS)
+          : null
+        if (fallback === null) return invalidSecondHop(threadId, parsed.reason, trimmed)
+        logger?.warn?.(`frontdesk-query-second-hop-plain-text: ${parsed.reason}`)
+        return finishSecondHop(threadId, fallback, [], result.evidenceRef, tool, rows, trimmed)
+      }
       second = parsed.decision
     } catch (error) {
       return invalidSecondHop(
@@ -955,18 +1013,15 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       return invalidSecondHop(threadId, 'query-second-hop-action', trimmed)
     }
 
-    const refs = [...(second.evidenceRefs ?? [])]
-    if (result.evidenceRef !== undefined && result.evidenceRef !== '' && !refs.includes(result.evidenceRef)) {
-      refs.push(result.evidenceRef)
-    }
-    return {
-      action: 'reply',
-      text: second.text,
+    return finishSecondHop(
       threadId,
-      ...refs.length === 0 ? {} : { evidenceRefs: refs.slice(0, MAX_EVIDENCE_REFS) },
-      note: withContextTrim(rows === 0 ? queryEmptyReason(tool) : queryReason(tool), trimmed),
-      promptVersion: DECISION_PROMPT_STAMP,
-    }
+      second.text,
+      second.evidenceRefs ?? [],
+      result.evidenceRef,
+      tool,
+      rows,
+      trimmed,
+    )
   }
 
   /** 第二跳失败：查询本身是成功的，所以话术不是「查询失败」。 */
@@ -1594,14 +1649,25 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
 
     let decision: Decision
     try {
-      const raw = await decide(prompt, thread.id)
-      const parsed = parseDecision(raw, {
+      let raw = await decide(prompt, thread.id)
+      let parsed = parseDecision(raw, {
         liveTask: live !== null,
         ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
         ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
         // Slice S-U: 白名单为空时 `query` 一律 unknown-action。
         queryTools,
       })
+      // S-AP: 模型偶尔回纯文本/空对象；格式错误重试一次，策略拒绝不重试。
+      if (!parsed.ok && shouldRetryDecision(parsed.reason)) {
+        logger?.warn?.(`frontdesk-retry: ${parsed.reason}`)
+        raw = await decide(prompt, thread.id)
+        parsed = parseDecision(raw, {
+          liveTask: live !== null,
+          ...options.maxReplyChars === undefined ? {} : { maxReplyChars: options.maxReplyChars },
+          ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
+          queryTools,
+        })
+      }
       if (!parsed.ok) return degrade(thread.id, parsed.reason, trimmedBlocks)
       decision = parsed.decision
     } catch (error) {

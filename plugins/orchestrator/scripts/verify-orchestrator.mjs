@@ -67,6 +67,7 @@ const {
   buildDecisionPromptTrace,
   buildQuerySecondHopPrompt,
   buildStablePrefixHash,
+  plainTextAnswer,
   stablePrefixLines,
   stablePrefixText,
   createDecisionRunner,
@@ -1432,7 +1433,7 @@ await check('SD: repeated failed decisions never accumulate tasks', async () => 
   const degraded = host.stores.gateway.listRouteDecisions({})
     .filter((row) => triggers.includes(row.triggerId))
   host.close()
-  return decided === 3
+  return decided === 6
     && tasks.length === 0
     && degraded.length === 3
     && degraded.every((row) => row.reason.startsWith('orchestrator-fallback:'))
@@ -4382,6 +4383,88 @@ await check('SU: a second hop that tries to accept degrades and creates no task'
     && tasks.length === 0
 })
 
+// ---- S-AP: 模型输出非 JSON 时的兜底与重试 ------------------------------------------
+
+await check('S-AP: plainTextAnswer 只收纯文本，JSON 残片与空串不兜底', () => {
+  const prose = plainTextAnswer('本周有 3 个日程：周会、评审、复盘。', 4000)
+  const fenced = plainTextAnswer('```json\n{"action":"answer","text":"x"}\n```', 4000)
+  const object = plainTextAnswer('{"action":"answer","text":"x"}', 4000)
+  const empty = plainTextAnswer('   ', 4000)
+  const long = plainTextAnswer('a'.repeat(20), 10)
+  return prose === '本周有 3 个日程：周会、评审、复盘。'
+    && fenced === null
+    && object === null
+    && empty === null
+    && long === `${'a'.repeat(10)}…`
+})
+
+await check('S-AP: 第二跳纯文本直接作为回答，不再降级', async () => {
+  const prose = '本周有 3 个日程：周会、评审、复盘。'
+  const { decide } = queryThen(prose)
+  const { host } = makeHost({
+    decide,
+    queries: {
+      run: async (tool) => ({
+        ok: true,
+        tool,
+        rows: 3,
+        data: { events: [{ summary: '周会' }] },
+        evidenceRef: `query:${tool}:2026-11-11`,
+      }),
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '这个月的餐饮一共花了多少')
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === prose
+    && result.foreground.note === 'frontdesk-query:calendar_events'
+    && (result.foreground.evidenceRefs ?? []).includes('query:calendar_events:2026-11-11')
+    && tasks.length === 0
+})
+
+await check('S-AP: 第一跳格式错误重试一次后成功', async () => {
+  let calls = 0
+  const { host, transport } = makeHost({
+    decide: async () => {
+      calls += 1
+      return calls === 1 ? '好的，我来安排。' : '{"action":"answer","text":"我在，有什么要处理的？"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '在吗')
+  await host.pump()
+  const tasks = host.stores.tasks.listTasks()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  host.close()
+  return calls === 2
+    && result.foreground?.action === 'reply'
+    && result.foreground.text === '我在，有什么要处理的？'
+    && result.foreground.note === 'decision:answer'
+    && tasks.length === 0
+    && texts.includes('我在，有什么要处理的？')
+})
+
+await check('S-AP: 第一跳连续两次坏格式只重试一次并降级', async () => {
+  let calls = 0
+  const { host } = makeHost({
+    decide: async () => {
+      calls += 1
+      return '不是 JSON 的一段话'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '在吗')
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return calls === 2
+    && result.foreground?.action === 'reply'
+    && result.foreground.text === DEGRADED_REPLY
+    && result.foreground.note === 'orchestrator-fallback: not-json'
+    && tasks.length === 0
+})
+
 // ---- 切片 S-Z：邮件只读查询接入（docs/34 §四 `frontdesk.query-tier`） ------------------
 
 await check('SZ: mail_lookup args are closed and days becomes a Shanghai since', () => {
@@ -4479,7 +4562,8 @@ await check('SZ: a mail result full of injection text still only answers, no tas
     && seen[0].args.limit === 2
     && prompts.length === 2
     && prompts[1].includes('<tool_result tool="mail_lookup" rows="2">')
-    && prompts[1].includes('只输出 answer 或 ask')
+    && prompts[1].includes('action 只能是 answer 或 ask')
+    && prompts[1].includes('不得输出纯文本')
     && prompts[1].includes(injection)
     && texts.includes('有两封面试相关邮件：改期通知与确认。')
     && tasks.length === 0
