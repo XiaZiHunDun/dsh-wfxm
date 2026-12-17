@@ -17,7 +17,8 @@
  *
  * Run: node scripts/verify-butler-intake.mjs
  */
-import { readFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -420,6 +421,131 @@ for (const row of cases) {
 if (gaps.length > 0) {
   console.log(`\n已知缺口（不判失败，docs/34 §四 待办）：${gaps.length}`)
   for (const gap of gaps) console.log(`  - ${gap}`)
+}
+
+// ---- L2: 任务计划（真实 store + 执行器桩，docs/34 §5.2） ---------------------
+// L1 只到「前台把 accept 交给 TaskPort」；L2 接着看这一步之后：
+// ① 规则层是否按声明升级、升级必须带判据；② R2/R3 是否真被审批闸门拦住
+// （holder 未批准时 worker 不得领取，错级批准不发放工具豁免）；
+// ③ R1 任务能否带着工具调用跑到 succeeded（防止「零调用也成功」的回归）。
+const { createTaskStore, createTaskWorker, createFrontDeskTaskPort, planTaskRiskForTexts } =
+  await import('../plugins/tasks/lib/index.js')
+const { createDshExecutor } = await import('../plugins/executor/lib/index.js')
+
+const l2Dir = mkdtempSync(join(tmpdir(), 'intake-l2-'))
+const l2Store = createTaskStore(join(l2Dir, 'l2.sqlite'))
+const l2Stub = join(l2Dir, 'stub-dsh.mjs')
+copyFileSync(join(root, 'plugins/executor/scripts/stub-dsh.mjs'), l2Stub)
+chmodSync(l2Stub, 0o755)
+const l2ToolCalls = []
+const l2Execute = createDshExecutor({
+  dshBin: l2Stub,
+  env: { STUB_MODE: 'ok', STUB_OUTFILE: join(l2Dir, 'out.txt') },
+  defaultWorkdir: l2Dir,
+  timeoutMs: 8_000,
+  heartbeatMs: 50,
+  checkpoints: l2Store,
+  telemetry: {
+    emit(event) {
+      const tool = event.tool
+      if (event.event === 'tool.call' && typeof tool === 'object' && tool !== null) {
+        l2ToolCalls.push(String(tool.name ?? 'unknown'))
+      }
+      return true
+    },
+  },
+})
+const l2Worker = createTaskWorker({
+  store: l2Store,
+  execute: l2Execute,
+  owner: 'intake-l2',
+  leaseMs: 30_000,
+  heartbeatMs: 10_000,
+  backoffMs: [10],
+})
+const l2Port = createFrontDeskTaskPort(l2Store)
+const l2Gaps = []
+
+for (const row of cases.filter((item) => item.tier === 'T')) {
+  const intent = row.input.slice(0, 80)
+  const submitted = l2Port.submit({
+    intent,
+    sourceText: row.input,
+    risk: 'R1',
+    expert: null,
+    threadId: `th_l2_${row.id}`,
+    originMsgId: `msg_l2_${row.id}`,
+    correlationId: `corr_l2_${row.id}`,
+    projectId: null,
+  })
+  const task = l2Store.getTask(submitted.taskId)
+  const assertions = l2Store.listAssertions(task.id)
+  const escalated = task.riskLevel === 'R2' || task.riskLevel === 'R3'
+  const plan = planTaskRiskForTexts(intent, row.input, 'R1')
+  detail = `risk=${task.riskLevel}/assertions=${assertions.length}/status=${task.status}`
+
+  check(`L2 ${row.id} 规则层风险与判据`, () => {
+    // The port must persist exactly the rule layer's level: neither the model
+    // nor the caller may raise or lower it, and R2+ without criteria is invalid.
+    if (plan.risk !== task.riskLevel) return false
+    if (escalated && assertions.length === 0) return false
+    if (!escalated && assertions.length !== 0) return false
+    // docs/34 语料把「需要 owner 确认」标在 approval 上；规则层尚未覆盖的
+    // 记成待办，不把“没升”当成套件失败（否则会逼着把只读任务也升 R2）。
+    if (row.approval === true && !escalated) {
+      l2Gaps.push(`${row.id} ${row.input}（语料要求审批，规则层仍 ${task.riskLevel}）`)
+    }
+    return true
+  })
+
+  if (escalated) {
+    // Slice I gate: a held task is not claimable; a wrong-level approval
+    // resumes it without a tool-level grant; the matching level grants it.
+    l2Store.holdForApproval({ taskId: task.id, reason: `risk:${task.riskLevel}` })
+    await l2Worker.runOnce()
+    const held = l2Store.getTask(task.id)
+    const wrongLevel = task.riskLevel === 'R2' ? 'R3' : 'R2'
+    const mismatched = l2Store.resumeFromApproval({
+      taskId: task.id,
+      approvalId: `ap_wrong_${row.id}`,
+      approvedLevel: wrongLevel,
+    })
+    const afterMismatch = l2Store.getTask(task.id)
+    l2Store.holdForApproval({ taskId: task.id, reason: `risk:${task.riskLevel}` })
+    const granted = l2Store.resumeFromApproval({
+      taskId: task.id,
+      approvalId: `ap_ok_${row.id}`,
+      approvedLevel: task.riskLevel,
+    })
+    const afterGrant = l2Store.getTask(task.id)
+    check(`L2 ${row.id} 审批闸门（未批不领、错级无豁免、同级放行）`, () => (
+      held.status === 'waiting_approval'
+      && mismatched.resumed === true && afterMismatch.approvedLevel === null
+      && granted.resumed === true && afterGrant.approvedLevel === task.riskLevel
+    ))
+    // Keep it out of the queue: later iterations must claim their own task.
+    l2Port.cancel({ taskId: task.id, reason: 'l2: gate verified' })
+    continue
+  }
+
+  l2ToolCalls.length = 0
+  await l2Worker.runOnce()
+  const done = l2Store.getTask(task.id)
+  const receipt = l2Store.listReceipts(task.id)[0]
+  check(`L2 ${row.id} 执行到回执且工具调用被记录`, () => (
+    done.status === 'succeeded'
+    && (receipt?.summary ?? '').includes('stub completed the task')
+    && l2ToolCalls.length === 1
+    && l2ToolCalls[0] === 'write'
+  ))
+}
+
+l2Store.close()
+rmSync(l2Dir, { recursive: true, force: true })
+
+if (l2Gaps.length > 0) {
+  console.log(`\nL2 已知缺口（不判失败，docs/34 §六 待办）：${l2Gaps.length}`)
+  for (const gap of l2Gaps) console.log(`  - ${gap}`)
 }
 
 const covered = cases.filter((row) => row.tier === 'A' || row.tier === 'T').length
