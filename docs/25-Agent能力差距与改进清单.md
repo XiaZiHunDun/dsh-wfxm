@@ -109,6 +109,8 @@
 | G-2 | 沙箱读边界 | **已落地（2026-12-02）**：[rules.ts](../plugins/governance/src/policy/rules.ts) 的读边界覆盖 `read` / `read_image` / `glob` / `grep`，绝对路径必须在 `readRoots` 内；相对路径仍交宿主沙箱 | 已完成 | P1（完成） | `verify-sandbox` 覆盖四类读工具越界拒绝 |
 | G-3 | 沙箱失败闭锁 | **已落地（2026-12-02）**：`policy.sandbox.required`（默认 false，`DSH_WFXM_SANDBOX_REQUIRED` 覆盖）为真且 `DSH_WFXM_SANDBOX_AVAILABLE !== '1'` 时，`write` / `edit` / `bash` 一律 `sandbox-unavailable` 拒绝，不降级 | 已完成 | P1（完成） | `verify-sandbox` 22 例含闭锁/放行/覆盖 |
 
+| G-4 | R0 判定与 `/tmp` 非持久 | **待办（2026-12-17 真机冒烟）**：「查看附件」+「建 /tmp 文件」被合并成一个任务后被判 `R0`（只读），但任务实际写了文件；执行者回执还指出每条命令的 `/tmp` 是独立 tmpfs，复查时文件已不存在。当前 R0/R1 只影响提示词口径，governance 层没有真正拦写。 | R0 在 governance 层拦写类工具（或把「附件 + 写指令」判 `R1` 走审批）；任务提示词与 [16 §12](16-部署与运行.md) 写明 `/tmp` 非持久、要留文件请落工作区 | P1 | 真机用例：R0 任务里的 `write` / `bash` 写入被拒或升 `R1`；文档与提示词包含 `/tmp` 说明 |
+
 ### H. 图片与文件上传、解析、存储
 
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
@@ -119,6 +121,8 @@
 | H-4 | 图片理解链路 | **已通过（2026-12-03）**：任务 `01a23a8a-a43c…` 用 `read_image` 正确描述红苹果、黄香蕉、白盘与木桌；直接读 `attachments/` 绝对路径被允许根拦截时，模型会把图片复制到工作区并缩放到 768×768 再读，结果仍准确。**大图驱逐已补测**：12 张 4.1MB 图经真实任务链路全部读出；临时把 `maxImagesPerRequest` 降到 2 后，5 张大图触发 3 次 `image/offload`，任务仍完成 | 生产默认预算 20MB/600 张，正常任务不易触发；需要时用 `--patch` 收紧 | P1（完成） | 真实图片描述与内容一致；大图 offload 有 `image/offload` 事件且任务不失败 |
 | H-5 | 图片理解/生成能力（两层） | **已落地（2026-12-03）**：新 bundle `@dsh-wfxm/media` 注册 `image_understand`（R0，MiniMax-M3 看图 → 文本）与 `image_generate`（R1，`image-01` / `image-01-live`）；任务层 `workspace` 模式返回 `media/` 路径供 `[[ATTACH]]`，前台 `outbox` 模式直接入 `say` 图片消息。前台开关 `DSH_WFXM_FRONTDESK_MEDIA_TOOLS` 默认关，提示词 v2 只在工具挂载时注入规则。**2026-12-11 起看图优先原生多模态**：任务里用 `read_image` 直接把原图交给模型（DeepSeek `image_url` 实测可用），`image_understand`/MiniMax 只作兜底；提示词资产升 v3。**2026-12-14 起图片 provider 可插拔**：`providers.ts` 提供 minimax / openai(兼容) / google(Gemini) 三条 wire 形状，配置改为通用 `DSH_WFXM_IMAGE_*`，默认仍是 MiniMax；理解统一走 OpenAI chat 兼容端点 | 已完成（2026-12-03 飞书网页 E2E） | P1（完成） | `verify-media` 30 例、`verify-orchestrator` 3 例、`verify-executor` 1 例、`verify-host` 1 例；真机 API 与飞书网页 E2E 通过：生成图经 outbox 投递并在新版网页端渲染，URL 看图回复准确；旧版网页端把机器人图片显示为 `forbidden-receive-image` 占位（服务端 `message.get` 为 image、`image_key` 资源可下载，属客户端限制） |
 | H-6 | 生成图生命周期 | **已落地（2026-12-03）**：生成图落 `<dataDir>/media/<YYYY-MM-DD>/`（0600，≤20MB），`scripts/media.mjs sweep` 按 30 天 TTL + 2GB 水位清理（默认 dry-run，写 `media-cleanup.log`）；`backup.mjs` 把 `media` 纳入备份；用量写 `media_usage`（模块 `media` v1），按 Asia/Shanghai 自然日 100 units 限额 | 生产需确认磁盘水位 | P1（完成） | `verify-media` 额度/落盘用例、`verify-media-sweep` 6 例、`verify-backup` media 还原 |
+
+| H-7 | 任务侧看图绕过工具 | **待办（2026-12-17 真机冒烟）**：前台按设计把带本地路径的图片 `accept` 交给执行者，但 MiniMax `DeepSeek-Flash` 执行者没调 `read_image`，而是在任务工作区写 `_understand.mjs` / `_debug_understand.mjs`，直接 import `plugins/media/lib` 并手拼 `DSH_WFXM_IMAGE_*`，走 `image_understand` 兜底才拿到描述。结果正确（Cursor Usage 后台截图），但绕过了工具层与审批口径。 | 任务侧确认 `read_image` / `image_understand` 已挂载并在提示词里点名；对「自写脚本直连媒体库」加一条负向提示与工具清单校验 | P1 | 真机图片任务出现 `read_image` 或 `image_understand` 的工具调用事件，工作区不再出现自拼 env 的临时脚本 |
 
 > 已具备、无需新增：飞书附件上传/下载（`im:resource`，图片 ≤10MB、文件 ≤30MB 超限文本降级），
 > 以及入站 `image/file/audio/media/post` 的本地落地（[14 §三](14-飞书接入方案.md)）。
@@ -268,3 +272,4 @@
 | 2026-12-03 | 手机口语修复：正文点名唯一项目（「fieldtest 那个…」）压过粘性并写粘性，多项目点名不猜、回复锚点优先；「先停一下/停一下/先停」纳入整句 stop 别名；gateway 168 例 |
 | 2026-12-11 | 真机验证四项缺陷的修复：① 风险分级读「owner 原话 + 模型意图」双文本并认全角标点（写入 `/etc/…` 不再被判 R1 直跑、审批卡按预期出现）；② R1 无判据且执行器 `toolCalls=0` 拒绝 `succeeded`；③ 看图优先 `read_image` 原生多模态，`image_understand` 降为兜底（提示词资产 v3）；④ `waiting_input` 任务只吸收「补充」，无关新请求落回前台提示先回答或停止 |
 | 2026-12-16 | A-1 升级为块级版本化（docs/33 S-C）：提示拆 `fd` / `data` / `contract` / `rules` / `tools` / `media` 六块，各带 `id + version + sha256`；`route_decisions.prompt_version` 改记组合戳 `fd:1+data:1+contract:1+rules:1+tools:1+media:1`；manifest 增 `blocks` 段，`verify-prompt-assets` 逐块比对；原整份 `frontdesk.decision` 资产退役 |
+| 2026-12-17 | H-7 / G-4 登记（只登记不改代码）：切到 MiniMax `DeepSeek-Flash` 后真机冒烟发现 —— ① 任务侧看图时执行者自写 `_understand.mjs` 直连 `plugins/media/lib` 走兜底，绕过 `read_image`/`image_understand` 工具层；② 「附件 + 写 `/tmp` 文件」被判 `R0` 却实际写入，且 `/tmp` 每条命令独立、复查即失。两条均标 P1 待办，验收口径见对应行 |
