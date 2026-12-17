@@ -867,6 +867,65 @@ await check('mail_send fails closed without approval and echoes the three fields
     && !allowed.threw && allowed.sent === 1 && allowed.value.appended === true
 })
 
+await check('mail_send carries cc/inReplyTo and rejects bad ones before approval', async () => {
+  const run = async (extra) => {
+    const seen = { sent: null, approved: 0, reason: '', rendered: '', schema: [] }
+    const ctx = fakeContext()
+    registerMailTools(ctx, {
+      config: () => ({ ok: true, source: 'env', account }),
+      smtp: () => ({ ok: true, smtp: { host: 'smtp.163.com', port: 465, secure: true } }),
+      send: async (request) => {
+        seen.sent = request
+        return {
+          to: request.to,
+          subject: request.subject,
+          messageId: '<m@example.com>',
+          sentFolder: 'Sent',
+          appended: true,
+          warning: '',
+          cc: request.cc ?? [],
+          inReplyTo: request.inReplyTo ?? '',
+        }
+      },
+      approval: () => ({
+        request: async (req) => {
+          seen.approved += 1
+          seen.reason = req.reason
+          return 'allowed-once'
+        },
+      }),
+    })
+    const tool = ctx.captured.find((item) => item.name === 'mail_send')
+    seen.schema = Object.keys(tool.parameters.properties ?? {})
+    try {
+      const args = { to: 'a@example.com', subject: '会议改期', body: '改到周五', ...extra }
+      const value = await tool.execute(args, { agent: {}, callId: 'cc1' })
+      seen.rendered = tool.output.render(args, value)[0].text
+      return { threw: false, ...seen }
+    } catch (error) {
+      return { threw: error instanceof MailError && error.code === 'protocol', ...seen }
+    }
+  }
+  const ok = await run({ cc: ['b@example.com', 'c@example.com'], inReplyTo: '<orig@example.com>' })
+  const tooMany = await run({ cc: ['b@example.com', 'c@example.com', 'd@example.com', 'e@example.com'] })
+  const self = await run({ cc: ['a@example.com'] })
+  const duplicate = await run({ cc: ['b@example.com', 'B@example.com'] })
+  const badReply = await run({ inReplyTo: 'orig@example.com' })
+  return !ok.threw
+    && ok.sent.cc.join(',') === 'b@example.com,c@example.com'
+    && ok.sent.inReplyTo === '<orig@example.com>'
+    && ok.approved === 1
+    && ok.reason.includes('抄送=b@example.com,c@example.com')
+    && ok.reason.includes('回复=<orig@example.com>')
+    && ok.rendered.includes('抄送 b@example.com、c@example.com')
+    && ok.rendered.includes('回复原邮件')
+    && ok.schema.includes('cc') && ok.schema.includes('inReplyTo')
+    && tooMany.threw && tooMany.approved === 0 && tooMany.sent === null
+    && self.threw && self.sent === null
+    && duplicate.threw && duplicate.sent === null
+    && badReply.threw && badReply.sent === null
+})
+
 await check('mail_draft writes once on approval and reports the folder', async () => {
   let written = 0
   const ctx = fakeContext()

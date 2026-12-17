@@ -54,6 +54,9 @@ DEFAULT_DRAFT_FOLDER = "Drafts"
 DEFAULT_SENT_FOLDER = "Sent"
 MAX_SUBJECT = 200
 MAX_OUTGOING_BODY = 4000
+MAX_CC = 3
+MAX_MESSAGE_ID = 300
+MESSAGE_ID_RE = re.compile(r"^<[^<>\s@]+@[^<>\s@]+>$")
 DEFAULT_ATTACHMENT_BYTES = 10 * 1024 * 1024
 MAX_ATTACHMENT_CAP = 25 * 1024 * 1024
 MAX_FILENAME = 120
@@ -691,7 +694,33 @@ def validate_outgoing(request: dict) -> dict:
         raise MailError("protocol", "body must be a non-empty string")
     if len(body) > MAX_OUTGOING_BODY:
         raise MailError("protocol", f"body must be at most {MAX_OUTGOING_BODY} characters")
-    return {"to": to, "subject": subject, "body": body}
+    fields = {"to": to, "subject": subject, "body": body}
+    raw_cc = request.get("cc")
+    if raw_cc is not None:
+        if not isinstance(raw_cc, list):
+            raise MailError("protocol", "cc must be a list of email addresses")
+        if len(raw_cc) == 0 or len(raw_cc) > MAX_CC:
+            raise MailError("protocol", f"cc must contain 1..{MAX_CC} addresses")
+        seen = {to.lower()}
+        cc = []
+        for item in raw_cc:
+            address = item.strip() if isinstance(item, str) else ""
+            if not ADDRESS_RE.match(address):
+                raise MailError("protocol", "cc must contain email addresses")
+            if address.lower() in seen:
+                raise MailError("protocol", f"duplicate cc address: {address}")
+            seen.add(address.lower())
+            cc.append(address)
+        fields["cc"] = cc
+    raw_reply = request.get("inReplyTo")
+    if raw_reply is not None:
+        if not isinstance(raw_reply, str):
+            raise MailError("protocol", "inReplyTo must be a Message-ID string")
+        reply = raw_reply.strip()
+        if len(reply) > MAX_MESSAGE_ID or not MESSAGE_ID_RE.match(reply):
+            raise MailError("protocol", "inReplyTo must look like <id@example.com>")
+        fields["inReplyTo"] = reply
+    return fields
 
 
 def build_message(account: dict, request: dict) -> tuple[EmailMessage, bytes]:
@@ -702,9 +731,14 @@ def build_message(account: dict, request: dict) -> tuple[EmailMessage, bytes]:
     message = EmailMessage()
     message["From"] = sender
     message["To"] = fields["to"]
+    if fields.get("cc"):
+        message["Cc"] = ", ".join(fields["cc"])
     message["Subject"] = fields["subject"]
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain=sender.split("@", 1)[1])
+    if fields.get("inReplyTo"):
+        message["In-Reply-To"] = fields["inReplyTo"]
+        message["References"] = fields["inReplyTo"]
     message.set_content(fields["body"], subtype="plain", charset="utf-8")
     return message, message.as_bytes()
 
@@ -781,6 +815,8 @@ def send_mail(imap, account: dict, request: dict) -> dict:
         "sentFolder": sent_folder,
         "appended": appended,
         "warning": warning,
+        "cc": [str(item).strip() for item in str(message["Cc"]).split(",")] if message["Cc"] else [],
+        "inReplyTo": str(message["In-Reply-To"]) if message["In-Reply-To"] else "",
     }
 
 
@@ -902,6 +938,34 @@ def self_test() -> int:
     check("message subject decodes", smtp["Subject"] == "会议改期")
     check("message has id", str(smtp["Message-ID"]).startswith("<"))
     check("message raw utf-8", b"=?utf-8?" in raw_message.lower() or b"\xe4\xbc\x9a\xe8\xae\xae" in raw_message)
+    threaded, _threaded_raw = build_message(
+        {"user": "me@example.com", "smtp": {"host": "smtp.example.com"}},
+        {
+            "to": "a@example.com",
+            "subject": "回复：会议改期",
+            "body": "收到",
+            "cc": ["b@example.com", "c@example.com"],
+            "inReplyTo": "<orig@example.com>",
+        },
+    )
+    check("message cc header", str(threaded["Cc"]) == "b@example.com, c@example.com")
+    check("message in-reply-to", str(threaded["In-Reply-To"]) == "<orig@example.com>")
+    check("message references", str(threaded["References"]) == "<orig@example.com>")
+    bad_cc = 0
+    for bad in (
+        {"to": "a@example.com", "subject": "s", "body": "b", "cc": "b@example.com"},
+        {"to": "a@example.com", "subject": "s", "body": "b", "cc": ["a@example.com"]},
+        {"to": "a@example.com", "subject": "s", "body": "b", "cc": ["b@example.com", "b@example.com"]},
+        {"to": "a@example.com", "subject": "s", "body": "b", "cc": ["not-an-address"]},
+        {"to": "a@example.com", "subject": "s", "body": "b", "cc": ["u%d@example.com" % i for i in range(4)]},
+        {"to": "a@example.com", "subject": "s", "body": "b", "inReplyTo": "orig@example.com"},
+        {"to": "a@example.com", "subject": "s", "body": "b", "inReplyTo": "<x@y>\r\nBcc: z@example.com"},
+    ):
+        try:
+            validate_outgoing(bad)
+        except MailError:
+            bad_cc += 1
+    check("outgoing rejects bad cc and reply id", bad_cc == 7)
     check("smtp host", smtp_settings({"smtp": {"host": "smtp.example.com"}})["host"] == "smtp.example.com")
     check("smtp secure default", smtp_settings({"smtp": {"host": "smtp.example.com"}})["secure"] is True)
     check("smtp plain", smtp_settings({"smtp": {"host": "smtp.example.com", "secure": False}})["secure"] is False)

@@ -266,6 +266,10 @@ export interface MailOutgoingArgs {
   to: string
   subject: string
   body: string
+  /** 抄送人；只在 send 提供，1..3 个地址，不含收件人本人。 */
+  cc?: string[]
+  /** 回复的原始 Message-ID；设置 In-Reply-To / References 让邮件归入原线程。 */
+  inReplyTo?: string
 }
 
 const ADDRESS_RE = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/
@@ -273,8 +277,45 @@ const ADDRESS_RE = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/
 const HEADER_CONTROL = /[\u0000-\u001f\u007f]/
 const MAX_SUBJECT = 200
 const MAX_OUTGOING_BODY = 4_000
+const MAX_CC = 3
+const MAX_MESSAGE_ID = 300
+const MESSAGE_ID_RE = /^<[^<>\s@]+@[^<>\s@]+>$/
 
-/** 起草与发送共用的参数校验；单收件人、纯文本、无附件。 */
+/** 抄送列表：数组、1..3 个合法地址、不重复、不含收件人本人。 */
+function parseCc(raw: unknown, to: string): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) throw new MailError('protocol', 'cc must be an array of email addresses')
+  if (raw.length === 0 || raw.length > MAX_CC) {
+    throw new MailError('protocol', `cc must contain 1..${MAX_CC} addresses`)
+  }
+  const seen = new Set<string>([to.toLowerCase()])
+  const cc: string[] = []
+  for (const item of raw) {
+    const address = typeof item === 'string' ? item.trim() : ''
+    if (!ADDRESS_RE.test(address)) throw new MailError('protocol', 'cc must contain email addresses')
+    const key = address.toLowerCase()
+    if (seen.has(key)) throw new MailError('protocol', `duplicate cc address: ${address}`)
+    seen.add(key)
+    cc.push(address)
+  }
+  return cc
+}
+
+/** 原邮件的 Message-ID（形如 `<id@example.com>`），用于线程回复。 */
+function parseInReplyTo(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'string') throw new MailError('protocol', 'inReplyTo must be a Message-ID string')
+  const value = raw.trim()
+  if (value.length > MAX_MESSAGE_ID) {
+    throw new MailError('protocol', `inReplyTo must be at most ${MAX_MESSAGE_ID} characters`)
+  }
+  if (!MESSAGE_ID_RE.test(value)) {
+    throw new MailError('protocol', 'inReplyTo must look like <id@example.com>')
+  }
+  return value
+}
+
+/** 起草与发送共用的参数校验；主收件人单地址、纯文本、无附件，可选抄送与线程回复。 */
 export function validateOutgoingArgs(args: Record<string, unknown>): MailOutgoingArgs {
   const to = asString(args.to, 'to')
   if (to === undefined || !ADDRESS_RE.test(to)) {
@@ -294,7 +335,15 @@ export function validateOutgoingArgs(args: Record<string, unknown>): MailOutgoin
   if (args.body.length > MAX_OUTGOING_BODY) {
     throw new MailError('protocol', `body must be at most ${MAX_OUTGOING_BODY} characters`)
   }
-  return { to, subject, body: args.body }
+  const cc = parseCc(args.cc, to)
+  const inReplyTo = parseInReplyTo(args.inReplyTo)
+  return {
+    to,
+    subject,
+    body: args.body,
+    ...(cc === undefined ? {} : { cc }),
+    ...(inReplyTo === undefined ? {} : { inReplyTo }),
+  }
 }
 
 const MAX_ATTACHMENT_INDEX = 99
@@ -495,6 +544,8 @@ const SEND_SCHEMA = {
     sentFolder: { type: 'string', required: true },
     appended: { type: 'boolean', required: true },
     warning: { type: 'string', required: true },
+    cc: { type: 'array', required: true, items: { type: 'string' } },
+    inReplyTo: { type: 'string', required: true },
   },
 } as const
 
@@ -506,12 +557,16 @@ function renderSend(result: MailSendResult): string {
   const copy = result.appended
     ? `副本已保存到 ${result.sentFolder}`
     : `副本未保存${result.warning === '' ? '' : `：${result.warning}`}`
-  return `已发送邮件给 ${result.to}：${result.subject}（${copy}）`
+  const cc = (result.cc ?? []).length === 0 ? '' : `，抄送 ${(result.cc ?? []).join('、')}`
+  const thread = result.inReplyTo === '' || result.inReplyTo === undefined ? '' : '（回复原邮件）'
+  return `已发送邮件给 ${result.to}${cc}：${result.subject}${thread}（${copy}）`
 }
 
 function outgoingReason(toolName: string, args: MailOutgoingArgs): string {
   const preview = args.body.replace(/\s+/g, ' ').slice(0, 120)
-  return `${toolName}: 收件人=${args.to}；主题=${args.subject}；正文=${preview}`
+  const cc = args.cc === undefined || args.cc.length === 0 ? '' : `；抄送=${args.cc.join(',')}`
+  const thread = args.inReplyTo === undefined ? '' : `；回复=${args.inReplyTo}`
+  return `${toolName}: 收件人=${args.to}${cc}；主题=${args.subject}${thread}；正文=${preview}`
 }
 
 export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): void {
@@ -757,11 +812,20 @@ export function registerMailTools(ctx: ContextLike, deps: MailToolsDeps = {}): v
 
   register(defineTool({
     name: 'mail_send',
-    description: 'Send one plain-text email (R3). Requires explicit user approval on every call; the approval reason echoes recipient, subject and body. The recipient/subject/body must come verbatim from the task instruction. No attachments or multiple recipients.',
+    description: 'Send one plain-text email (R3). Requires explicit user approval on every call; the approval reason echoes recipient, cc, subject, body and reply target. The recipient/subject/body must come verbatim from the task instruction. Optional cc (1..3 addresses) and inReplyTo (the original Message-ID, to keep the thread). No attachments.',
     parameters: {
       to: { type: 'string', required: true, description: 'Single recipient email address.' },
       subject: { type: 'string', required: true, description: 'Subject, 1..200 characters, no newlines.' },
       body: { type: 'string', required: true, description: 'Plain-text body, up to 4000 characters; newlines are kept.' },
+      cc: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional Cc recipients, 1..3 email addresses; must not repeat the recipient.',
+      },
+      inReplyTo: {
+        type: 'string',
+        description: 'Optional Message-ID of the mail being replied to (<id@example.com>); sets In-Reply-To and References.',
+      },
     },
     output: {
       schema: SEND_SCHEMA,

@@ -178,6 +178,10 @@ export interface MailSendRequest {
   to: string
   subject: string
   body: string
+  /** 抄送人（1..3 个地址）；省略即不抄送。 */
+  cc?: string[]
+  /** 原邮件 Message-ID：设置 In-Reply-To / References，保持同一线程。 */
+  inReplyTo?: string
   /** 已发送副本夹；省略时由 Python 侧发现。 */
   folder?: string
 }
@@ -191,6 +195,10 @@ export interface MailSendResult {
   appended: boolean
   /** 副本失败原因；没有问题时为空串。 */
   warning: string
+  /** 实际抄送名单；没有抄送时为空数组。 */
+  cc: string[]
+  /** 回复线程的原 Message-ID；不是回复时为空串。 */
+  inReplyTo: string
 }
 
 export interface QueryMailOptions {
@@ -384,6 +392,8 @@ export async function sendMail(
     sentFolder: String(result.sentFolder ?? request.folder ?? ''),
     appended: result.appended === true,
     warning: typeof result.warning === 'string' ? result.warning : '',
+    cc: Array.isArray(result.cc) ? (result.cc as string[]) : request.cc ?? [],
+    inReplyTo: String(result.inReplyTo ?? request.inReplyTo ?? ''),
   }
 }
 
