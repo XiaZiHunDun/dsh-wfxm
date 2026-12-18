@@ -227,6 +227,47 @@ function postPartText(part: LooseRecord): string | null {
 }
 
 /**
+ * S-BG（docs/33 G7）：合并转发只回条数时，转发内容对后续追问完全不可见。
+ * 展开前 N 条，每条与整体都给上限，避免整段聊天记录挤占上下文。
+ */
+export const MAX_FORWARD_ITEMS = 5
+export const MAX_FORWARD_ITEM_CHARS = 80
+export const MAX_FORWARD_TOTAL_CHARS = 400
+
+/** 非文本转发项的标签；正文仍从 `body.content` 里取（有就附在后面）。 */
+const FORWARD_TYPE_LABEL: Readonly<Record<string, string>> = {
+  image: '[图片]',
+  file: '[文件]',
+  audio: '[语音]',
+  media: '[视频]',
+  sticker: '[表情]',
+  share_chat: '[群名片]',
+  share_user: '[个人名片]',
+  merge_forward: '[合并转发]',
+  calendar: '[日程]',
+  vote: '[投票]',
+  todo: '[待办]',
+}
+
+function clipLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length <= max ? flat : `${flat.slice(0, max)}…`
+}
+
+/** 合并转发的单个 item 压成一行；`body.content` 是 JSON 字符串。 */
+function forwardedItemText(item: LooseRecord): string {
+  const type = asText(item.msg_type) ?? asText(item.message_type) ?? 'text'
+  const body = asRecord(item.body)
+  const raw = body?.content ?? item.content ?? null
+  const parsed = typeof raw === 'string' ? parseFeishuContent(raw) : raw
+  const record = asRecord(parsed)
+  const text = asText(record?.text) ?? asText(record?.title) ?? asText(record?.summary) ?? ''
+  if (type === 'text' || type === 'post') return text
+  const label = FORWARD_TYPE_LABEL[type] ?? `[${type}]`
+  return text === '' ? label : `${label} ${text}`
+}
+
+/**
  * Structured messages become one human summary line (docs/14 §三). The raw JSON
  * stays in `content.raw`, so nothing is lost when the summary is incomplete.
  */
@@ -251,8 +292,25 @@ function describeStructured(messageType: string, record: LooseRecord | null): st
     case 'share_user':
       return `[个人名片] ${label(record.user_id, '未知用户')}`
     case 'merge_forward': {
-      const messages = Array.isArray(record.message_list) ? record.message_list : []
-      return `[合并转发的聊天记录] 共 ${messages.length} 条`
+      // S-BG：摘要进 `content.text`，① 的 threadHistory 读的就是它——所以展开
+      // 前几条是"后续追问能不能看见转发内容"的唯一途径。正文属数据层。
+      const messages = Array.isArray(record.message_list)
+        ? record.message_list.filter((item): item is LooseRecord => asRecord(item) !== null)
+        : []
+      const head = `[合并转发的聊天记录] 共 ${messages.length} 条`
+      const lines: string[] = []
+      let budget = MAX_FORWARD_TOTAL_CHARS
+      for (const item of messages) {
+        if (lines.length === MAX_FORWARD_ITEMS || budget <= 0) break
+        const text = clipLine(forwardedItemText(item), Math.min(MAX_FORWARD_ITEM_CHARS, budget))
+        if (text === '') continue
+        lines.push(`${lines.length + 1}. ${text}`)
+        budget -= text.length
+      }
+      if (lines.length === 0) return head
+      const rest = messages.length - lines.length
+      const tail = rest > 0 ? `\n（还有 ${rest} 条未展开）` : ''
+      return `${head}\n${lines.join('\n')}${tail}`
     }
     case 'calendar': {
       const summary = label(record.summary, '日程')

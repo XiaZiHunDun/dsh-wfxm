@@ -1175,6 +1175,35 @@ await check('AS in 3: rich post yields title + line text and inline images in or
     && attachments[0].kind === 'image'
 })
 
+await check('S-BG: a merged forward expands its first messages, capped and text-only', () => {
+  const forward = imageEvent()
+  forward.event.message.message_type = 'merge_forward'
+  forward.event.message.content = JSON.stringify({
+    title: '群聊记录',
+    message_list: [
+      { msg_type: 'text', body: { content: JSON.stringify({ text: '明天上线吗' }) } },
+      { msg_type: 'post', body: { content: JSON.stringify({ title: '周报' }) } },
+      { msg_type: 'image', body: { content: JSON.stringify({ image_key: 'img_f' }) } },
+      { msg_type: 'text', body: { content: JSON.stringify({ text: 'x'.repeat(200) }) } },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        msg_type: 'text',
+        body: { content: JSON.stringify({ text: `第 ${i + 5} 条` }) },
+      })),
+    ],
+  })
+  const normalized = normalizeFeishuMessageEvent(forward)
+  const text = normalized?.content.text ?? ''
+  const lines = text.split('\n')
+  return lines[0] === '[合并转发的聊天记录] 共 9 条'
+    && lines[1] === '1. 明天上线吗'
+    && lines[2] === '2. 周报'
+    && lines[3] === '3. [图片]'
+    && lines[4] === `4. ${'x'.repeat(80)}…`
+    && lines[5] === '5. 第 5 条'
+    && lines[6] === '（还有 4 条未展开）'
+    && normalized.content.raw.message_list.length === 9
+})
+
 const fakeResource = (behavior = {}) => {
   const calls = []
   return {

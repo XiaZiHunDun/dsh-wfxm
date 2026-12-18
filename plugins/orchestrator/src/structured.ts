@@ -87,7 +87,10 @@ export function structuredKindOf(inbox: Pick<InboxItem, 'kind' | 'content'>): St
  */
 export function structuredReplyOf(kind: StructuredKind, summary: string): string | null {
   if (kind === 'sticker') return null
-  const detail = clip(summary.replace(/^\[[^\]]*\]\s*/, ''), MAX_STRUCTURED_DETAIL)
+  // S-BG：合并转发的摘要现在带正文（多行），回执只要第一行的条数——
+  // 把转发内容复读一遍只会挤掉 80 字预算，正文已经进了上下文。
+  const firstLine = summary.split('\n')[0] ?? ''
+  const detail = clip(firstLine.replace(/^\[[^\]]*\]\s*/, ''), MAX_STRUCTURED_DETAIL)
   const body = detail === '' ? '' : `：${detail}`
   return `收到${STRUCTURED_LABEL[kind]}${body}。已放进上下文；需要我基于它做什么，直接说。`
 }

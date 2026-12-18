@@ -103,7 +103,7 @@
 | G4 | 自然语言看不到跨线程任务 | **已闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；① 不再把多活任务挡成 `ask`，改交前台（S-BD）；前台在 ≥2 活任务时把 `accept` / `attach` / `stop` 一律改问「哪一个」（`ambiguous-task`），只读回答照常 | 候选仍不按项目过滤（P-14 后续项） |
 | G5 | 「确认一次」无状态 | **已闭环**：宿主按最后一条 `decision:ack` 注入 `pendingAck`（S-B），规则 3 约束同一意图不再重复 `ack` | 无 |
 | G6 | 回执追问缺料 | **已闭环（2026-12-18）**：回执块补「任务短号 + 结果 + 原因码」，`error:<code>` 不再只藏在证据里被 3 条上限挤掉（§4.4） | 无 |
-| G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务 | 合并转发正文仍只有条数（内容未展开，另起一片） |
+| G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务；合并转发摘要由 S-BG 展开前 5 条正文 | 无（S-BG 后正文进线程历史，回执仍只回条数） |
 | G8 | 群上下文无「谁在说」 | **失效**：群聊已整类拒收（G1），单聊场景不存在「谁在说」；恢复群聊时重开 | 无 |
 | G9 | 无决策 golden 集 | **已闭环**：`scripts/verify-decision-golden.mjs` 30 条表驱动 golden（S-F），注册进 `verify-all` | 无 |
 | G10 | 开放式开发需求缺闭环 | **已闭环（2026-12-18）**：`accept.scope/mode`、任务 `scope`/`mode` 列与只读闸（S-G）；缺陷型由 `mode:"diagnose"` 结构化分类，执行器给【诊断模式】块并强制只读（S-BE） | 无 |
@@ -568,4 +568,6 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | §2.4 缺口对账：G2（语音 / 附件已闭环）、G5（`pendingAck`）、G6（S-AZ）、G9（golden）标已闭环；G8 因群聊后置失效；G4 仍缺跨线程、G10 仍缺 `diagnose`，与 G3 / G7 同列未做 |
 | 2026-12-18 | S-BE 落地（G10 收尾）：`mode` 增 `diagnose`（缺陷型），决策解析 / 任务落库读回 / 执行器【诊断模式】块与只读闸 / 审批卡标题同批；规则 18 改结构化 `diagnose` 且不给 `scope`，`frontdesk.rules` v7 → **8**；无迁移、无新动作与工具；`verify-orchestrator` **238**、`verify-tasks` **171**、`verify-executor` **60**、`verify-feishu` **73** |
 | 2026-12-18 | S-BF 落地（长诊断超时）：执行器新增 `modeTimeoutMs`，`diagnose` 默认 **30 分钟**墙钟（`DSH_WFXM_DIAGNOSE_TIMEOUT_MS`，60000..7200000），`explore` / `execute` 仍 600s；超时判定与重试阶梯不变；无迁移 / 提示块变更；`verify-executor` 60 → **62** |
+| 2026-12-18 | S-BG 落地（G7 收尾）：飞书 `merge_forward` 摘要展开前 5 条（每条 ≤80 字、整体 ≤400 字、非文本项只留标签），其余记「还有 N 条未展开」；前台回执只取首行，文案与 `structured:merge_forward` 不变；无迁移 / 环境变量；`verify-feishu` 73 → **74**、`verify-orchestrator` 238 → **239** |
+
 

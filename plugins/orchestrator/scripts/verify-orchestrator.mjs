@@ -1931,6 +1931,18 @@ await check('SBB: a merged forward is acknowledged by its count, not summarized 
     && outcome.note === 'structured:merge_forward'
 })
 
+await check('SBG: a merged forward with an expanded body still gets a count-only receipt', async () => {
+  const { outcome, calls, total } = await structuredTurn({
+    wire: 'merge_forward',
+    text: '[合并转发的聊天记录] 共 9 条\n1. 明天上线吗\n2. [图片]',
+    msgId: 'm_sbg_forward',
+  })
+  return calls === 0 && total === 0
+    && outcome.action === 'reply'
+    && outcome.text === '收到合并转发：共 9 条。已放进上下文；需要我基于它做什么，直接说。'
+    && outcome.note === 'structured:merge_forward'
+})
+
 await check('SBB: a sticker stays context-only, with no reply and no model turn', async () => {
   const { outcome, calls, total } = await structuredTurn({
     wire: 'sticker',
