@@ -69,7 +69,7 @@ const list = (name) => {
 }
 
 if (flag('help')) {
-  console.log('usage: node scripts/l3-live.mjs --chat-id <oc_…> [--env-file <serve.env>] [--sample 21] [--ids …] [--exclude …] [--tiers …] [--seed 7] [--db …] [--timeout 90] [--gap 1200] [--wait-tasks] [--json] [--dry-run]')
+  console.log('usage: node scripts/l3-live.mjs --chat-id <oc_…> [--env-file <serve.env>] [--sample 21] [--ids …] [--exclude …] [--tiers …] [--seed 7] [--db …] [--timeout 90] [--gap 1200] [--wait-tasks] [--json] [--dry-run] [--smoke]')
   process.exit(0)
 }
 
@@ -88,6 +88,12 @@ const waitTasks = flag('wait-tasks')
 const idleWait = !flag('no-wait-idle')
 const dryRun = flag('dry-run')
 const jsonOutput = flag('json')
+/**
+ * `--smoke`: one deterministic, side-effect-free turn for post-release
+ * acceptance. It reuses the whole send → inbox → route → receipt pipeline so a
+ * failed deploy shows up as `no-route` / `attached` instead of a silent message.
+ */
+const smoke = flag('smoke')
 
 function fail(message) {
   console.error(`l3-live: ${message}`)
@@ -128,7 +134,9 @@ if (!dryRun && dbPath === '') fail('缺少 --db 或 DSH_WFXM_DB / DSH_WFXM_DATA_
 if (!dryRun && !existsSync(dbPath)) fail(`数据库不存在：${dbPath}`)
 
 const corpus = JSON.parse(readFileSync(CORPUS, 'utf8'))
-const cases = selectCases(corpus.cases, {
+const cases = smoke
+  ? [{ id: 'SMOKE-1', domain: 'ops/status', tier: 'A', input: '状态' }]
+  : selectCases(corpus.cases, {
   sample,
   ids,
   exclude,
