@@ -1871,6 +1871,92 @@ await check('SB: an attachment from an earlier turn is usable without re-sending
     && prompt.includes('/tmp/wfxm/周报.pdf')
 })
 
+// ---- 切片 S-BB：结构化消息确定性策略（docs/33 G7） -----------------------------------
+
+/** One synthetic structured turn: no ① routing, the foreground is called directly. */
+async function structuredTurn({ wire, text, msgId }) {
+  const { host } = makeHost({})
+  await pair(host)
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: msgId })
+  let calls = 0
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => {
+      calls += 1
+      return '{"action":"answer","text":"不该调用模型"}'
+    },
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: {
+        id: `inbox_${msgId}`,
+        msgId,
+        kind: 'message',
+        content: { text, messageType: wire, protocol: { class: 'structured', wire } },
+      },
+    },
+    text,
+  })
+  const total = host.stores.tasks.listTasks().length
+  host.close()
+  return { outcome, calls, total }
+}
+
+await check('SBB: a location card is acknowledged without a model turn or task', async () => {
+  const { outcome, calls, total } = await structuredTurn({
+    wire: 'location',
+    text: '7 号 · 北京市朝阳区 · 39.9, 116.4',
+    msgId: 'm_sbb_location',
+  })
+  return calls === 0 && total === 0
+    && outcome.action === 'reply'
+    && outcome.text === '收到位置：7 号 · 北京市朝阳区 · 39.9, 116.4。已放进上下文；需要我基于它做什么，直接说。'
+    && outcome.note === 'structured:location'
+})
+
+await check('SBB: a merged forward is acknowledged by its count, not summarized blindly', async () => {
+  const { outcome, calls, total } = await structuredTurn({
+    wire: 'merge_forward',
+    text: '[合并转发的聊天记录] 共 3 条',
+    msgId: 'm_sbb_forward',
+  })
+  return calls === 0 && total === 0
+    && outcome.action === 'reply'
+    && outcome.text === '收到合并转发：共 3 条。已放进上下文；需要我基于它做什么，直接说。'
+    && outcome.note === 'structured:merge_forward'
+})
+
+await check('SBB: a sticker stays context-only, with no reply and no model turn', async () => {
+  const { outcome, calls, total } = await structuredTurn({
+    wire: 'sticker',
+    text: '[表情]',
+    msgId: 'm_sbb_sticker',
+  })
+  return calls === 0 && total === 0
+    && outcome.action === 'none'
+    && outcome.reason === 'structured:sticker'
+    && outcome.note === 'structured:sticker'
+})
+
+await check('SBB: an unknown structured wire gets the generic ack, never a guess', async () => {
+  const { outcome, calls, total } = await structuredTurn({
+    wire: 'some_new_card',
+    text: '[未登记卡片]',
+    msgId: 'm_sbb_other',
+  })
+  return calls === 0 && total === 0
+    && outcome.action === 'reply'
+    && outcome.text === '收到结构化消息。已放进上下文；需要我基于它做什么，直接说。'
+    && outcome.note === 'structured:other'
+    && isFrontDeskNote('structured:other')
+    && !isFrontDeskNote('structured:')
+})
+
 await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {
   const pending = buildDecisionPrompt({
     text: '就按这个来',

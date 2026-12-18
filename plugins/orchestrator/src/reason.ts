@@ -34,6 +34,7 @@ import { TRIM_ORDER, type ContextBlockId } from './context-pack.js'
 import type { Decision } from './decision.js'
 import type { DeskMatch } from './desk.js'
 import type { QuickRequestKind } from './quick-answer.js'
+import type { StructuredKind } from './structured.js'
 
 /** Closed literal reasons: one per deterministic branch, plus the empty ones. */
 export const FRONT_DESK_REASONS = [
@@ -153,6 +154,22 @@ export const BYPASS_TARGET_KINDS = closedFamily<Exclude<RouteTarget['kind'], 'or
   none: true,
 })
 
+/**
+ * S-BB（docs/33 G7）：结构化消息的确定性分支。前缀 `structured:`，
+ * 后缀就是渠道 wire 家族，审计里一眼能看出「这条为什么没进模型」。
+ */
+export const STRUCTURED_KINDS = closedFamily<StructuredKind>({
+  sticker: true,
+  location: true,
+  merge_forward: true,
+  share_chat: true,
+  share_user: true,
+  calendar: true,
+  vote: true,
+  todo: true,
+  other: true,
+})
+
 interface ClosedFamily {
   name: string
   members: readonly string[]
@@ -163,6 +180,7 @@ export const CLOSED_REASON_FAMILIES: readonly ClosedFamily[] = [
   { name: 'quick-answer', members: QUICK_ANSWER_KINDS },
   { name: 'decision', members: DECISION_ACTIONS },
   { name: 'target', members: BYPASS_TARGET_KINDS },
+  { name: 'structured', members: STRUCTURED_KINDS },
 ]
 
 /**
@@ -187,6 +205,7 @@ export type FrontDeskReason =
   | `quick-answer:${QuickRequestKind}`
   | `decision:${Decision['action']}`
   | `target:${Exclude<RouteTarget['kind'], 'orchestrator'>}`
+  | `structured:${StructuredKind}`
   | `orchestrator-fallback: ${string}`
   | `ignored:${string}`
   | `risk-escalated:${string}`
@@ -204,6 +223,9 @@ export const decisionReason = (action: Decision['action']): FrontDeskReason => `
 
 export const targetReason = (kind: Exclude<RouteTarget['kind'], 'orchestrator'>): FrontDeskReason =>
   `target:${kind}`
+
+/** S-BB：结构化消息走了确定性分支（没进模型）。 */
+export const structuredReason = (kind: StructuredKind): FrontDeskReason => `structured:${kind}`
 
 /** A failed / rejected decision run: the detail stays free text, the prefix does not. */
 export const degradedReason = (detail: string): FrontDeskReason => `orchestrator-fallback: ${detail}`

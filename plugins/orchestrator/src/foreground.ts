@@ -36,6 +36,7 @@ import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
 import { buildDecisionPromptTrace, type ConversationTurn } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
+import { structuredKindOf, structuredReplyOf } from './structured.js'
 import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
 import { FRONT_DESK_QUERY_TOOLS, queryToolLabel, queryToolTimeout, validateQueryArgs } from './query-tools.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
@@ -50,6 +51,7 @@ import {
   queryReason,
   queryUnavailableReason,
   quickAnswerReason,
+  structuredReason,
   targetReason,
   withContextTrim,
   type FrontDeskNote,
@@ -1591,6 +1593,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     if (thread === null) return { action: 'none', reason: 'no-thread' }
 
     const trimmed = text === null ? '' : text.trim()
+    // Slice S-BB（docs/33 G7）: 位置 / 合并转发 / 名片等结构化消息是数据层，
+    // 不构成指令。回执固定、绝不建任务；表情只记上下文，不刷屏。
+    const structured = structuredKindOf(result.inbox)
+    if (structured !== null) {
+      const note = structuredReason(structured)
+      const reply = structuredReplyOf(structured, trimmed)
+      return reply === null
+        ? { action: 'none', reason: note, note }
+        : { action: 'reply', text: reply, threadId: thread.id, note }
+    }
     if (trimmed === '') {
       return { action: 'reply', text: NON_TEXT_REPLY, threadId: thread.id }
     }

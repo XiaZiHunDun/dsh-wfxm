@@ -67,6 +67,13 @@ export type {
 export { buildContextPack } from './context-pack.js'
 export { collectMaterials, MAX_MATERIALS, MAX_MATERIAL_NAME, MAX_MATERIAL_PATH } from './materials.js'
 export type { ThreadMaterialView } from './materials.js'
+export {
+  STRUCTURED_KINDS,
+  MAX_STRUCTURED_DETAIL,
+  structuredKindOf,
+  structuredReplyOf,
+} from './structured.js'
+export type { StructuredKind } from './structured.js'
 export type {
   BudgetPort,
   BudgetView,
