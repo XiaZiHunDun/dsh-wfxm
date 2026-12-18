@@ -1722,6 +1722,99 @@ await check('SB: the pack injects the last receipt and keeps at most three evide
     && !prompt.includes('file:/d.log')
 })
 
+await check('SB: a failed receipt carries task ref, outcome and reason as structure', () => {
+  const prompt = buildDecisionPrompt({
+    text: '为什么失败了',
+    receipt: {
+      summary: '磁盘检查失败：/var 权限不足',
+      taskRef: 'T7',
+      outcome: 'failed',
+      reason: 'verification-failed',
+      evidenceRefs: ['file:/a.log', 'error:verification-failed'],
+    },
+  })
+  return prompt.includes('最近任务回执：#T7 失败（原因：verification-failed）：磁盘检查失败：/var 权限不足')
+    && prompt.includes('file:/a.log')
+    // 原因只出现一次：结构化之后不再作为证据重复。
+    && prompt.split('verification-failed').length === 2
+})
+
+await check('SB: a ready receipt renders no status word', () => {
+  const prompt = buildDecisionPrompt({
+    text: '那个任务呢',
+    receipt: { summary: '已清理 3 个日志文件', taskRef: 'T8', outcome: 'ready' },
+  })
+  const line = prompt.split('\n').find((row) => row.startsWith('最近任务回执：')) ?? ''
+  return line === '最近任务回执：#T8 已清理 3 个日志文件'
+})
+
+await check('SB: an over-budget receipt drops evidence before the reason', () => {
+  const trace = buildDecisionPromptTrace({
+    text: '为什么失败了',
+    receipt: {
+      summary: '失败原因很长的执行器输出'.repeat(40),
+      taskRef: 'T9',
+      outcome: 'failed',
+      reason: 'executor-permission-denied',
+      evidenceRefs: ['file:/1', 'file:/2', 'file:/3'],
+    },
+  })
+  const line = trace.prompt.split('\n').find((row) => row.startsWith('最近任务回执：')) ?? ''
+  return line.length <= 200
+    && line.includes('（原因：executor-permission-denied）')
+    && !line.includes('file:/')
+    && trace.trimmed.includes('receipt')
+})
+
+await check('SB: the last failed receipt reaches the prompt with its task number and reason', async () => {
+  const prompts = []
+  const { host } = makeHost({})
+  await pair(host)
+  const thread = host.stores.gateway.resolveThread({
+    channelId: CHANNEL,
+    chatId: CHAT,
+    rootMsgId: 'm_g6',
+  })
+  const task = host.stores.tasks.createTask({ intent: '清理 /var/log', riskLevel: 'R1', originMsgId: 'm_g6' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_g6',
+  })
+  host.stores.tasks.claimTask({ owner: 'verify', leaseMs: 60_000, taskId: task.id })
+  host.stores.tasks.transition(task.id, {
+    to: 'failed',
+    summary: '执行器退出码 1：/var 权限不足',
+    reason: 'executor-permission-denied',
+  })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"它失败了，原因是权限不足。"}'
+    },
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_g6', msgId: 'm_g6_q' },
+    },
+    text: '刚才那个任务为什么失败了',
+  })
+  host.close()
+  const prompt = prompts[0] ?? ''
+  return outcome.action === 'reply'
+    && prompt.includes(`最近任务回执：#${task.taskRef} 失败（原因：executor-permission-denied）`)
+    && prompt.includes('/var 权限不足')
+    // 失败码不再以 `error:` 证据形式重复出现。
+    && !prompt.includes('error:executor-permission-denied')
+})
+
 await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {
   const pending = buildDecisionPrompt({
     text: '就按这个来',

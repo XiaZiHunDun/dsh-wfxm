@@ -98,15 +98,15 @@
 | # | 缺口 | 证据 | 影响 |
 |---|---|---|---|
 | G1 | 群聊无 `@` 准入 | **已按「仅单聊」收口（2026-12-18）**：`normalize` 读 `chat_type`，admission 增 `group-chat-unsupported` 整类拒收；群聊能力暂不做 | 群聊消息不处理（审计后静默）；单聊不变（[16 §12.218](16-部署与运行.md)、[14 §三](14-飞书接入方案.md)） |
-| G2 | 语音 / 纯文件无文本化 | `NON_TEXT_REPLY` 直接回「只支持文本」 | 移动端最高频输入之一被拒 |
+| G2 | 语音 / 纯文件无文本化 | **已闭环**：语音由 `plugins/feishu` 的 ASR 转写；文件 / 图片附件入站即抽正文并写成「本地路径」随消息进管家，任务里还能再调 `docs_extract` 取表格（[16 §12.35](16-部署与运行.md)、[16 §12.48](16-部署与运行.md)） | 无 |
 | G3 | 无「线程材料清单」 | 附件路径只随 `intent` 进任务 | 多轮讨论同一份材料时要重贴路径 |
-| G4 | 自然语言看不到跨线程任务 | `liveTaskOn` 只取本线程第一条 | 「那两个任务哪个好了」答不出 |
-| G5 | 「确认一次」无状态 | 无待确认记录，只靠提示词 | 同一任务可能被反复 `ack`（FR-B3） |
-| G6 | 回执追问缺料 | 只注入 8 条历史、每条 220 字 | 「为什么失败」只能模型编 |
+| G4 | 自然语言看不到跨线程任务 | `liveTaskOn` 只取本线程第一条；S-B 后本线程可见 ≤2 条，**跨线程仍不可见** | 追问其他会话的任务仍答不出 |
+| G5 | 「确认一次」无状态 | **已闭环**：宿主按最后一条 `decision:ack` 注入 `pendingAck`（S-B），规则 3 约束同一意图不再重复 `ack` | 无 |
+| G6 | 回执追问缺料 | **已闭环（2026-12-18）**：回执块补「任务短号 + 结果 + 原因码」，`error:<code>` 不再只藏在证据里被 3 条上限挤掉（§4.4） | 无 |
 | G7 | `structured` 无专门策略 | 合并转发 / 位置 / 名片文字化后丢给模型 | `ignore` 与 `answer` 全凭运气 |
-| G8 | 群上下文无「谁在说」 | 提示词只有一条消息文本 | 多人场景无法区分追问对象 |
-| G9 | 无决策 golden 集 | 单测覆盖解析与分支，不覆盖「这句话该出哪个动作」 | 改提示词无回归护栏 |
-| G10 | 开放式开发需求缺闭环 | `accept.intent` 被压成一句话（≤500 字）；无范围基线、无方案确认、无 explore / diagnose 分类 | 模糊需求被执行成任意范围，回执对不上 owner 预期 |
+| G8 | 群上下文无「谁在说」 | **失效**：群聊已整类拒收（G1），单聊场景不存在「谁在说」；恢复群聊时重开 | 无 |
+| G9 | 无决策 golden 集 | **已闭环**：`scripts/verify-decision-golden.mjs` 30 条表驱动 golden（S-F），注册进 `verify-all` | 无 |
+| G10 | 开放式开发需求缺闭环 | **部分闭环**：`accept.scope/mode`、任务 `scope`/`mode` 列与 `explore` 只读闸已落（S-G）；**缺陷型 `diagnose` 仍只有提示规则 18**，没有结构化分类 | 缺陷型需求的范围仍靠模型自律 |
 
 ---
 
@@ -200,12 +200,14 @@ dsh 升级新增一个 `tool-xxx` 会直接漏过。改为「允许清单之外�
 |---|---|---|---|
 | 项目 | 名称 + id 短号 | 60 字 | 不裁 |
 | 活任务 | ≤2 条：短号 / 状态 / intent 60 字 / 在等谁 | 200 字 | 4 |
-| 最近回执 | 最近一次任务回执摘要 + `evidenceRefs`（≤3） | 200 字 | 3 |
+| 最近回执 | 最近一次任务回执：任务短号 `#` + 结果（失败 / 已取消）+ 原因码 80 字 + 摘要 160 字 + `evidenceRefs`（≤3） | 200 字 | 3 |
 | 待确认 | 上一轮 `ack` 的意图（未确认时） | 100 字 | 5 |
 | 历史 | 近 8 轮，用户轮优先，每条 220 字 | — | 2 |
 | 记忆事实 | ≤5 条，带来源与时效 | 1200 字 | 1（先裁） |
 | 时间 / 票据 | 上海墙钟、`turnId` | — | 不裁 |
 
+回执块内部也有 200 字预算：短号 / 结果 / 原因码属于「为什么失败」的直接答案，先保留；
+超预算时先整条丢证据、再把摘要压到 40 字下限，两种丢弃都计入 `trimmed`。
 裁剪必须留痕：`note` 追加 `context:trimmed:<block>`，审计能解释「它为什么忘了」。
 P3 已拍板 A（2026-12-16）：会话只当 KV 缓存，提示词明示「只依据本轮消息块与给定上下文作答」，
 `docs/17` 同步这一口径，不再保留两套说法。
@@ -432,6 +434,16 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 已注册进 `scripts/verify-all.mjs`（91 → 92，`decision-golden`）。`attach` 误判率与 P95 延迟
 需要真实模型，不在本套件内。
 
+**进度（2026-12-18）**：**S-AZ 已落地（G6 收口）**。回执追问不再靠模型编：`ReceiptView` 增
+`taskRef` / `outcome` / `reason` 三个可选字段，[context-pack.ts](../plugins/orchestrator/src/context-pack.ts)
+按 `最近任务回执：#<短号> 失败（原因：<code>）：<摘要>（证据：…）` 渲染（`ready` 不渲染状态词），
+[foreground.ts](../plugins/orchestrator/src/foreground.ts) 的 `latestReceiptOn` 从 ⑤ 的回执行取
+`taskRef`、结果，并从 `error:<code>` / `reason:<code>` 证据位剥出原因码，同码不再重复进证据。
+回执块守住 200 字：超预算先丢证据（留痕 `trimmed:receipt`），摘要压到 40 字下限为止。
+**未新增**工具、动作、环境变量与数据迁移，提示词块版本不变（回执属易变尾，不版本化）。
+验证：`verify-orchestrator` 219 → **223**（结构化渲染与去重、`ready` 不渲染状态、超预算丢证据留原因、
+失败任务回执 e2e 带短号与原因）。
+
 **进度（2026-12-16）**：**S-U 已落地**（§4.9）。决策契约新增第 8 个**可选**动作 `query`
 （[query-tools.ts](../plugins/orchestrator/src/query-tools.ts) 白名单 5 个本地 R0 工具），
 [foreground.ts](../plugins/orchestrator/src/foreground.ts) 新增 `FrontDeskQueryPort` 两跳流程
@@ -479,3 +491,5 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-17 | S-AL 落地：`mail_lookup` 新增 `unread` / `flagged`（IMAP `UNSEEN` / `FLAGGED`），`query` 改为可选且空条件双侧拒绝；提示块 `frontdesk.query` v5 → **v6**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`；`verify-mail` 66、`verify-orchestrator` 203 |
 | 2026-12-17 | S-AL 补丁：`serve.mjs` 的 `mail_lookup` 适配器透传 `unread` / `flagged`（首版漏透传，真机回归暴露）；查询块版本仍为 `query:6` |
 | 2026-12-18 | G1 收口为「仅单聊」：飞书 `normalize` 产出 `chatType`，admission 增 `group-chat-unsupported`（`chat_type` 非空且非 `p2p` 整类拒收；缺失时放行）；不做 @ 识别、不请求 `bot/v3/info`；`verify-feishu` +1、`verify-gateway` +1，套件总数仍 100 |
+| 2026-12-18 | S-AZ 落地（G6 收口）：回执块补「任务短号 / 结果 / 原因码」，`error:<code>` 不再藏在证据里；块内 200 字预算先丢证据、摘要下限 40 字；不新增工具 / 动作 / 环境变量，提示块版本不变；`verify-orchestrator` 219 → **223** |
+| 2026-12-18 | §2.4 缺口对账：G2（语音 / 附件已闭环）、G5（`pendingAck`）、G6（S-AZ）、G9（golden）标已闭环；G8 因群聊后置失效；G4 仍缺跨线程、G10 仍缺 `diagnose`，与 G3 / G7 同列未做 |

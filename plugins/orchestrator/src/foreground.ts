@@ -766,6 +766,10 @@ function liveTasksOn(
  * Slice S-B (docs/33 G6): the last receipt this thread got, newest task
  * binding first. Read-only: receipts are ⑤'s rows, the front desk only shows
  * the conclusion plus its evidence locators.
+ *
+ * The task number, outcome and failure code are carried as structure (S-AZ):
+ * the code used to live only in an `error:<code>` ref that the 3-ref cap could
+ * drop, so "为什么失败了" had to be guessed from prose.
  */
 function latestReceiptOn(tasks: TaskStore, threadId: string): ReceiptView | null {
   const bindings = tasks.listTaskThreads({ threadId })
@@ -773,10 +777,35 @@ function latestReceiptOn(tasks: TaskStore, threadId: string): ReceiptView | null
     const receipts = tasks.listReceipts(bindings[index].taskId)
     const last = receipts[receipts.length - 1]
     if (last === undefined) continue
+    const task = tasks.getTask(bindings[index].taskId)
+    const taskRef = task?.taskRef ?? undefined
+    const reason = receiptReasonOf(last.evidenceRefs)
+    // ⑤ 目前只写终态三种，其余是保留值；不认识的结果不猜，按「没有状态」渲染。
+    const outcome = last.outcome === 'ready' || last.outcome === 'failed' || last.outcome === 'dropped'
+      ? last.outcome
+      : undefined
+    // The outcome ref is rendered as `原因`, so it must not repeat as evidence.
+    const evidenceRefs = last.evidenceRefs.filter((ref) => !OUTCOME_REF.test(ref))
     return {
       summary: last.summary,
-      ...last.evidenceRefs.length === 0 ? {} : { evidenceRefs: last.evidenceRefs },
+      ...outcome === undefined ? {} : { outcome },
+      ...taskRef === undefined ? {} : { taskRef },
+      ...reason === null ? {} : { reason },
+      ...evidenceRefs.length === 0 ? {} : { evidenceRefs },
     }
+  }
+  return null
+}
+
+/** ⑤ 把失败 / 取消码写进 `error:<code>` / `reason:<code>` 证据位。 */
+const OUTCOME_REF = /^(?:error|reason):/
+
+/** 第一个 `error:<code>` / `reason:<code>` 里的码；没有就是 `null`（不猜）。 */
+function receiptReasonOf(refs: readonly string[]): string | null {
+  for (const ref of refs) {
+    if (!OUTCOME_REF.test(ref)) continue
+    const code = ref.replace(OUTCOME_REF, '').trim()
+    if (code !== '') return code
   }
   return null
 }

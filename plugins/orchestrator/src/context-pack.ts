@@ -38,10 +38,26 @@ export interface LiveTaskView {
   intent: string
 }
 
-/** The last receipt the thread received; `evidenceRefs` backs its conclusion. */
+/** ⑤ `ReceiptOutcome` 的只读副本（本包不 import tasks，保持端口无关）。 */
+export type ReceiptOutcomeView = 'ready' | 'failed' | 'dropped'
+
+/**
+ * The last receipt the thread received; `evidenceRefs` backs its conclusion.
+ *
+ * Slice S-AZ (docs/33 G6): `taskRef` / `outcome` / `reason` are structured so
+ * "为什么失败了" is answered from the receipt itself. Before this the failure
+ * code survived only inside an `error:<code>` evidence ref, which the 3-ref cap
+ * could drop, and the task number never reached the model at all.
+ */
 export interface ReceiptView {
   summary: string
   evidenceRefs?: readonly string[]
+  /** 任务短号（`T12` 或 id 前 8 位）；缺省则不渲染。 */
+  taskRef?: string
+  /** 回执语义；`ready` 是缺省，不渲染状态词。 */
+  outcome?: ReceiptOutcomeView
+  /** 失败 / 取消码（`error:<code>` / `reason:<code>` 去掉前缀）。 */
+  reason?: string
 }
 
 /**
@@ -88,6 +104,12 @@ export const MAX_LIVE_TASK_INTENT = 60
 export const MAX_RECEIPT_SUMMARY = 160
 export const MAX_RECEIPT_REFS = 3
 export const MAX_RECEIPT_REF_CHARS = 60
+export const MAX_RECEIPT_TASK_REF = 24
+export const MAX_RECEIPT_REASON = 80
+/** 回执块总预算（docs/33 §4.4 的 200 字）；结构化字段优先，摘要吃剩下的。 */
+export const RECEIPT_LINE_BUDGET = 200
+/** 摘要不再往下压的下限，再短就只剩状态、没有结论了。 */
+export const MIN_RECEIPT_SUMMARY = 40
 export const MAX_PENDING_CHARS = 100
 export const MAX_HISTORY_TURNS = 8
 export const MAX_HISTORY_CHARS = 220
@@ -116,6 +138,16 @@ function shortId(id: string): string {
 interface ReceiptDraft {
   summary: string
   refs: string[]
+  taskRef: string
+  /** '' = 不渲染状态词（`ready` 或调用方没给结果）。 */
+  outcome: ReceiptOutcomeView | ''
+  reason: string
+}
+
+const RECEIPT_OUTCOME_TEXT: Record<ReceiptOutcomeView, string> = {
+  ready: '',
+  failed: '失败',
+  dropped: '已取消',
 }
 
 interface Draft {
@@ -148,6 +180,46 @@ function factLine(fact: MemoryFactView): string {
   return `- ${clip(fact.text, MAX_MEMORY_FACT_CHARS)}（来源：${clip(fact.source, MAX_MEMORY_SOURCE_CHARS)}${suffix}）`
 }
 
+/** `最近任务回执：[#短号 ]结果（原因：code）：摘要（证据：…）`。 */
+function receiptLine(receipt: ReceiptDraft): string {
+  const ref = receipt.taskRef === '' ? '' : `#${receipt.taskRef} `
+  const status = receipt.outcome === '' ? '' : RECEIPT_OUTCOME_TEXT[receipt.outcome]
+  const reason = receipt.reason === '' ? '' : `（原因：${receipt.reason}）`
+  const head = status === '' && reason === '' ? '' : `${status}${reason}：`
+  const refs = receipt.refs.length === 0 ? '' : `（证据：${receipt.refs.join('；')}）`
+  return `最近任务回执：${ref}${head}${receipt.summary}${refs}`
+}
+
+/**
+ * 200 字块预算：短号 / 结果 / 原因先留，证据是次要的——先整条丢证据，再把摘要
+ * 压到 40 字下限。两种丢弃都计入 `over()`，`trimmed` 里留痕。
+ */
+function receiptDraft(view: ReceiptView, refs: string[], over: () => void): ReceiptDraft {
+  const reason = clip(view.reason ?? '', MAX_RECEIPT_REASON)
+  const draft: ReceiptDraft = {
+    summary: clip(view.summary, MAX_RECEIPT_SUMMARY),
+    // 原因已结构化渲染，同一条码不再作为证据重复；没有原因时证据原样保留。
+    refs: reason === '' ? refs : refs.filter((ref) => ref !== `error:${reason}` && ref !== `reason:${reason}`),
+    taskRef: clip(view.taskRef ?? '', MAX_RECEIPT_TASK_REF),
+    outcome: view.outcome ?? '',
+    reason,
+  }
+  while (draft.refs.length > 0 && receiptLine(draft).length > RECEIPT_LINE_BUDGET) {
+    draft.refs.pop()
+    over()
+  }
+  const tooLong = receiptLine(draft).length - RECEIPT_LINE_BUDGET
+  if (tooLong > 0) {
+    // `clip` 自己会补一个「…」，所以多留一个字。
+    draft.summary = clip(
+      draft.summary,
+      Math.max(MIN_RECEIPT_SUMMARY, draft.summary.length - tooLong - 1),
+    )
+    over()
+  }
+  return draft
+}
+
 function render(draft: Draft): string[] {
   const lines: string[] = [`项目：${draft.project}`]
   if (draft.liveTasks.length === 0) {
@@ -155,10 +227,7 @@ function render(draft: Draft): string[] {
   } else {
     lines.push('同线程进行中的任务：', ...draft.liveTasks.map(liveTaskLine))
   }
-  if (draft.receipt !== null) {
-    const refs = draft.receipt.refs.length === 0 ? '' : `（证据：${draft.receipt.refs.join('；')}）`
-    lines.push(`最近任务回执：${draft.receipt.summary}${refs}`)
-  }
+  if (draft.receipt !== null) lines.push(receiptLine(draft.receipt))
   if (draft.pending !== null) lines.push(`上一轮已答复待确认：${draft.pending}`)
   lines.push(...(draft.facts.length === 0 ? [NO_MEMORY_LINE] : ['记忆事实：', ...draft.facts.map(factLine)]))
   if (draft.timeLine !== '') lines.push(draft.timeLine)
@@ -267,10 +336,11 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     receipt:
       input.receipt === null || input.receipt === undefined
         ? null
-        : {
-            summary: clip(input.receipt.summary, MAX_RECEIPT_SUMMARY),
-            refs: refs.slice(0, MAX_RECEIPT_REFS).map((ref) => clip(ref, MAX_RECEIPT_REF_CHARS)),
-          },
+        : receiptDraft(
+            input.receipt,
+            refs.slice(0, MAX_RECEIPT_REFS).map((ref) => clip(ref, MAX_RECEIPT_REF_CHARS)),
+            () => trimmed.add('receipt'),
+          ),
     pending: pendingAck === '' ? null : clip(pendingAck, MAX_PENDING_CHARS),
     facts: pickFacts(input.facts, () => trimmed.add('facts')),
     history: trimHistory(history),
