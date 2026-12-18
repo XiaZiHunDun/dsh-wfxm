@@ -7,6 +7,7 @@
  * Pure helpers are exported for the renderer/tests.
  */
 
+import { readFileSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { gradeInspection, type AlertDecision } from './inspection/alerting.js'
 import { deriveCandidates } from './inspection/candidates.js'
@@ -27,6 +28,9 @@ export const DEFAULT_PATROL_INTERVAL_MINUTES = 15
 export const DEFAULT_DIGEST_HOUR = 9
 export const DEFAULT_DIGEST_WINDOW_HOURS = 24
 export const DEFAULT_ALERT_QUIET_MS = 30 * 60_000
+/** S-BJ: the on-disk watermark file stays small and forgets stale keys. */
+const ALERT_STATE_MAX_KEYS = 50
+const ALERT_STATE_TTL_MS = 24 * 60 * 60_000
 /** Monday. -1 disables the weekly report without touching the daily digests. */
 export const DEFAULT_WEEKLY_DIGEST_DAY = 1
 export const WEEKLY_WINDOW_HOURS = 168
@@ -232,6 +236,12 @@ export interface InspectionPatrolOptions {
   /** Test seam; defaults to the real probes + `evaluate`. */
   collect?: (now: Date) => Promise<InspectionReport>
   alertQuietMs?: number
+  /**
+   * Slice S-BJ: where the quiet-window watermarks live. Without it the window
+   * resets on every restart, so a persistent breach re-pushes a card each time
+   * the service comes back (2026-12-18 两次发版各推了一张「轨迹告警」).
+   */
+  alertStatePath?: string | null
   initialDelayMs?: number
   /**
    * Optional task digest (Slice M). Called once per day at digest time; when it
@@ -312,6 +322,40 @@ function localDate(now: Date): string {
   return `${now.getFullYear()}-${month}-${day}`
 }
 
+/**
+ * S-BJ: quiet-window watermarks survive a restart. A missing or corrupt file
+ * only widens the window (worst case: one extra card), never blocks a run.
+ */
+export function loadAlertState(path: string | null | undefined): Map<string, number> {
+  const state = new Map<string, number>()
+  if (typeof path !== 'string' || path === '') return state
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return state
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === 'number' && Number.isFinite(value)) state.set(key, value)
+    }
+  } catch {
+    // No file yet (first boot) or unreadable: start clean.
+  }
+  return state
+}
+
+/** Write at most `ALERT_STATE_MAX_KEYS` newest watermarks, dropping stale ones. */
+export function saveAlertState(
+  path: string | null | undefined,
+  state: Map<string, number>,
+  atMs: number,
+): void {
+  if (typeof path !== 'string' || path === '') return
+  const cutoff = atMs - ALERT_STATE_TTL_MS
+  const entries = [...state.entries()]
+    .filter(([, value]) => value >= cutoff)
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, ALERT_STATE_MAX_KEYS)
+  writeFileSync(path, `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`, { mode: 0o600 })
+}
+
 export function createInspectionPatrol(options: InspectionPatrolOptions): InspectionPatrol {
   const store = createInspectionStore(options.dbPath)
   const thresholds = options.thresholds ?? DEFAULT_THRESHOLDS
@@ -329,7 +373,16 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
     expectedPorts,
   ))
 
-  const lastAlertAt = new Map<string, number>()
+  const lastAlertAt = loadAlertState(options.alertStatePath)
+  /** S-BJ: keep the in-memory map authoritative and mirror it to disk. */
+  const remember = (key: string, atMs: number): void => {
+    lastAlertAt.set(key, atMs)
+    try {
+      saveAlertState(options.alertStatePath, lastAlertAt, atMs)
+    } catch (error) {
+      options.logger?.warn?.(`patrol alert state write failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   let lastDigestDay: string | null = null
   let lastWeeklyAttempt: string | null = null
   let running = false
@@ -438,7 +491,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
             severity: record.status === 'fail' ? 'fail' : 'warn',
           },
         })
-        lastAlertAt.set(key, at.getTime())
+        remember(key, at.getTime())
         pushed = 'alert'
       }
     }
@@ -462,7 +515,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
             severity: 'warn',
           },
         })
-        lastAlertAt.set(key, at.getTime())
+        remember(key, at.getTime())
         pushed = pushed === null ? 'memory' : `${pushed}+memory`
       }
     }
@@ -492,7 +545,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
             severity: 'warn',
           },
         })
-        lastAlertAt.set(key, at.getTime())
+        remember(key, at.getTime())
         pushed = pushed === null ? 'trace' : `${pushed}+trace`
       }
     }

@@ -20,6 +20,7 @@ import {
   readState,
   runHealthAlert,
   runModelAlert,
+  serviceHint,
   shouldSend,
 } from './health-alert.mjs'
 import { drainNotifications, notifyDir, readNotifyState, writeNotification } from './lib/notify-spool.mjs'
@@ -46,6 +47,18 @@ await check('告警正文包含状态、主机与排查命令', () => {
   assert(text.includes('journalctl -u dsh-wfxm'), text)
   return 'failed'
 })
+
+await check('S-BJ: 无 root 监督进程没有 journald 单元，排查命令改指 service.mjs logs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-health-rootless-'))
+  writeFileSync(join(dir, 'serve.lock'), JSON.stringify({ pid: process.pid }))
+  const hint = serviceHint(dir, { DSH_WFXM_RELEASE: '/opt/dsh-wfxm/current' })
+  assert.equal(hint, 'node /opt/dsh-wfxm/current/scripts/service.mjs logs')
+  assert.equal(serviceHint(join(dir, 'missing')), 'journalctl -u dsh-wfxm -n 50 --no-pager')
+  const text = buildText('inactive', 'host-a', new Date('2026-12-18T00:00:00Z'), hint)
+  assert(text.includes('请检查：node /opt/dsh-wfxm/current/scripts/service.mjs logs'), text)
+  return hint
+})
+
 
 await check('冷却窗口：无记录立即发，30 分钟内不发，过窗再发', () => {
   const now = 1_800_000_000_000

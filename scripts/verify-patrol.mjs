@@ -6,7 +6,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -957,6 +957,34 @@ check('runOnce: trace thresholds alert immediately with the shared quiet window 
   assert.equal((await patrol.runOnce()).pushed, 'trace')
   assert.equal(deliveries.length, 2)
   patrol.stop()
+})
+
+check('runOnce: the alert quiet window survives a restart (Slice S-BJ)', async () => {
+  const dbPath = tempPath('trace-restart')
+  const statePath = tempPath('patrol-alert-state').replace(/\.db$/, '') + '.json'
+  const deliveries = []
+  const current = new Date(2026, 10, 11, 10, 0, 0)
+  const build = () => createInspectionPatrol({
+    dbPath,
+    alertStatePath: statePath,
+    config: { intervalMinutes: 15, digestHour: -1, target: 'h' },
+    collect: async () => OK,
+    now: () => current,
+    deliver: (delivery) => deliveries.push(delivery),
+    traceHealth: () => ({ reasons: ['p95 7m0s ≥ 阈值 5m0s'], key: 'fail-rate,p95' }),
+  })
+
+  const first = build()
+  assert.equal((await first.runOnce()).pushed, 'trace')
+  first.stop()
+  assert.equal(deliveries.length, 1)
+  assert.equal(JSON.parse(readFileSync(statePath, 'utf8'))['patrol-trace:h:fail-rate,p95'], current.getTime())
+
+  // 重启：新实例从磁盘恢复水位，同一条持续性趁线 30 分钟内不再推卡。
+  const second = build()
+  assert.equal((await second.runOnce()).pushed, null)
+  assert.equal(deliveries.length, 1)
+  second.stop()
 })
 
 check('runOnce: a trace breach still lets the daily digest go out (P7-6)', async () => {

@@ -1571,6 +1571,8 @@ async function main() {
     try {
       patrol = createInspectionPatrol({
         dbPath: config.dbPath,
+        // Slice S-BJ：静默窗口水位落盘，重启后不把持续性告警再推一遍。
+        alertStatePath: join(config.dataDir, 'patrol-alert-state.json'),
         config: patrolConfig,
         thresholds: inspection.thresholds,
         expectedPorts: inspection.expectedPorts,

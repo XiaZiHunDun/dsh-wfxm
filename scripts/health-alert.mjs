@@ -29,12 +29,24 @@ export const DEFAULT_MODEL_THRESHOLD = 3
 export const MODEL_REASON_PREFIX = 'orchestrator-fallback: model-'
 const UNIT = 'dsh-wfxm'
 
-export function buildText(state, target = hostname(), now = new Date()) {
+export function buildText(state, target = hostname(), now = new Date(), hint = `journalctl -u ${UNIT} -n 50 --no-pager`) {
   return [
     `[服务告警] ${UNIT} 当前状态：${state}（${target}）`,
     `时间：${now.toISOString()}`,
-    `请检查：journalctl -u ${UNIT} -n 50 --no-pager`,
+    `请检查：${hint}`,
   ].join('\n')
+}
+
+/**
+ * Slice S-BJ: the remediation hint must match how the service is deployed.
+ * A rootless supervisor has no journald unit (`serve.lock` marks it), so
+ * `journalctl -u dsh-wfxm` would send the owner to an empty journal.
+ */
+export function serviceHint(dataDir, env = process.env) {
+  const lockPath = env.DSH_WFXM_LOCK ?? join(dataDir, 'serve.lock')
+  if (!existsSync(lockPath)) return `journalctl -u ${UNIT} -n 50 --no-pager`
+  const release = env.DSH_WFXM_RELEASE ?? '/opt/dsh-wfxm/current'
+  return `node ${release}/scripts/service.mjs logs`
 }
 
 /**
@@ -118,7 +130,7 @@ export async function runHealthAlert(deps) {
   const chatId = deps.loadChatId()
   if (chatId === null) return { status: 'no-chat', sent: false }
 
-  await deps.send(buildText(state, deps.target, new Date(nowMs)), chatId)
+  await deps.send(buildText(state, deps.target, new Date(nowMs), deps.hint?.()), chatId)
   writeState(deps.statePath, { state, sentAtMs: nowMs })
   return { status: 'sent', sent: true }
 }
@@ -293,6 +305,7 @@ async function main() {
     statePath: process.env.DSH_WFXM_HEALTH_STATE ?? join(dataDir, 'health-alert.state'),
     cooldownMs,
     target: hostname(),
+    hint: () => serviceHint(dataDir),
     loadChatId,
     send,
   })
