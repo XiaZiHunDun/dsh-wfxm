@@ -3902,6 +3902,35 @@ await check('SG: scope and mode round-trip, and the default mode is execute', ()
 
 httpServer.close()
 store.close()
+await check('usage-report：按尝试汇总用量，缺用量单独计数（docs/25 E-2）', async () => {
+  const { summarizeUsage } = await import('../../../scripts/usage-report.mjs')
+  const summary = summarizeUsage([
+    { task_id: 't1', input_tokens: 100, output_tokens: 20, cache_read_tokens: 300, cache_write_tokens: 0, cost_usd: 0.5 },
+    { task_id: 't1', input_tokens: 50, output_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 0, cost_usd: 0.1 },
+    { task_id: 't2', input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cost_usd: null },
+  ])
+  assert.equal(summary.attempts, 3)
+  assert.equal(summary.tasks, 2)
+  assert.equal(summary.input, 150)
+  assert.equal(summary.output, 30)
+  assert.equal(summary.cacheRead, 350)
+  assert.equal(summary.missingUsage, 1)
+  assert.equal(summary.hitRate, 350 / 500)
+  assert.equal(summary.top[0].taskId, 't1')
+  assert(Math.abs(summary.costUsd - 0.6) < 1e-9)
+  return summary
+})
+
+await check('usage-report：--since 支持 7d / 24h / ISO 日期', async () => {
+  const { windowStart } = await import('../../../scripts/usage-report.mjs')
+  const now = Date.parse('2026-12-18T00:00:00Z')
+  assert.equal(windowStart('7d', now), now - 7 * 24 * 60 * 60_000)
+  assert.equal(windowStart('24h', now), now - 24 * 60 * 60_000)
+  assert.equal(windowStart('2026-12-01', now), Date.parse('2026-12-01'))
+  assert.throws(() => windowStart('上周', now))
+  return 'ok'
+})
+
 rmSync(dir, { recursive: true, force: true })
 rmSync(outboxDir, { recursive: true, force: true })
 
