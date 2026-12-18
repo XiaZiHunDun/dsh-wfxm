@@ -1509,6 +1509,12 @@ export async function ingestInbound(
           ?? null,
     })
 
+  // 4.51（docs/11 §5.3.1 / docs/27 §六.5）：锚点指向已归档项目 → 不接续。
+  // 归档项目的任务不再是可投递目标；整轮交前台说明「先取消归档」，不静默投进去。
+  if (followUp !== null && followUp.matchedBy === 'anchor' && project.archived === true) {
+    followUp = null
+  }
+
   // 4.52（docs/33 G4 / docs/27 P-14）：多活任务先按本轮解析出的项目收窄候选。
   // 同一项目只剩一个 → 它就是这条补充的对象；跨项目的活任务不参与「哪一个」
   // 的反问，也不该被这条文本灌进去。项目本身歧义时不过滤（先问项目）。

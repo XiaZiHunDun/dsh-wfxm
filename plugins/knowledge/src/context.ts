@@ -30,6 +30,8 @@ export interface ProjectLookupPort {
   resolveAlias(alias: string): ProjectChoice | null
   /** Unarchived projects, for the "which project?" prompt. */
   listProjects(limit?: number): ProjectChoice[]
+  /** Slice S-BI: one project by id, archived included (anchor refusal). */
+  describe?(projectId: string): (ProjectChoice & { archived: boolean }) | null
 }
 
 export const PROJECT_CHOICE_LIMIT = 5
@@ -46,6 +48,13 @@ export function createProjectLookupPort(store: MemoryStore): ProjectLookupPort {
         projectId: project.id,
         name: project.name,
       }))
+    },
+    describe(projectId) {
+      if (typeof projectId !== 'string' || projectId.trim() === '') return null
+      const project = store.getProject(projectId.trim())
+      return project === null
+        ? null
+        : { projectId: project.id, name: project.name, archived: project.archivedAt !== null }
     },
   }
 }

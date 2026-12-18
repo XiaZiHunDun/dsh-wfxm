@@ -2550,6 +2550,39 @@ await check('已归档项目的 alias / name 都不再命中', async () => {
     && result.project.matchedBy === 'single'
 })
 
+await check('S-BI: 锚点指向已归档项目时不接续，交前台说明', async () => {
+  const chatId = 'chat_archived_anchor'
+  const thread = anchorStore.resolveThread({ channelId: 'cli_anc', chatId })
+  const stamp = new DatabaseConstructor(anchorPath)
+  stamp.prepare(`
+    INSERT INTO tasks(id, status, round, origin_msg_id, project_id)
+    VALUES ('task_arch', 'running', 1, 'm_arch', 'proj_alpha')
+  `).run()
+  stamp.prepare(`
+    INSERT INTO task_threads(id, task_id, thread_id, relation, anchor_msg_id, created_at, released_at)
+    VALUES ('tt_arch', 'task_arch', ?, 'anchor', NULL, '2026-11-09T04:00:00.000Z', NULL)
+  `).run(thread.id)
+  stamp.prepare("UPDATE projects SET archived_at = '2026-11-12T00:00:00.000Z' WHERE id = 'proj_alpha'").run()
+  stamp.close()
+
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_arch_anchor',
+    externalUserId: 'open_anc',
+    content: { text: '继续' },
+    chatId,
+    replyToMsgId: 'm_arch',
+  })
+  const restoreDb = new DatabaseConstructor(anchorPath)
+  restoreDb.prepare("UPDATE projects SET archived_at = NULL WHERE id = 'proj_alpha'").run()
+  restoreDb.close()
+  return result.project.archived === true
+    && result.project.projectId === 'proj_alpha'
+    && result.project.name === 'alpha'
+    && result.followUp === null
+    && result.target.kind === 'orchestrator'
+})
+
 await check('projectMemoryContext：按项目装配上下文返回 global + 本项目 facts + fingerprint', async () => {
   // ⑥ 的 upsertProject / insertFact 都是模块内部 API，用 raw SQL 往 tables 插 fixture：
   const fix = new DatabaseConstructor(anchorPath)

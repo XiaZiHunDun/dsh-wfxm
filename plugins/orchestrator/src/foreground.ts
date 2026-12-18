@@ -1640,6 +1640,21 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         ? { action: 'none', reason: note, note }
         : { action: 'reply', text: reply, threadId: thread.id, note }
     }
+    // Slice S-BI（docs/11 §5.3.1 / docs/27 §六.5）：回复的对象在已归档项目里。
+    // 归档项目的任务不再接续，也不把这条文本丢给模型当新工作——直接说清怎么恢复。
+    if (result.project?.archived === true) {
+      const name = typeof result.project.name === 'string' && result.project.name.trim() !== ''
+        ? result.project.name.trim()
+        : null
+      return {
+        action: 'reply',
+        text: name === null
+          ? '这条回复属于已归档项目里的任务，先取消归档再继续；或直接发一条新任务。'
+          : `这条回复属于已归档项目「${name}」里的任务，先取消归档再继续；或直接发一条新任务。`,
+        threadId: thread.id,
+        note: 'anchor-project-archived',
+      }
+    }
     if (trimmed === '') {
       return { action: 'reply', text: NON_TEXT_REPLY, threadId: thread.id }
     }

@@ -26,6 +26,11 @@ export interface ProjectLookupPort {
   resolveAlias(alias: string): ProjectChoice | null
   /** Unarchived projects, for the "which project?" prompt. */
   listProjects(limit?: number): ProjectChoice[]
+  /**
+   * Slice S-BI: one project by id, archived included. Optional so existing
+   * fakes keep working; without it an archived anchor cannot be detected.
+   */
+  describe?(projectId: string): (ProjectChoice & { archived: boolean }) | null
 }
 
 export const PROJECT_CHOICE_LIMIT = 5
@@ -39,6 +44,11 @@ export interface ProjectResolution {
   /** More than one candidate and no usable signal: ask instead of guessing. */
   ambiguous: boolean
   candidates: ProjectChoice[]
+  /**
+   * Slice S-BI: the reply anchor points at a task whose project is archived
+   * (docs/11 §5.3.1). The turn must not continue as a supplement.
+   */
+  archived?: boolean
 }
 
 export interface ResolveProjectInput {
@@ -110,7 +120,12 @@ export function resolveProject(input: ResolveProjectInput): ProjectResolution {
 
   // 2. Reply anchor: the task already froze its project at submit time.
   if (input.anchorProjectId !== undefined && input.anchorProjectId !== null) {
-    return hit(input.anchorProjectId, nameOf(port, input.anchorProjectId), 'anchor', available)
+    const anchor = input.anchorProjectId
+    const described = port?.describe?.(anchor) ?? null
+    return {
+      ...hit(anchor, described?.name ?? nameOf(port, anchor), 'anchor', available),
+      ...described?.archived === true ? { archived: true } : {},
+    }
   }
 
   // 3. Stickiness: this chat's last explicit choice.

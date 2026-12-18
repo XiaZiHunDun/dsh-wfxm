@@ -579,6 +579,8 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | S-BF 落地（长诊断超时）：执行器新增 `modeTimeoutMs`，`diagnose` 默认 **30 分钟**墙钟（`DSH_WFXM_DIAGNOSE_TIMEOUT_MS`，60000..7200000），`explore` / `execute` 仍 600s；超时判定与重试阶梯不变；无迁移 / 提示块变更；`verify-executor` 60 → **62** |
 | 2026-12-18 | S-BG 落地（G7 收尾）：飞书 `merge_forward` 摘要展开前 5 条（每条 ≤80 字、整体 ≤400 字、非文本项只留标签），其余记「还有 N 条未展开」；前台回执只取首行，文案与 `structured:merge_forward` 不变；无迁移 / 环境变量；`verify-feishu` 73 → **74**、`verify-orchestrator` 238 → **239** |
 | 2026-12-18 | S-BH 落地（G4 收尾）：`resolveFollowUp` 增 `projectId`，① 在项目解析后用本轮项目收窄多活任务候选（同项目唯一 → 直接补充；跨项目不参与反问；无候选 → 本项目新工作）；控制命令仍看全部候选；无迁移 / 环境变量；`verify-gateway` 202 → **205**（P-14 改直投 + P-15/P-16/P-17） |
+| 2026-12-18 | S-BI 落地（P-18 / docs/11 §5.3.1）：`ProjectLookupPort` 增可选 `describe`，anchor 分支拿归档标记；① 置 `project.archived` 并丢掉 `followUp`（不接续、不投递），前台回固定提示 `anchor-project-archived`；无迁移 / 环境变量；`verify-gateway` 205 → **206**、`verify-orchestrator` 239 → **240** |
+
 
 
 

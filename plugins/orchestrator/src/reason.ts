@@ -50,6 +50,8 @@ export const FRONT_DESK_REASONS = [
   'calendar-view-failed',
   'calendar-unavailable',
   'project-switch-blocked',
+  // Slice S-BI: the reply anchor belongs to a task in an archived project.
+  'anchor-project-archived',
   'intent-too-long',
   'waiting-input-not-supplement',
   'attach-without-task',

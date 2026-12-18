@@ -1943,6 +1943,46 @@ await check('SBG: a merged forward with an expanded body still gets a count-only
     && outcome.note === 'structured:merge_forward'
 })
 
+await check('SBI: a reply anchored to an archived project is refused with a way out', async () => {
+  const { host } = makeHost({})
+  await pair(host)
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbi_arch' })
+  let calls = 0
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => {
+      calls += 1
+      return '{"action":"answer","text":"不该调用模型"}'
+    },
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: {
+        available: true,
+        projectId: 'proj_legacy',
+        name: 'legacy',
+        matchedBy: 'anchor',
+        ambiguous: false,
+        candidates: [],
+        archived: true,
+      },
+      inbox: { id: 'inbox_sbi_arch', msgId: 'm_sbi_arch', kind: 'message', content: { text: '继续' } },
+    },
+    text: '继续',
+  })
+  const total = host.stores.tasks.listTasks().length
+  host.close()
+  return calls === 0 && total === 0
+    && outcome.action === 'reply'
+    && outcome.note === 'anchor-project-archived'
+    && outcome.text.includes('已归档项目「legacy」')
+    && outcome.text.includes('取消归档')
+})
+
 await check('SBB: a sticker stays context-only, with no reply and no model turn', async () => {
   const { outcome, calls, total } = await structuredTurn({
     wire: 'sticker',
