@@ -45,6 +45,7 @@ import {
   createLarkClient,
   createOpenAiTranscriber,
   loadFeishuCredentials,
+  resolveBotOpenId,
 } from '@dsh-wfxm/feishu'
 import { createApprovalStore, createGrantStore, loadPolicy } from '@dsh-wfxm/governance'
 import {
@@ -1120,6 +1121,18 @@ async function main() {
           appSecret: credentials.appSecret,
           ...credentials.domain === null ? {} : { domain: credentials.domain },
         })
+        const channelLogger = {
+          info: (message, meta) => log('channel', meta === undefined ? message : { message, ...meta }),
+          warn: (message, meta) => log('channel:warn', meta === undefined ? message : { message, ...meta }),
+          error: (message, meta) => log('channel:error', meta === undefined ? message : { message, ...meta }),
+        }
+        // G1: 群聊只在被 @ 时进入决策轮。身份先取配置，缺省再问 bot/v3/info；
+        // 取不到就保持旧行为（不拦），并在日志里说明，绝不静默丢消息。
+        const botOpenId = credentials.botOpenId ?? await resolveBotOpenId(client, channelLogger)
+        log('bot', {
+          openId: botOpenId === null ? null : `${botOpenId.slice(0, 6)}…`,
+          groupAtOnly: botOpenId !== null,
+        })
         // Slice BI (A8): voice transcription is optional; without ASR config the
         // channel keeps its explicit "转写未启用" note.
         const transcriber = config.asr === null ? null : createOpenAiTranscriber(config.asr)
@@ -1140,6 +1153,7 @@ async function main() {
           appId: credentials.appId,
           appSecret: credentials.appSecret,
           ...credentials.domain === null ? {} : { domain: credentials.domain },
+          ...botOpenId === null ? {} : { botOpenId },
           onMessage,
           onCardAction,
           // Slice AS (A8): images/files/voice land under the data directory and
@@ -1150,11 +1164,7 @@ async function main() {
             resource: client.im.v1.messageResource,
             ...(transcriber === null ? {} : { transcribe: transcriber }),
           },
-          logger: {
-            info: (message, meta) => log('channel', meta === undefined ? message : { message, ...meta }),
-            warn: (message, meta) => log('channel:warn', meta === undefined ? message : { message, ...meta }),
-            error: (message, meta) => log('channel:error', meta === undefined ? message : { message, ...meta }),
-          },
+          logger: channelLogger,
         })
         // Fresh install: print a one-time code instead of silently rejecting the
         // first stranger (docs/14 §四). The code is not logged after pairing.
@@ -1814,6 +1824,8 @@ async function main() {
       kind: 'message',
       content: message.content,
       chatId: message.chatId,
+      chatType: message.chatType,
+      mentionsBot: message.mentionsBot,
       topicId: message.topicId,
       rootMsgId: message.rootMsgId,
       replyToMsgId: message.replyToMsgId,

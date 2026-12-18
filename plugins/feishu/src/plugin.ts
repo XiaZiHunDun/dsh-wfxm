@@ -5,7 +5,13 @@
  * composition; `createFeishuRuntime` is the factory the composition root uses.
  */
 
-import { createFeishuChannel, type CardActionResult, type FeishuChannel, type FeishuChannelLogger } from './channel.js'
+import {
+  createFeishuChannel,
+  resolveBotOpenId,
+  type CardActionResult,
+  type FeishuChannel,
+  type FeishuChannelLogger,
+} from './channel.js'
 import { loadFeishuCredentials, type FeishuCredentials } from './credentials.js'
 import type { NormalizedCardAction, NormalizedInbound } from './normalize.js'
 import { createFeishuTransport, createLarkClient, type TransportShape } from './transport.js'
@@ -37,11 +43,14 @@ export async function createFeishuRuntime(options: FeishuRuntimeOptions): Promis
     appSecret: options.credentials.appSecret,
     ...(options.credentials.domain === null ? {} : { domain: options.credentials.domain }),
   })
+  // G1: recognize `@bot` in group chats; a null result leaves that gate open.
+  const botOpenId = options.credentials.botOpenId ?? await resolveBotOpenId(client, options.logger)
   return {
     channel: createFeishuChannel({
       appId: options.credentials.appId,
       appSecret: options.credentials.appSecret,
       ...(options.credentials.domain === null ? {} : { domain: options.credentials.domain }),
+      botOpenId,
       onMessage: options.onMessage,
       ...(options.onCardAction === undefined ? {} : { onCardAction: options.onCardAction }),
       ...(options.logger === undefined ? {} : { logger: options.logger }),

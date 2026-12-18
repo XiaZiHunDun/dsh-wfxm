@@ -38,7 +38,7 @@
 
 ### 2.1 第一层：到不了管家的六类
 
-`defaultTriage` 在模型之前分流（[ingest.ts](../plugins/gateway/src/ingest.ts)），共 19 种 `bypassReason`：
+`defaultTriage` 在模型之前分流（[ingest.ts](../plugins/gateway/src/ingest.ts)），共 20 种 `bypassReason`：
 
 | 类别 | 典型输入 | 去向 | 花钱 |
 |---|---|---|---|
@@ -49,7 +49,8 @@
 | `system` | 撤回、表情、入群/退群 | 只记审计，不回 | 否 |
 | `unmapped` | 未注册的 `message_type` | 固定回执「暂不支持」 | 否 |
 
-另有去重、未配对身份、频道 allowlist / 限流 / 超长（[admission.ts](../plugins/gateway/src/admission.ts)）四类硬闸。
+另有去重、未配对身份、频道 allowlist / 群聊 @ / 限流 / 超长
+（[admission.ts](../plugins/gateway/src/admission.ts)）五类硬闸。
 **这些都不该出现在管家提示词里**——否则模型会以为审批卡、控制帧是自己的活儿。
 
 ### 2.2 第二层：真正进管家的 17 类
@@ -96,7 +97,7 @@
 
 | # | 缺口 | 证据 | 影响 |
 |---|---|---|---|
-| G1 | 群聊无 `@` 准入 | 飞书 `normalize` 不读 `chat_type`；admission 只有频道 / 限流 / 长度 | 机器人入群即对每条消息起一轮 |
+| G1 | 群聊无 `@` 准入 | **已落地（2026-12-18）**：`normalize` 读 `chat_type` / `mentions`，admission 增 `group-mention-required` | 群聊仅被 @ 时进入；单聊不变（[16 §12.218](16-部署与运行.md)、[14 §三](14-飞书接入方案.md)） |
 | G2 | 语音 / 纯文件无文本化 | `NON_TEXT_REPLY` 直接回「只支持文本」 | 移动端最高频输入之一被拒 |
 | G3 | 无「线程材料清单」 | 附件路径只随 `intent` 进任务 | 多轮讨论同一份材料时要重贴路径 |
 | G4 | 自然语言看不到跨线程任务 | `liveTaskOn` 只取本线程第一条 | 「那两个任务哪个好了」答不出 |
@@ -358,7 +359,7 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 | S-F | 决策 golden 30 条 | eval 模块或独立套件 | 新套件注册进 `scripts/verify-all.mjs` |
 | S-G | 开放任务闭环：`accept.scope/mode`、任务 `scope`/`mode` 列、执行器【范围基线】、`explore` 只读闸 | decision + `plugins/tasks` + `plugins/executor` | 三类子型各 1 例 + `explore` 未确认不得写 |
 顺序建议：**S-A → S-D → S-B → S-C → S-G → S-E → S-F**。S-A/S-D 风险最低且直接补不变量；
-S-G 跨三层，必须等 S-D 的单入口完成后再动；G1（群 `@` 准入）、G2（语音转写）属产品决策，先不动。
+S-G 跨三层，必须等 S-D 的单入口完成后再动；G1 已于 2026-12-18 落地（见 §2.4），G2（语音转写）属产品决策，先不动。
 
 **进度（2026-12-16）**：**S-A 已落地**。新增 [reason.ts](../plugins/orchestrator/src/reason.ts) 定义
 `FrontDeskReason`——16 个闭集字面量（`intent-too-long`、`waiting-input-not-supplement`、
@@ -477,3 +478,4 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-17 | S-AK 落地：修 L3 首轮两处路由——规则块追加第 20 条（原则/偏好/口径陈述直答确认）与第 21 条（天气/空气质量交任务层），查询块规则顺延 22–25；`frontdesk.rules` v3 → **v4**、`frontdesk.query` v4 → **v5**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:5` |
 | 2026-12-17 | S-AL 落地：`mail_lookup` 新增 `unread` / `flagged`（IMAP `UNSEEN` / `FLAGGED`），`query` 改为可选且空条件双侧拒绝；提示块 `frontdesk.query` v5 → **v6**，组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6`；`verify-mail` 66、`verify-orchestrator` 203 |
 | 2026-12-17 | S-AL 补丁：`serve.mjs` 的 `mail_lookup` 适配器透传 `unread` / `flagged`（首版漏透传，真机回归暴露）；查询块版本仍为 `query:6` |
+| 2026-12-18 | G1 落地：群聊 @ 准入上移到 ①——飞书 `normalize` 产出 `chatType` / `mentionsBot`（只认本机器人 `open_id`，`@all` 不匹配），admission 增 `group-mention-required`（非 `p2p` 且明确未 @ 才拒；身份未知放行）；`serve.mjs` 启动解析身份（配置优先，否则 `bot/v3/info`）；`verify-feishu` +2、`verify-gateway` +1，套件总数仍 100 |

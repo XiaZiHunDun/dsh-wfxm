@@ -41,7 +41,7 @@ import {
   type TaskControlReport,
 } from './task-control.js'
 import { wakeTask, type GrantCheckPort, type TaskWakePort, type WakeReport } from './wake.js'
-import type { AdmissionPort } from './admission.js'
+import type { AdmissionPort, AdmissionRejectCode } from './admission.js'
 import {
   listProjectChoices,
   parseProjectCommand,
@@ -162,6 +162,7 @@ export type BypassReason =
   | 'unknown-command'
   | 'incident-report'
   | 'channel-not-allowed'
+  | 'group-mention-required'
   | 'rate-limited'
   | 'content-too-large'
 
@@ -224,6 +225,10 @@ export interface IngestInboundInput {
   kind?: InboxKind
   content: Json
   chatId?: string | null
+  /** G1: channel chat type (`p2p` / `group`); absent = unknown, no @ gate. */
+  chatType?: string | null
+  /** G1: `true` / `false` when the channel can tell; `null` = unknown. */
+  mentionsBot?: boolean | null
   topicId?: string | null
   rootMsgId?: string | null
   replyToMsgId?: string | null
@@ -444,7 +449,7 @@ function tryConsumePairingCode(store: GatewayStore, input: IngestInboundInput): 
 function admissionRejection(
   store: GatewayStore,
   inbox: InboxItem,
-  code: 'channel-not-allowed' | 'rate-limited' | 'content-too-large',
+  code: AdmissionRejectCode,
   reason: string,
   actor: Actor | null,
   thread: ThreadRecord | null,
@@ -734,6 +739,8 @@ export async function ingestInbound(
       channelId: input.channelId,
       subject: input.externalUserId ?? 'anonymous',
       content: input.content,
+      chatType: input.chatType ?? null,
+      mentionsBot: input.mentionsBot ?? null,
       now,
     })
     if (gate !== undefined && !gate.admit) {
@@ -884,6 +891,8 @@ export async function ingestInbound(
     channelId: input.channelId,
     subject: resolved.actor.id,
     content: input.content,
+    chatType: input.chatType ?? null,
+    mentionsBot: input.mentionsBot ?? null,
     now,
   })
   if (gate !== undefined && !gate.admit) {

@@ -37,6 +37,14 @@ export interface NormalizedInbound {
   /** Sender `open_id`; identity pairing is ①'s job. */
   readonly externalUserId: string
   readonly chatId: string | null
+  /** Feishu `chat_type` (`p2p` / `group`); `null` when the wire omits it. */
+  readonly chatType: string | null
+  /**
+   * G1 群聊 @ 准入：does this message @ *this* bot? `null` = undeterminable
+   * (no bot `open_id`), so ① keeps the pre-G1 behaviour instead of guessing.
+   * `@all` never matches — its mention entry carries no `open_id`.
+   */
+  readonly mentionsBot: boolean | null
   /** Feishu `thread_id` (topic group); maps to ① `topicId`. */
   readonly topicId: string | null
   readonly rootMsgId: string | null
@@ -65,6 +73,8 @@ export interface NormalizedInbound {
 export interface NormalizeOptions {
   /** Fallback when the envelope carries no `app_id` (single-bot setups). */
   readonly defaultChannelId?: string
+  /** G1: this bot's own `open_id` (`bot/v3/info`), needed to recognize `@bot`. */
+  readonly botOpenId?: string | null
   readonly now?: () => Date
 }
 
@@ -112,6 +122,17 @@ export function parseFeishuContent(raw: unknown): Json {
   } catch {
     return raw
   }
+}
+
+/**
+ * G1 群聊 @ 准入：does `mentions` contain this bot? Feishu lists every @ target
+ * there; `@all` arrives as `{ key: '@_all', id: {} }`, so it can never match a
+ * real `open_id`. No bot identity → `null` (unknown), never a guess.
+ */
+function mentionsBotOf(mentions: unknown, botOpenId: string | null): boolean | null {
+  if (botOpenId === null) return null
+  const list = Array.isArray(mentions) ? mentions : []
+  return list.some((item) => asText(asRecord(asRecord(item)?.id)?.open_id) === botOpenId)
 }
 
 function numberish(value: unknown): number | null {
@@ -297,6 +318,10 @@ export function normalizeFeishuMessageEvent(
   const channelId = asText(header.app_id) ?? options?.defaultChannelId ?? null
   const externalMsgId = asText(message?.message_id)
   const chatId = asText(message?.chat_id)
+  const chatType = asText(message?.chat_type)
+  // G1: only *this* bot's `open_id` counts; `mentions` is wire metadata, so a
+  // group message that @s someone else must not wake the model either.
+  const mentionsBot = mentionsBotOf(message?.mentions, asText(options?.botOpenId))
   const messageType = asText(message?.message_type)
   if (
     msgId === null || channelId === null || externalUserId === null
@@ -359,6 +384,8 @@ export function normalizeFeishuMessageEvent(
     msgId,
     externalUserId,
     chatId,
+    chatType,
+    mentionsBot,
     topicId: asText(message.thread_id),
     rootMsgId: asText(message.root_id),
     replyToMsgId: asText(message.parent_id),
@@ -499,6 +526,9 @@ export function normalizeFeishuSystemEvent(
     msgId,
     externalUserId,
     chatId,
+    // System events carry no chat type / @ information: ① never gates them.
+    chatType: null,
+    mentionsBot: null,
     topicId: null,
     rootMsgId: null,
     replyToMsgId: null,

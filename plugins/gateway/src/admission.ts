@@ -1,15 +1,20 @@
 /**
  * H2 入站准入（渠道级，先于任何路由/模型）。
  *
- * 这里只做三件确定性的事，全部在内存里完成，不碰存储、不调模型：
+ * 这里只做四件确定性的事，全部在内存里完成，不碰存储、不调模型：
  * - 渠道 allowlist（未配置 = 全部放行，保持向后兼容）
+ * - 群聊 @ 准入（G1：非单聊会话必须 @ 本机器人；机器人身份未知 = 不拦）
  * - 每个主体的固定窗口限流（actor 或未配对的外部身份）
  * - 单条消息内容上限
  *
  * 拒绝不抛错：① 会照常落下 inbox 行与 route_decision（audit），再静默返回。
  */
 
-export type AdmissionRejectCode = 'channel-not-allowed' | 'rate-limited' | 'content-too-large'
+export type AdmissionRejectCode =
+  | 'channel-not-allowed'
+  | 'group-mention-required'
+  | 'rate-limited'
+  | 'content-too-large'
 
 export interface AdmissionDecision {
   admit: boolean
@@ -22,6 +27,14 @@ export interface AdmissionCheckInput {
   /** actorId when paired, otherwise the channel identity; never empty. */
   subject: string
   content: unknown
+  /** G1: channel chat type (`p2p` / `group`); `null`/absent = unknown → no gate. */
+  chatType?: string | null
+  /**
+   * G1: `true` = this message @s the bot, `false` = it does not, `null` =
+   * undeterminable. Only an explicit `false` in a non-`p2p` chat is refused;
+   * an unknown identity keeps the pre-G1 behaviour instead of guessing.
+   */
+  mentionsBot?: boolean | null
   now?: Date
 }
 
@@ -128,6 +141,19 @@ export function createAdmission(policy: AdmissionPolicy, options: AdmissionOptio
           admit: false,
           code: 'channel-not-allowed',
           reason: `channel "${input.channelId}" is not in the admission allowlist`,
+        }
+      }
+
+      // G1: a group/topic chat only wakes the bot when the message @s it.
+      // `mentionsBot === null` means the channel could not identify the bot
+      // (`bot/v3/info` unavailable), so the gate stays open rather than
+      // silently dropping owner messages.
+      const chatType = input.chatType ?? null
+      if (chatType !== null && chatType !== 'p2p' && input.mentionsBot === false) {
+        return {
+          admit: false,
+          code: 'group-mention-required',
+          reason: `group message (chat_type "${chatType}") does not @ this bot`,
         }
       }
 

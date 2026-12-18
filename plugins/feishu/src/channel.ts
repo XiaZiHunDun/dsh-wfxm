@@ -89,6 +89,12 @@ export interface FeishuChannelOptions {
   readonly appId: string
   readonly appSecret: string
   readonly domain?: string
+  /**
+   * G1: the bot's own `open_id` (`/open-apis/bot/v3/info`). When set, a group
+   * message is admitted only if it @s this id; `null` / omitted leaves the
+   * group gate open (pre-G1 behaviour) instead of dropping owner messages.
+   */
+  readonly botOpenId?: string | null
   /** Host sink: ① `ingestInbound`. Throwing inside is caught and logged. */
   readonly onMessage: (message: NormalizedInbound) => void | Promise<void>
   /**
@@ -133,6 +139,44 @@ export function resolveLarkDomain(domain: string | null | undefined, sdkDomain: 
   throw new Error(`feishu channel: unknown domain "${domain}" (want feishu | lark | https://...)`)
 }
 
+/** G1: narrow seam for the one OpenAPI call the channel needs (`bot/v3/info`). */
+export interface FeishuBotInfoClient {
+  request?(input: { method: 'GET'; url: string }): Promise<unknown>
+}
+
+/**
+ * G1: resolve the bot's own `open_id` once at boot; group messages are admitted
+ * only when they @ this id. Any failure returns `null` — the group gate then
+ * stays open (pre-G1 behaviour) and the reason is logged, so a network hiccup
+ * can never silence the owner's group.
+ */
+export async function resolveBotOpenId(
+  client: FeishuBotInfoClient,
+  logger?: FeishuChannelLogger,
+): Promise<string | null> {
+  if (client.request === undefined) {
+    logger?.warn('feishu bot identity unavailable: client has no request()')
+    return null
+  }
+  try {
+    const body = await client.request({ method: 'GET', url: '/open-apis/bot/v3/info' })
+    const record = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {}
+    const data = typeof record.data === 'object' && record.data !== null
+      ? record.data as Record<string, unknown>
+      : {}
+    const bot = (typeof record.bot === 'object' && record.bot !== null ? record.bot : data.bot ?? {}) as
+      Record<string, unknown>
+    const openId = typeof bot.open_id === 'string' && bot.open_id !== '' ? bot.open_id : null
+    if (openId === null) logger?.warn('feishu bot/v3/info returned no open_id; group @ gate disabled')
+    return openId
+  } catch (error) {
+    logger?.warn('feishu bot/v3/info failed; group @ gate disabled', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  }
+}
+
 export function createFeishuChannel(options: FeishuChannelOptions): FeishuChannel {
   let wsClient: FeishuWsClientLike | null = null
   let isReady = false
@@ -142,6 +186,7 @@ export function createFeishuChannel(options: FeishuChannelOptions): FeishuChanne
   const handleEvent = async (event: unknown): Promise<void> => {
     const normalized = normalizeFeishuMessageEvent(event, {
       defaultChannelId: options.appId,
+      ...(options.botOpenId == null ? {} : { botOpenId: options.botOpenId }),
       ...(options.now === undefined ? {} : { now: options.now }),
     })
     if (normalized === null) {
