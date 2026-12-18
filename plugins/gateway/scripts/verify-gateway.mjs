@@ -2676,6 +2676,18 @@ scenarioInsertTask.run('task_scn_p14a', 'running', 'm_task_scn_p14a', 'proj_alph
 scenarioInsertTask.run('task_scn_p14b', 'running', 'm_task_scn_p14b', 'proj_beta')
 scenarioInsertAnchor.run('tt_task_scn_p14a', 'task_scn_p14a', p14Thread.id)
 scenarioInsertAnchor.run('tt_task_scn_p14b', 'task_scn_p14b', p14Thread.id)
+// P-16: 两条活任务都在 beta，指令却指向 alpha —— 过滤后一个候选都不剩。
+const p16Thread = scenarioChat('scn_p16')
+scenarioInsertTask.run('task_scn_p16a', 'running', 'm_task_scn_p16a', 'proj_beta')
+scenarioInsertTask.run('task_scn_p16b', 'running', 'm_task_scn_p16b', 'proj_beta')
+scenarioInsertAnchor.run('tt_task_scn_p16a', 'task_scn_p16a', p16Thread.id)
+scenarioInsertAnchor.run('tt_task_scn_p16b', 'task_scn_p16b', p16Thread.id)
+// P-17: 两条活任务同属 alpha —— 过滤后仍歧义，交前台问「哪一个」。
+const p17Thread = scenarioChat('scn_p17')
+scenarioInsertTask.run('task_scn_p17a', 'running', 'm_task_scn_p17a', 'proj_alpha')
+scenarioInsertTask.run('task_scn_p17b', 'running', 'm_task_scn_p17b', 'proj_alpha')
+scenarioInsertAnchor.run('tt_task_scn_p17a', 'task_scn_p17a', p17Thread.id)
+scenarioInsertAnchor.run('tt_task_scn_p17b', 'task_scn_p17b', p17Thread.id)
 scenarioTask('scn_ctl', { taskId: 'task_scn_ctl', projectId: 'proj_alpha', sticky: 'proj_alpha' })
 scenarioTask('scn_f01', { taskId: 'task_scn_f01', projectId: 'proj_alpha', sticky: 'proj_alpha' })
 const f02Thread = scenarioChat('scn_f02')
@@ -2703,7 +2715,10 @@ const projectRows = [
   { id: 'P-11', chat: 'scn_p11', steps: ['再跑一遍测试'], expect: { projectId: 'proj_alpha', matchedBy: 'sticky', target: 'task', taskId: 'task_scn_p11', relay: true } },
   { id: 'P-12', chat: 'scn_p11', steps: ['/use beta', '看下日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' } },
   { id: 'P-13', chat: 'scn_p13', replyToMsgId: 'm_task_scn_p13', steps: ['在 beta 项目里改个文案'], expect: { projectId: 'proj_alpha', matchedBy: 'anchor', target: 'task', taskId: 'task_scn_p13', relay: true } },
-  { id: 'P-14', chat: 'scn_p14', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', relay: false } },
+  { id: 'P-14', chat: 'scn_p14', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'task', taskId: 'task_scn_p14a', relay: true, followUp: 'task_scn_p14a' } },
+  { id: 'P-15', chat: 'scn_p14', steps: ['在 beta 项目里改'], expect: { projectId: 'proj_beta', matchedBy: 'explicit', target: 'task', taskId: 'task_scn_p14b', relay: true, followUp: 'task_scn_p14b' } },
+  { id: 'P-16', chat: 'scn_p16', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', relay: false, followUp: 'none' } },
+  { id: 'P-17', chat: 'scn_p17', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', relay: false } },
 ]
 
 for (const row of projectRows) {

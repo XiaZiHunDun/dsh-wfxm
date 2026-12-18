@@ -100,7 +100,7 @@
 | G1 | 群聊无 `@` 准入 | **已按「仅单聊」收口（2026-12-18）**：`normalize` 读 `chat_type`，admission 增 `group-chat-unsupported` 整类拒收；群聊能力暂不做 | 群聊消息不处理（审计后静默）；单聊不变（[16 §12.218](16-部署与运行.md)、[14 §三](14-飞书接入方案.md)） |
 | G2 | 语音 / 纯文件无文本化 | **已闭环**：语音由 `plugins/feishu` 的 ASR 转写；文件 / 图片附件入站即抽正文并写成「本地路径」随消息进管家，任务里还能再调 `docs_extract` 取表格（[16 §12.35](16-部署与运行.md)、[16 §12.48](16-部署与运行.md)） | 无 |
 | G3 | 无「线程材料清单」 | **已闭环（2026-12-18）**：从宿主给的 12 轮历史里抽附件行（`[文件/图片/视频附件] … 本地路径：…`），ContextPack 增「本线程材料」块（≤3 条，§4.4）；不新增表 / 端口 / 入站格式 | 窗口外的旧材料仍不列出（超出 12 轮） |
-| G4 | 自然语言看不到跨线程任务 | **已闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；① 不再把多活任务挡成 `ask`，改交前台（S-BD）；前台在 ≥2 活任务时把 `accept` / `attach` / `stop` 一律改问「哪一个」（`ambiguous-task`），只读回答照常 | 候选仍不按项目过滤（P-14 后续项） |
+| G4 | 自然语言看不到跨线程任务 | **已闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；① 不再把多活任务挡成 `ask`，改交前台（S-BD）；前台在 ≥2 活任务时把 `accept` / `attach` / `stop` 一律改问「哪一个」（`ambiguous-task`），只读回答照常；S-BH 起 ① 先用本轮项目收窄候选 | 无（同项目仍有 ≥2 条时才问「哪一个」） |
 | G5 | 「确认一次」无状态 | **已闭环**：宿主按最后一条 `decision:ack` 注入 `pendingAck`（S-B），规则 3 约束同一意图不再重复 `ack` | 无 |
 | G6 | 回执追问缺料 | **已闭环（2026-12-18）**：回执块补「任务短号 + 结果 + 原因码」，`error:<code>` 不再只藏在证据里被 3 条上限挤掉（§4.4） | 无 |
 | G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务；合并转发摘要由 S-BG 展开前 5 条正文 | 无（S-BG 后正文进线程历史，回执仍只回条数） |
@@ -472,6 +472,15 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 验证：`verify-orchestrator` 235 → **238**（两个活任务的状态追问进前台、attach 改问且不入队、
 stop 改问且不取消）、`verify-gateway` **202**（P-14 / F-02 期望改为交给前台）、`verify-host` 不变。
 
+**进度（2026-12-18）**：**S-BH 已落地（G4 收尾）**。① 不再把跨项目的活任务当候选：
+[ingest.ts](../plugins/gateway/src/ingest.ts) 在项目解析（4.5）之后、冲突判定（4.55）之前，
+对 `followUp.ambiguous` 用本轮项目重解析一次（`resolveFollowUp.projectId`）。冻结在别的项目上的
+活任务被排除——同项目只剩一条就直接作为补充投给它，一条都不剩就当作本项目的新工作交前台，
+仍有 ≥2 条才保留歧义（前台照 S-BD 问「哪一个」）。项目本身歧义或无项目时不过滤；
+`停止 / 暂停` 这类控制帧仍看全部候选（不能因为项目而看不见别的任务）。
+**未新增**表 / 环境变量 / 提示块。验证：`verify-gateway` 202 → **205**（P-14 改为直投 alpha 任务、
+P-15 beta 对称、P-16 全在 beta 时不当补充、P-17 同项目两条仍交前台）。
+
 **进度（2026-12-18）**：**S-BC 已落地（G4 上下文层）**。宿主在每轮把同会话（`channel_id + chat_id`）
 的线程 id 列表（≤8）交前台（[host.ts](../plugins/host/src/host.ts) 只查 `threads` 表，不读任务表）；
 [foreground.ts](../plugins/orchestrator/src/foreground.ts) 的 `liveTasksOn` 先列本线程、再补其他线程，
@@ -569,5 +578,7 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | S-BE 落地（G10 收尾）：`mode` 增 `diagnose`（缺陷型），决策解析 / 任务落库读回 / 执行器【诊断模式】块与只读闸 / 审批卡标题同批；规则 18 改结构化 `diagnose` 且不给 `scope`，`frontdesk.rules` v7 → **8**；无迁移、无新动作与工具；`verify-orchestrator` **238**、`verify-tasks` **171**、`verify-executor` **60**、`verify-feishu` **73** |
 | 2026-12-18 | S-BF 落地（长诊断超时）：执行器新增 `modeTimeoutMs`，`diagnose` 默认 **30 分钟**墙钟（`DSH_WFXM_DIAGNOSE_TIMEOUT_MS`，60000..7200000），`explore` / `execute` 仍 600s；超时判定与重试阶梯不变；无迁移 / 提示块变更；`verify-executor` 60 → **62** |
 | 2026-12-18 | S-BG 落地（G7 收尾）：飞书 `merge_forward` 摘要展开前 5 条（每条 ≤80 字、整体 ≤400 字、非文本项只留标签），其余记「还有 N 条未展开」；前台回执只取首行，文案与 `structured:merge_forward` 不变；无迁移 / 环境变量；`verify-feishu` 73 → **74**、`verify-orchestrator` 238 → **239** |
+| 2026-12-18 | S-BH 落地（G4 收尾）：`resolveFollowUp` 增 `projectId`，① 在项目解析后用本轮项目收窄多活任务候选（同项目唯一 → 直接补充；跨项目不参与反问；无候选 → 本项目新工作）；控制命令仍看全部候选；无迁移 / 环境变量；`verify-gateway` 202 → **205**（P-14 改直投 + P-15/P-16/P-17） |
+
 
 

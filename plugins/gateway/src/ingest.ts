@@ -207,6 +207,12 @@ export interface FollowUpQuery {
   chatId: string
   threadId?: string | null
   replyToMsgId?: string | null
+  /**
+   * S-BH (docs/33 G4 / docs/27 P-14): the project this turn resolved to. A live
+   * task frozen to another project is new work, not a candidate; an unknown
+   * project on either side keeps the old behaviour.
+   */
+  projectId?: string | null
   /** Anchoring a paused task is only correct for structured control frames. */
   includePaused?: boolean
   /**
@@ -497,6 +503,16 @@ interface AnchorAggregate {
   anchors: Set<string>
 }
 
+/** S-BH: a task frozen to another project must not be offered as a candidate. */
+function projectMismatch(
+  entry: AnchorAggregate,
+  projectId: string | null | undefined,
+): boolean {
+  return typeof projectId === 'string' && projectId !== ''
+    && entry.projectId !== null
+    && entry.projectId !== projectId
+}
+
 /**
  * Resolve a follow-up against the live task anchors of a chat (13 §3.3).
  * Isolated anchors beat "the only live task"; without an anchor a single live
@@ -574,7 +590,8 @@ export function resolveFollowUp(
 
   const live = all.filter((entry) => entry.status !== null
     && LIVE_STATUSES.includes(entry.status)
-    && (entry.status !== 'paused' || query.includePaused === true))
+    && (entry.status !== 'paused' || query.includePaused === true)
+    && !projectMismatch(entry, query.projectId))
   if (live.length === 1) {
     return {
       available: true,
@@ -1491,6 +1508,20 @@ export async function ingestInbound(
           ?? store.getSessionRoute(input.channelId, thread.chatId, 'orchestrator')?.projectId
           ?? null,
     })
+
+  // 4.52（docs/33 G4 / docs/27 P-14）：多活任务先按本轮解析出的项目收窄候选。
+  // 同一项目只剩一个 → 它就是这条补充的对象；跨项目的活任务不参与「哪一个」
+  // 的反问，也不该被这条文本灌进去。项目本身歧义时不过滤（先问项目）。
+  if (thread !== null && followUp !== null && followUp.ambiguous && project.projectId !== null) {
+    const scoped = resolveFollowUp(store, {
+      channelId: input.channelId,
+      chatId: thread.chatId,
+      threadId: thread.id,
+      projectId: project.projectId,
+    })
+    // 一个候选都没剩下 = 这条消息是本项目的新工作，不是任何活任务的补充。
+    followUp = scoped.taskId === null && scoped.candidates.length === 0 ? null : scoped
+  }
 
   // 4.55 A task freezes its project at submit (docs/11 §5.3.1). A turn whose
   // resolved project differs from the live task's frozen project is new work,
