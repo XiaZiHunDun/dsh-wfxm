@@ -18,6 +18,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -29,11 +30,14 @@ import { fileURLToPath } from 'node:url'
 
 import { download } from './lib/download.mjs'
 
+
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const updateScript = join(root, 'scripts', 'update.mjs')
 const serviceScript = join(root, 'scripts', 'service.mjs')
 const PLATFORM = `${process.platform}/${process.arch}`
 const temps = []
+
 const fixtures = []
 let passed = 0
 let failed = 0
@@ -75,7 +79,7 @@ async function checkAsync(name, fn) {
 function serviceStub({ failStart }) {
   return `#!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const command = process.argv[2] ?? 'status'
@@ -598,6 +602,29 @@ createServer((request, response) => {
   }
   for (const dir of temps) rmSync(dir, { recursive: true, force: true })
 }
+
+await checkAsync('BN profile links: version-pinned links are repointed at current, others stay', async () => {
+  const { relinkProfiles, referencedReleases, versionOfReleaseLink } = await import('./lib/profile-links.mjs')
+  const base = temp('links')
+  const prefix = join(base, 'app')
+  const dshHome = join(base, 'dsh')
+  mkdirSync(join(prefix, 'current', 'plugins', 'knowledge'), { recursive: true })
+  mkdirSync(join(prefix, 'current', 'plugins', 'media'), { recursive: true })
+  mkdirSync(join(prefix, 'dsh-wfxm-2026.12.18-1'), { recursive: true })
+  const scope = join(dshHome, 'profiles', 'headless', 'node_modules', '@dsh-wfxm')
+  mkdirSync(scope, { recursive: true })
+  symlinkSync(join(prefix, 'dsh-wfxm-2026.12.18-1'), join(scope, 'knowledge'), 'dir')
+  symlinkSync('/opt/elsewhere/media', join(scope, 'media'), 'dir')
+  equal(versionOfReleaseLink(join(prefix, 'dsh-wfxm-2026.12.18-1'), prefix), '2026.12.18-1')
+  equal(versionOfReleaseLink('/opt/elsewhere/media', prefix), null)
+  equal(JSON.stringify([...referencedReleases({ dshHome, prefix })]), '["2026.12.18-1"]')
+  const relinked = relinkProfiles({ dshHome, prefix })
+  equal(relinked.length, 1)
+  equal(readlinkSync(join(scope, 'knowledge')), join(prefix, 'current', 'plugins', 'knowledge'))
+  equal(readlinkSync(join(scope, 'media')), '/opt/elsewhere/media')
+  equal(referencedReleases({ dshHome, prefix }).size, 0)
+  return 'ok'
+})
 
 console.log(`\n${passed} passed · ${failed} failed`)
 if (failed > 0) process.exitCode = 1

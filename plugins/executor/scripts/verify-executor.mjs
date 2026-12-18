@@ -784,6 +784,7 @@ const usageExecutor = createDshExecutor({
   timeoutMs: 2_000,
   heartbeatMs: 50,
   pricing: { inputPerMTok: 1, outputPerMTok: 2 },
+  model: 'deepseek-chat',
 })
 const usageOutcome = await usageExecutor(
   { id: 't-usage', intent: 'measure usage' },
@@ -798,6 +799,8 @@ await check('BK usage: step_end tokens are summed and priced', () => {
     && usageOutcome.usage?.outputTokens === 600
     // 3000 in + 1200 cache-read + 600 out，覆盖项没有 cache 单价，按输入价计。
     && usageOutcome.usage?.costUsd === 0.0054
+    // Slice S-BO: dsh events carry no model id, the host-declared one is used.
+    && usageOutcome.usage?.model === 'deepseek-chat'
 })
 
 await check('C1 usage: cache read/write tokens are summed without touching the budget', () => {

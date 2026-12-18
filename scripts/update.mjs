@@ -40,6 +40,7 @@ import { fileURLToPath } from 'node:url'
 
 import { checkManifestCompat, parseVersion } from './lib/compat.mjs'
 import { download, useCurl } from './lib/download.mjs'
+import { referencedReleases, relinkProfiles } from './lib/profile-links.mjs'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { defaultBackupDir, defaultDataDir, defaultEnvFile, userStateRoot } from './lib/paths.mjs'
 import { guardEpipe } from './lib/stdio.mjs'
@@ -591,6 +592,11 @@ function relativeLink(target) {
   return target
 }
 
+/** dsh home: `DSH_HOME`, else the sibling `dsh/` of the install prefix. */
+const dshHome = process.env.DSH_HOME !== undefined && process.env.DSH_HOME !== ''
+  ? process.env.DSH_HOME
+  : join(dirname(prefix), 'dsh')
+
 function switchCurrent(linkTarget) {
   const target = relativeLink(linkTarget)
   const tmp = join(prefix, `.current-${process.pid}-${Date.now()}`)
@@ -600,8 +606,10 @@ function switchCurrent(linkTarget) {
 
 function pruneReleases() {
   const current = currentRelease.version ?? versionFromDirName(basename(currentRoot))
+  // Slice S-BN: never delete a release some profile link still points at.
+  const referenced = referencedReleases({ dshHome, prefix })
   const names = listReleaseVersions()
-  const others = names.filter((name) => name !== current)
+  const others = names.filter((name) => name !== current && !referenced.has(name))
   const removable = keep === 0 ? others : others.slice(0, Math.max(0, others.length - keep))
   for (const name of removable) rmSync(releaseDir(name), { recursive: true, force: true })
   return removable.length === 0 ? 'nothing to remove' : `removed ${removable.join(', ')}`
@@ -817,7 +825,10 @@ async function execute() {
       switched = await step('switch', async () => {
         const from = readlinkSync(currentPath)
         switchCurrent(releaseLink(stagedVersion))
-        return { from, to: releaseLink(stagedVersion) }
+        // Slice S-BN: profile links point at a *versioned* dir; prune would
+        // leave them dangling (2026-12-18 真机 rollback). Repoint at `current`.
+        const relinked = relinkProfiles({ dshHome, prefix })
+        return { from, to: releaseLink(stagedVersion), relinked: relinked.length }
       })
       phase = 'doctor'
       await step('doctor', async () => doctorCheck(staged.targetDir))

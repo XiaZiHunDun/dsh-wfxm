@@ -187,6 +187,12 @@ export interface DshExecutorOptions {
   dshBin?: string
   /** dsh profile; default `headless`. */
   profile?: string
+  /**
+   * Slice S-BO: the model the task child will run on (from wfxm.yaml). dsh does
+   * not report the model on its events, so the host declares it here; an event
+   * that does carry one still wins (it is the more specific fact).
+   */
+  model?: string | null
   /** Extra env for the child, merged over `process.env` (attribution keys win). */
   env?: Record<string, string>
   /**
@@ -922,7 +928,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     let cacheReadTokens = 0
     let cacheWriteTokens = 0
     /** Slice S-BM: the child reports the model per step; keep the last one seen. */
-    let observedModel: string | null = null
+    let observedModel: string | null = options.model ?? null
     const usageOf = (): ExecutorUsage | undefined => {
       if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) {
         return undefined

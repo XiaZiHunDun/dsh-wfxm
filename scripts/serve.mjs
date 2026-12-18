@@ -526,6 +526,8 @@ async function main() {
         log('memory', { provider: memoryProvider.name })
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
+          // Slice S-BO: dsh events carry no model id; the host knows what it configured.
+          model: config.modelName,
           env: {
             ...process.env,
             // docs/25 H-6: the task child may read attachments/media and write
