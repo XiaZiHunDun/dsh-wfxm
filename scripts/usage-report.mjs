@@ -60,6 +60,7 @@ export function summarizeUsage(rows) {
     costUsd: 0,
     missingUsage: 0,
     noModel: 0,
+    unpriced: 0,
   }
   for (const row of rows) {
     const input = Number(row.input_tokens ?? 0) || 0
@@ -75,6 +76,8 @@ export function summarizeUsage(rows) {
     totals.costUsd += cost
     // A cancelled / pre-spawn failure never reached a model: that is not a
     // telemetry hole. Only a *succeeded* attempt with zero tokens is.
+    // Slice S-BM: NULL cost with real usage = the model is not in the catalog.
+    if ((input + output) > 0 && (row.cost_usd === null || row.cost_usd === undefined)) totals.unpriced += 1
     if (input + output === 0) {
       if (String(row.outcome ?? '') === 'succeeded') totals.missingUsage += 1
       else totals.noModel += 1
@@ -120,7 +123,7 @@ function main() {
   const start = windowStart(since)
   const db = new DatabaseSync(dbPath, { readOnly: true })
   const rows = db.prepare(`
-    SELECT task_id, outcome, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at
+    SELECT task_id, outcome, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at
     FROM task_attempts
     WHERE COALESCE(started_at, created_at) >= ?
   `).all(new Date(start).toISOString())
@@ -136,8 +139,11 @@ function main() {
   console.log(`尝试 ${fmt(summary.attempts)} 次 · 任务 ${fmt(summary.tasks)} 个 · 成功但缺用量 ${fmt(summary.missingUsage)} 次 · 未调用模型 ${fmt(summary.noModel)} 次（取消/启动前失败）`)
   console.log(`输入 ${fmt(summary.input)} · 输出 ${fmt(summary.output)} · cache 读 ${fmt(summary.cacheRead)} · cache 写 ${fmt(summary.cacheWrite)}`)
   console.log(`缓存命中率 ${(summary.hitRate * 100).toFixed(1)}% · 成本 $${summary.costUsd.toFixed(4)}`)
-  if (summary.costUsd === 0 && summary.attempts > 0) {
-    console.log('成本为 $0：未配价格。设 DSH_WFXM_PRICE_IN_USD_PER_MTOK / DSH_WFXM_PRICE_OUT_USD_PER_MTOK 后重启生效。')
+  if (summary.unpriced > 0) {
+    const models = [...new Set(rows.filter((row) => (row.cost_usd === null || row.cost_usd === undefined)
+      && (Number(row.input_tokens ?? 0) + Number(row.output_tokens ?? 0)) > 0)
+      .map((row) => String(row.model ?? '（未上报模型）')))].slice(0, 5)
+    console.log(`未定价 ${fmt(summary.unpriced)} 次：${models.join('、')}（补 plugins/executor/src/pricing.ts 的目录即可）`)
   }
   if (summary.top.length > 0) {
     console.log('最耗 token 的任务：')

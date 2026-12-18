@@ -14,7 +14,7 @@ export interface TaskTelemetryPort {
     attempt: number
     traceId: string
     executor?: string
-    model?: string
+    model?: string | null
     sessionRef?: string
     traceRef?: string
     startedAt?: string | number | Date
@@ -25,13 +25,13 @@ export interface TaskTelemetryPort {
     errorCode?: string
     summary?: string
     finishedAt?: string | number | Date
-    model?: string
+    model?: string | null
     inputTokens?: number
     outputTokens?: number
     /** docs/25 C-1: cache observation, disjoint from `inputTokens`. */
     cacheReadTokens?: number
     cacheWriteTokens?: number
-    costUsd?: number
+    costUsd?: number | null
   }): boolean
 }
 

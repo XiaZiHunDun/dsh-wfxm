@@ -64,7 +64,8 @@ export const BACKGROUND_STARVATION_MS = 10 * 60_000
 export interface TaskUsage {
   inputTokens: number
   outputTokens: number
-  costUsd: number
+  /** Slice S-BM: null when the model has no catalog price (not free). */
+  costUsd: number | null
 }
 
 export interface CreateTaskInput {
@@ -1491,7 +1492,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       Number.isFinite(value) && value > 0 ? value : 0
     const input = Math.floor(clean(usage.inputTokens))
     const output = Math.floor(clean(usage.outputTokens))
-    const cost = clean(usage.costUsd)
+    // Slice S-BM: an unpriced model is NULL, not 0 — a fake zero reads as free.
+    const cost = usage.costUsd === null || !Number.isFinite(usage.costUsd) ? null : Math.max(0, usage.costUsd)
     addTaskUsage.run(input, output, cost, taskId)
     // Slice CC (M8): the same attempt feeds the day rollup (local calendar day).
     const when = at ?? new Date()
@@ -1500,7 +1502,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
 
   const dailyUsage = (day: string): TaskUsage => {
     const row = selectDailyUsage.get(day) as
-      | { input_tokens: number; output_tokens: number; cost_usd: number }
+      | { input_tokens: number; output_tokens: number; cost_usd: number | null }
       | undefined
     return row === undefined
       ? { inputTokens: 0, outputTokens: 0, costUsd: 0 }

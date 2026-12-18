@@ -47,7 +47,10 @@ export interface ExecUsage {
   /** docs/25 C-1: observation-only cache counters. */
   cacheReadTokens?: number
   cacheWriteTokens?: number
-  costUsd: number
+  /** Slice S-BM: null = the model is not in the price catalog (not "free"). */
+  costUsd: number | null
+  model?: string | null
+  priced?: boolean
 }
 
 export interface ExecSuccess {
@@ -423,6 +426,8 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
           outputTokens: input.usage.outputTokens,
           ...input.usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: input.usage.cacheReadTokens },
           ...input.usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: input.usage.cacheWriteTokens },
+          ...input.usage.model === undefined ? {} : { model: input.usage.model },
+          ...input.usage.priced === undefined ? {} : { priced: input.usage.priced },
           costUsd: input.usage.costUsd,
         },
       })

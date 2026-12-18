@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
+import { costUsdOf, priceFor } from './pricing.js'
 import {
   buildRepairPrompt,
   changedCodeFiles,
@@ -73,8 +74,15 @@ export interface ExecutorUsage {
   cacheReadTokens?: number
   /** docs/25 C-1: prompt tokens written into the provider cache. */
   cacheWriteTokens?: number
-  /** USD, computed from the host-supplied price; 0 when no price is set. */
-  costUsd: number
+  /** Slice S-BM: model id seen on the run events; null when the child never reported one. */
+  model?: string | null
+  /**
+   * Slice S-BM: USD from the built-in catalog (or the host override). `null`
+   * means the model is unpriced — never silently 0.
+   */
+  costUsd: number | null
+  /** Slice S-BM: false when `costUsd` is null because the model is not in the catalog. */
+  priced?: boolean
 }
 
 export interface ExecSuccess {
@@ -913,19 +921,24 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     // counting input+output so enabling observation cannot change behaviour.
     let cacheReadTokens = 0
     let cacheWriteTokens = 0
+    /** Slice S-BM: the child reports the model per step; keep the last one seen. */
+    let observedModel: string | null = null
     const usageOf = (): ExecutorUsage | undefined => {
       if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) {
         return undefined
       }
-      const costUsd = pricing === null
-        ? 0
-        : Number((
-            (inputTokens / 1_000_000) * pricing.inputPerMTok
-            + (outputTokens / 1_000_000) * pricing.outputPerMTok
-          ).toFixed(6))
+      // Slice S-BM: host override → built-in catalog → unpriced (null).
+      const price = pricing === null
+        ? priceFor(observedModel)
+        : { ...pricing, cacheReadPerMTok: pricing.inputPerMTok }
+      const costUsd = price === null
+        ? null
+        : costUsdOf(price, { inputTokens, outputTokens, cacheReadTokens })
       return {
         inputTokens,
         outputTokens,
+        model: observedModel,
+        priced: price !== null,
         costUsd,
         ...cacheReadTokens === 0 ? {} : { cacheReadTokens },
         ...cacheWriteTokens === 0 ? {} : { cacheWriteTokens },
@@ -1118,6 +1131,9 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           })
           lastToolSpan = null
         } else if (event.type === 'status' && event.phase === 'step_end') {
+          if (typeof (event as { model?: unknown }).model === 'string' && (event as { model: string }).model.trim() !== '') {
+            observedModel = (event as { model: string }).model.trim()
+          }
           const inputDelta = Number(event.usage?.inputTokens) || 0
           const outputDelta = Number(event.usage?.outputTokens) || 0
           const cacheReadDelta = Number(event.usage?.cacheReadTokens) || 0
@@ -1146,12 +1162,13 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               model: {
                 inputTokens: inputDelta,
                 outputTokens: outputDelta,
-                costUsd: pricing === null
-                  ? 0
-                  : Number((
-                      (inputDelta / 1_000_000) * pricing.inputPerMTok
-                      + (outputDelta / 1_000_000) * pricing.outputPerMTok
-                    ).toFixed(6)),
+                costUsd: costUsdOf(
+                  (pricing === null
+                    ? priceFor(observedModel)
+                    : { ...pricing, cacheReadPerMTok: pricing.inputPerMTok })
+                    ?? { inputPerMTok: 0, cacheReadPerMTok: 0, outputPerMTok: 0 },
+                  { inputTokens: inputDelta, outputTokens: outputDelta, cacheReadTokens: cacheReadDelta },
+                ),
                 ...cacheReadDelta === 0 ? {} : { cacheReadTokens: cacheReadDelta },
                 ...cacheWriteDelta === 0 ? {} : { cacheWriteTokens: cacheWriteDelta },
               },
