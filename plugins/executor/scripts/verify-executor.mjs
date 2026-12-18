@@ -52,18 +52,6 @@ const {
   resolveTaskCompaction,
 } = await import('../lib/index.js')
 
-async function pricingChecks() {
-  const { priceFor, costUsdOf, PRICING_UPDATED_AT } = await import('../lib/pricing.js')
-  assert.equal(priceFor('deepseek-chat').outputPerMTok, 1.1)
-  assert.equal(priceFor('deepseek-chat-0324').inputPerMTok, 0.27)
-  assert.equal(priceFor('some-unknown-model'), null)
-  assert.equal(priceFor(null), null)
-  const cost = costUsdOf(priceFor('deepseek-chat'), { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 })
-  assert(Math.abs(cost - (0.27 + 0.07 + 1.1)) < 1e-9, String(cost))
-  assert(/^\d{4}-\d{2}-\d{2}$/.test(PRICING_UPDATED_AT))
-  return true
-}
-
 let pass = 0
 let fail = 0
 async function check(name, fn) {
@@ -783,7 +771,6 @@ const usageExecutor = createDshExecutor({
   env: { STUB_MODE: 'ok', STUB_OUTFILE: join(dir, 'usage-out.txt') },
   timeoutMs: 2_000,
   heartbeatMs: 50,
-  pricing: { inputPerMTok: 1, outputPerMTok: 2 },
   model: 'deepseek-chat',
 })
 const usageOutcome = await usageExecutor(
@@ -791,14 +778,12 @@ const usageOutcome = await usageExecutor(
   { heartbeat: () => true, attempt: 1 },
 )
 
-await check('BM pricing: catalog maps model ids, unknown stays unpriced', pricingChecks)
-
 await check('BK usage: step_end tokens are summed and priced', () => {
   return usageOutcome.status === 'succeeded'
     && usageOutcome.usage?.inputTokens === 3_000
     && usageOutcome.usage?.outputTokens === 600
-    // 3000 in + 1200 cache-read + 600 out，覆盖项没有 cache 单价，按输入价计。
-    && usageOutcome.usage?.costUsd === 0.0054
+    // 2026-12-18 决定不做单价：只报 token，cost 恒为 null。
+    && usageOutcome.usage?.costUsd === null
     // Slice S-BO: dsh events carry no model id, the host-declared one is used.
     && usageOutcome.usage?.model === 'deepseek-chat'
 })

@@ -57,37 +57,30 @@ export function summarizeUsage(rows) {
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
-    costUsd: 0,
     missingUsage: 0,
     noModel: 0,
-    unpriced: 0,
   }
   for (const row of rows) {
     const input = Number(row.input_tokens ?? 0) || 0
     const output = Number(row.output_tokens ?? 0) || 0
     const cacheRead = Number(row.cache_read_tokens ?? 0) || 0
     const cacheWrite = Number(row.cache_write_tokens ?? 0) || 0
-    const cost = Number(row.cost_usd ?? 0) || 0
     totals.attempts += 1
     totals.input += input
     totals.output += output
     totals.cacheRead += cacheRead
     totals.cacheWrite += cacheWrite
-    totals.costUsd += cost
     // A cancelled / pre-spawn failure never reached a model: that is not a
     // telemetry hole. Only a *succeeded* attempt with zero tokens is.
-    // Slice S-BM: NULL cost with real usage = the model is not in the catalog.
-    if ((input + output) > 0 && (row.cost_usd === null || row.cost_usd === undefined)) totals.unpriced += 1
     if (input + output === 0) {
       if (String(row.outcome ?? '') === 'succeeded') totals.missingUsage += 1
       else totals.noModel += 1
     }
     const key = String(row.task_id ?? '')
-    const entry = perTask.get(key) ?? { taskId: key, attempts: 0, input: 0, output: 0, costUsd: 0 }
+    const entry = perTask.get(key) ?? { taskId: key, attempts: 0, input: 0, output: 0 }
     entry.attempts += 1
     entry.input += input
     entry.output += output
-    entry.costUsd += cost
     perTask.set(key, entry)
   }
   totals.tasks = perTask.size
@@ -138,20 +131,16 @@ function main() {
   console.log(`窗口：${new Date(start).toISOString()} 起（--since ${since}）`)
   console.log(`尝试 ${fmt(summary.attempts)} 次 · 任务 ${fmt(summary.tasks)} 个 · 成功但缺用量 ${fmt(summary.missingUsage)} 次 · 未调用模型 ${fmt(summary.noModel)} 次（取消/启动前失败）`)
   console.log(`输入 ${fmt(summary.input)} · 输出 ${fmt(summary.output)} · cache 读 ${fmt(summary.cacheRead)} · cache 写 ${fmt(summary.cacheWrite)}`)
-  console.log(`缓存命中率 ${(summary.hitRate * 100).toFixed(1)}% · 成本 $${summary.costUsd.toFixed(4)}`)
-  if (summary.unpriced > 0) {
-    const models = [...new Set(rows.filter((row) => (row.cost_usd === null || row.cost_usd === undefined)
-      && (Number(row.input_tokens ?? 0) + Number(row.output_tokens ?? 0)) > 0)
-      .map((row) => String(row.model ?? '（未上报模型）')))].slice(0, 5)
-    console.log(`未定价 ${fmt(summary.unpriced)} 次：${models.join('、')}（补 plugins/executor/src/pricing.ts 的目录即可）`)
-  }
+  console.log(`缓存命中率 ${(summary.hitRate * 100).toFixed(1)}%`)
+  const models = [...new Set(rows.map((row) => String(row.model ?? '（未上报模型）')))]
+  if (models.length > 0) console.log(`模型：${models.join('、')}`)
   if (summary.top.length > 0) {
     console.log('最耗 token 的任务：')
     for (const item of summary.top) {
-      console.log(`  ${item.taskId.slice(0, 8)}  ${fmt(item.input + item.output)}  token  ${item.attempts} 次  $${item.costUsd.toFixed(4)}`)
+      console.log(`  ${item.taskId.slice(0, 8)}  ${fmt(item.input + item.output)}  token  ${item.attempts} 次`)
     }
   }
-  console.log('未记录：常驻上下文的注入体积（记忆/轨迹/回执），E-2 的剩余部分仍无数据源。')
+  console.log('不做单价（2026-12-18 决定）：只报 token 用量；常驻上下文的注入体积尚未持久化。')
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main()

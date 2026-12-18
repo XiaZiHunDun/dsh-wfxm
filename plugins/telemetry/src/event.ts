@@ -93,7 +93,8 @@ export const telemetryEventSchema = z
         // docs/25 C-1: provider cache reads/writes, disjoint from inputTokens.
         cacheReadTokens: z.number().int().nonnegative().optional(),
         cacheWriteTokens: z.number().int().nonnegative().optional(),
-        costUsd: z.number().nonnegative().optional(),
+        // S-BP: the product reports tokens only, so the executor sends `null`.
+        costUsd: z.number().nonnegative().nullable().optional(),
       })
       .optional(),
     tool: z
@@ -253,7 +254,7 @@ export function normalizeTelemetryEvent(
           outputTokens: optionalNumber(event.model.outputTokens),
           cacheReadTokens: optionalNumber(event.model.cacheReadTokens),
           cacheWriteTokens: optionalNumber(event.model.cacheWriteTokens),
-          costUsd: optionalNumber(event.model.costUsd),
+          costUsd: event.model.costUsd ?? null,
         }
   const tool: NormalizedTool | null =
     event.tool === undefined

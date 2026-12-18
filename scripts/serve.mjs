@@ -553,7 +553,6 @@ async function main() {
               : { text: block.text, recordIds: block.recordIds }
           },
           // Slice BK (I5): tokens always recorded; USD only when prices are set.
-          pricing: config.pricing,
           // Slice CC (M8): null = unlimited; the executor kills on overrun.
           tokenBudget: config.taskTokenBudget > 0 ? config.taskTokenBudget : null,
           // Slice AU: 单次尝试的工具调用上限；0 = 不限（执行器到限杀子进程）。

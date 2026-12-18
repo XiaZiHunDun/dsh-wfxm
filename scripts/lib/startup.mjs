@@ -255,13 +255,6 @@ export function parseServeConfig(env = process.env, options = {}) {
     // without the flag behave exactly as before.
     resourceLocks: readFlag(env, 'DSH_WFXM_RESOURCE_LOCKS', false),
   }
-  // Slice BK (I5): USD per million tokens. Both zero (the default) still
-  // records tokens; only dollar cost stays 0.
-  const priceIn = readFloat(env, 'DSH_WFXM_PRICE_IN_USD_PER_MTOK', 0, problems, [0, 10_000])
-  const priceOut = readFloat(env, 'DSH_WFXM_PRICE_OUT_USD_PER_MTOK', 0, problems, [0, 10_000])
-  config.pricing = priceIn === 0 && priceOut === 0
-    ? null
-    : { inputPerMTok: priceIn, outputPerMTok: priceOut }
   // Slice CC (M8): 0 = unlimited. Tokens are input+output from `step_end`.
   config.taskTokenBudget = readInt(env, 'DSH_WFXM_TASK_TOKEN_BUDGET', 0, problems, [0, 1_000_000_000])
   config.dailyTokenBudget = readInt(env, 'DSH_WFXM_DAILY_TOKEN_BUDGET', 0, problems, [0, 1_000_000_000])

@@ -3918,10 +3918,8 @@ await check('usage-report：按尝试汇总用量，缺用量单独计数（docs
   assert.equal(summary.cacheRead, 350)
   assert.equal(summary.missingUsage, 1)
   assert.equal(summary.noModel, 1)
-  assert.equal(summary.unpriced, 1)
   assert.equal(summary.hitRate, 350 / 510)
   assert.equal(summary.top[0].taskId, 't1')
-  assert(Math.abs(summary.costUsd - 0.6) < 1e-9)
   return summary
 })
 

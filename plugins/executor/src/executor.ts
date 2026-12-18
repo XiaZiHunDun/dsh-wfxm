@@ -36,7 +36,6 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
-import { costUsdOf, priceFor } from './pricing.js'
 import {
   buildRepairPrompt,
   changedCodeFiles,
@@ -77,12 +76,10 @@ export interface ExecutorUsage {
   /** Slice S-BM: model id seen on the run events; null when the child never reported one. */
   model?: string | null
   /**
-   * Slice S-BM: USD from the built-in catalog (or the host override). `null`
-   * means the model is unpriced — never silently 0.
+   * Slice S-BO: no money. 2026-12-18 owner decision — the product reports token
+   * usage only, so cost stays null and no price catalog is shipped.
    */
-  costUsd: number | null
-  /** Slice S-BM: false when `costUsd` is null because the model is not in the catalog. */
-  priced?: boolean
+  costUsd: null
 }
 
 export interface ExecSuccess {
@@ -195,11 +192,6 @@ export interface DshExecutorOptions {
   model?: string | null
   /** Extra env for the child, merged over `process.env` (attribution keys win). */
   env?: Record<string, string>
-  /**
-   * Slice BK (I5): USD per million tokens. Absent/zero still records tokens;
-   * only `costUsd` stays 0 so the owner can add prices later without a migration.
-   */
-  pricing?: { inputPerMTok: number; outputPerMTok: number } | null
   /**
    * Slice CC (M8): kill the child once accumulated `step_end` usage exceeds
    * this many tokens (input+output). Absent/null = unlimited.
@@ -610,7 +602,6 @@ interface RunEvent {
 export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecutorFn {
   const dshBin = options.dshBin ?? 'dsh'
   const profile = options.profile ?? 'headless'
-  const pricing = options.pricing ?? null
   const tokenBudget = options.tokenBudget !== undefined && options.tokenBudget !== null
     && options.tokenBudget > 0
     ? options.tokenBudget
@@ -933,19 +924,11 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       if (inputTokens === 0 && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) {
         return undefined
       }
-      // Slice S-BM: host override → built-in catalog → unpriced (null).
-      const price = pricing === null
-        ? priceFor(observedModel)
-        : { ...pricing, cacheReadPerMTok: pricing.inputPerMTok }
-      const costUsd = price === null
-        ? null
-        : costUsdOf(price, { inputTokens, outputTokens, cacheReadTokens })
       return {
         inputTokens,
         outputTokens,
         model: observedModel,
-        priced: price !== null,
-        costUsd,
+        costUsd: null,
         ...cacheReadTokens === 0 ? {} : { cacheReadTokens },
         ...cacheWriteTokens === 0 ? {} : { cacheWriteTokens },
       }
@@ -1168,13 +1151,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               model: {
                 inputTokens: inputDelta,
                 outputTokens: outputDelta,
-                costUsd: costUsdOf(
-                  (pricing === null
-                    ? priceFor(observedModel)
-                    : { ...pricing, cacheReadPerMTok: pricing.inputPerMTok })
-                    ?? { inputPerMTok: 0, cacheReadPerMTok: 0, outputPerMTok: 0 },
-                  { inputTokens: inputDelta, outputTokens: outputDelta, cacheReadTokens: cacheReadDelta },
-                ),
+                costUsd: null,
                 ...cacheReadDelta === 0 ? {} : { cacheReadTokens: cacheReadDelta },
                 ...cacheWriteDelta === 0 ? {} : { cacheWriteTokens: cacheWriteDelta },
               },
