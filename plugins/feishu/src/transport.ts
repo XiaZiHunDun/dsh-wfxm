@@ -133,11 +133,6 @@ export interface FeishuReactionApi {
 }
 
 export interface FeishuClientLike {
-  /**
-   * Generic OpenAPI passthrough (`bot/v3/info` for G1). Optional so fakes and
-   * older tests keep compiling; the real SDK client always has it.
-   */
-  readonly request?: (input: { method: string; url: string }) => Promise<unknown>
   readonly im: {
     readonly v1: {
       readonly message: FeishuMessageApi

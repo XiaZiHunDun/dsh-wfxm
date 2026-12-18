@@ -774,7 +774,7 @@ await check('H2: an oversized payload is rejected before triage', async () => {
     && stored.errorCode === 'content-too-large'
 })
 
-await check('G1: a group message that does not @ the bot is rejected before triage', async () => {
+await check('G1: group chats are out of scope; only p2p is routed', async () => {
   const gateStore = createGatewayStore(join(dir, 'admission-group.sqlite'))
   const gateOwner = gateStore.createActor({ kind: 'owner', displayName: 'Owner' })
   gateStore.bindChannel({ actorId: gateOwner.id, channelId: 'cli_group', externalUserId: 'open_group' })
@@ -785,38 +785,16 @@ await check('G1: a group message that does not @ the bot is rejected before tria
     chatId: 'chat_group',
     ...input,
   })
-  const ignored = await send({
-    msgId: 'evt_group_plain',
-    content: { text: '大家早' },
-    chatType: 'group',
-    mentionsBot: false,
-  })
-  const stored = gateStore.getInbox(ignored.inbox.id)
-  const atBot = await send({
-    msgId: 'evt_group_at',
-    content: { text: '@管家 在吗' },
-    chatType: 'group',
-    mentionsBot: true,
-  })
-  const direct = await send({
-    msgId: 'evt_group_p2p',
-    content: { text: '在吗' },
-    chatType: 'p2p',
-    mentionsBot: false,
-  })
-  const unknown = await send({
-    msgId: 'evt_group_unknown',
-    content: { text: '这条没有 @ 判定' },
-    chatType: 'group',
-    mentionsBot: null,
-  })
-  return ignored.bypassReason === 'group-mention-required'
-    && ignored.target.kind === 'none'
-    && ignored.disposition.action === 'ignore'
-    && ignored.disposition.reason.startsWith('admission:')
+  const group = await send({ msgId: 'evt_group', content: { text: '大家早' }, chatType: 'group' })
+  const stored = gateStore.getInbox(group.inbox.id)
+  const direct = await send({ msgId: 'evt_p2p', content: { text: '在吗' }, chatType: 'p2p' })
+  const unknown = await send({ msgId: 'evt_unknown', content: { text: '这条没有 chat_type' } })
+  return group.bypassReason === 'group-chat-unsupported'
+    && group.target.kind === 'none'
+    && group.disposition.action === 'ignore'
+    && group.disposition.reason.startsWith('admission:')
     && stored.status === 'rejected'
-    && stored.errorCode === 'group-mention-required'
-    && atBot.bypassReason === null && atBot.target.kind === 'orchestrator'
+    && stored.errorCode === 'group-chat-unsupported'
     && direct.bypassReason === null && direct.target.kind === 'orchestrator'
     && unknown.bypassReason === null && unknown.target.kind === 'orchestrator'
 })

@@ -91,7 +91,6 @@ export {
 export type {
   CardActionResponse,
   CardActionResult,
-  FeishuBotInfoClient,
   FeishuChannel,
   FeishuChannelLogger,
   FeishuChannelOptions,
@@ -99,7 +98,7 @@ export type {
   FeishuWsClientLike,
   FeishuWsModule,
 } from './channel.js'
-export { createFeishuChannel, resolveBotOpenId, resolveLarkDomain, toCardActionResponse } from './channel.js'
+export { createFeishuChannel, resolveLarkDomain, toCardActionResponse } from './channel.js'
 export type { FeishuBotConfig, FeishuCredentials } from './credentials.js'
 export {
   DEFAULT_CREDENTIALS_PATH,

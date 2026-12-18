@@ -162,7 +162,7 @@ export type BypassReason =
   | 'unknown-command'
   | 'incident-report'
   | 'channel-not-allowed'
-  | 'group-mention-required'
+  | 'group-chat-unsupported'
   | 'rate-limited'
   | 'content-too-large'
 
@@ -225,10 +225,8 @@ export interface IngestInboundInput {
   kind?: InboxKind
   content: Json
   chatId?: string | null
-  /** G1: channel chat type (`p2p` / `group`); absent = unknown, no @ gate. */
+  /** G1: channel chat type (`p2p` / `group`); absent = unknown, no gate. */
   chatType?: string | null
-  /** G1: `true` / `false` when the channel can tell; `null` = unknown. */
-  mentionsBot?: boolean | null
   topicId?: string | null
   rootMsgId?: string | null
   replyToMsgId?: string | null
@@ -740,7 +738,6 @@ export async function ingestInbound(
       subject: input.externalUserId ?? 'anonymous',
       content: input.content,
       chatType: input.chatType ?? null,
-      mentionsBot: input.mentionsBot ?? null,
       now,
     })
     if (gate !== undefined && !gate.admit) {
@@ -892,7 +889,6 @@ export async function ingestInbound(
     subject: resolved.actor.id,
     content: input.content,
     chatType: input.chatType ?? null,
-    mentionsBot: input.mentionsBot ?? null,
     now,
   })
   if (gate !== undefined && !gate.admit) {

@@ -26,7 +26,6 @@ import {
   normalizeFeishuMessageEvent,
   outboundText,
   resolveLarkDomain,
-  resolveBotOpenId,
   safeAttachmentName,
   stageAttachments,
   feishuFileType,
@@ -139,42 +138,15 @@ await check('defaultChannelId fills a missing app_id', () => {
   return normalized !== null && normalized.channelId === 'cli_fallback'
 })
 
-await check('G1: chat_type / @bot are normalized (p2p, group, @all, unknown identity)', () => {
-  const p2p = normalizeFeishuMessageEvent(makeTextEvent(), { botOpenId: 'ou_bot' })
-  const plain = makeTextEvent({ message: { chat_type: 'group' } })
-  const groupPlain = normalizeFeishuMessageEvent(plain, { botOpenId: 'ou_bot' })
-  const atBot = makeTextEvent({
-    message: {
-      chat_type: 'group',
-      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: '管家' }],
-    },
-  })
-  const groupAtBot = normalizeFeishuMessageEvent(atBot, { botOpenId: 'ou_bot' })
-  const atOthers = makeTextEvent({
-    message: {
-      chat_type: 'group',
-      mentions: [
-        { key: '@_all', id: {}, name: '所有人' },
-        { key: '@_user_2', id: { open_id: 'ou_other' }, name: '张三' },
-      ],
-    },
-  })
-  const groupAtOthers = normalizeFeishuMessageEvent(atOthers, { botOpenId: 'ou_bot' })
-  const unknown = normalizeFeishuMessageEvent(plain)
-  return p2p !== null && p2p.chatType === 'p2p' && p2p.mentionsBot === false
-    && groupPlain !== null && groupPlain.chatType === 'group' && groupPlain.mentionsBot === false
-    && groupAtBot !== null && groupAtBot.mentionsBot === true
-    && groupAtOthers !== null && groupAtOthers.mentionsBot === false
-    && unknown !== null && unknown.chatType === 'group' && unknown.mentionsBot === null
-})
-
-await check('G1: bot identity comes from bot/v3/info and degrades to null', async () => {
-  const ok = await resolveBotOpenId({ request: async () => ({ code: 0, bot: { open_id: 'ou_bot' } }) })
-  const wrapped = await resolveBotOpenId({ request: async () => ({ data: { bot: { open_id: 'ou_bot2' } } }) })
-  const empty = await resolveBotOpenId({ request: async () => ({ code: 0, bot: {} }) })
-  const failed = await resolveBotOpenId({ request: async () => { throw new Error('boom') } })
-  const absent = await resolveBotOpenId({})
-  return ok === 'ou_bot' && wrapped === 'ou_bot2' && empty === null && failed === null && absent === null
+await check('G1: chat_type is normalized; group chats are out of scope downstream', () => {
+  const p2p = normalizeFeishuMessageEvent(makeTextEvent())
+  const group = normalizeFeishuMessageEvent(makeTextEvent({ message: { chat_type: 'group' } }))
+  const noType = makeTextEvent()
+  delete noType.event.message.chat_type
+  const unknown = normalizeFeishuMessageEvent(noType)
+  return p2p !== null && p2p.chatType === 'p2p'
+    && group !== null && group.chatType === 'group'
+    && unknown !== null && unknown.chatType === null
 })
 
 // -- segmentation -----------------------------------------------------------------
