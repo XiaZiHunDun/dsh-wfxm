@@ -35,6 +35,7 @@ import {
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
 import { buildDecisionPromptTrace, type ConversationTurn } from './prompt.js'
+import { collectMaterials, MAX_MATERIALS } from './materials.js'
 import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
 import { FRONT_DESK_QUERY_TOOLS, queryToolLabel, queryToolTimeout, validateQueryArgs } from './query-tools.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
@@ -1679,12 +1680,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    // Slice S-BA (docs/33 G3): 附件路径在多轮之后仍需可见。清单从宿主已经给的
+    // 历史里抽（不新表、不新端口）；多取一条，让「超过 3 条」能留下裁剪痕迹。
+    const materials = collectMaterials(history ?? [], MAX_MATERIALS + 1)
     // Slice S-B: 上下文由 ContextPack 装配，被裁掉的块记在 outcome note 里。
     const trace = buildDecisionPromptTrace({
       text: promptText,
       projectName: result.project?.name ?? null,
       projectId: result.project?.projectId ?? null,
       liveTasks,
+      materials,
       receipt: latestReceiptOn(tasks, thread.id),
       pendingAck: pendingAck ?? null,
       facts,

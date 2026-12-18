@@ -81,6 +81,7 @@ const {
   createOrchestratorForeground,
   createSdkDecisionRunner,
   composePromptStamp,
+  collectMaterials,
   decisionReason,
   defaultPatchPath,
   defaultSdkPatchPath,
@@ -1813,6 +1814,61 @@ await check('SB: the last failed receipt reaches the prompt with its task number
     && prompt.includes('/var 权限不足')
     // 失败码不再以 `error:` 证据形式重复出现。
     && !prompt.includes('error:executor-permission-denied')
+})
+
+await check('SB: thread materials are pulled from attachment lines, newest first', () => {
+  const turns = [
+    { role: 'user', text: '[文件附件] 旧报表.xlsx（10 字节），本地路径：/tmp/old.xlsx\n看下这份' },
+    { role: 'assistant', text: '收到' },
+    { role: 'user', text: '[图片附件] 截图.png，本地路径：/tmp/shot.png（可用 read_image 查看）' },
+    { role: 'user', text: '[文件附件] 周报.pdf（1.2 MB），本地路径：/tmp/周报.pdf\n[文件附件] 旧报表.xlsx，本地路径：/tmp/old.xlsx' },
+  ]
+  const found = collectMaterials(turns)
+  return found.length === 3
+    && found[0].path === '/tmp/周报.pdf' && found[0].kind === '文件' && found[0].name === '周报.pdf'
+    && found[1].path === '/tmp/old.xlsx'
+    // 旧报表在最新一条里再出现时只保留一次（按路径去重）。
+    && found.filter((item) => item.path === '/tmp/old.xlsx').length === 1
+    && found[found.length - 1].path === '/tmp/shot.png'
+})
+
+await check('SB: materials reach the prompt, capped at three, and the extra is traced', () => {
+  const materials = Array.from({ length: 4 }, (_, index) => ({
+    kind: '文件',
+    name: `m-${index}.pdf`,
+    path: `/tmp/m-${index}.pdf`,
+  }))
+  const trace = buildDecisionPromptTrace({ text: '刚才那个文件呢', materials })
+  const lines = trace.prompt.split('\n').filter((line) => line.startsWith('- [文件]'))
+  return trace.prompt.includes('本线程材料：')
+    && lines.length === 3
+    && trace.prompt.includes('- [文件] m-0.pdf（本地路径：/tmp/m-0.pdf）')
+    && !trace.prompt.includes('m-3.pdf')
+    && trace.trimmed.includes('materials')
+})
+
+await check('SB: a thread without materials renders no material line', () => {
+  const prompt = buildDecisionPrompt({ text: '你好' })
+  return !prompt.includes('本线程材料')
+})
+
+await check('SB: an attachment from an earlier turn is usable without re-sending it', async () => {
+  const prompts = []
+  const { host } = makeHost({
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"好的"}'
+    },
+  })
+  await pair(host)
+  await say(host, '[文件附件] 周报.pdf（1.2 MB），本地路径：/tmp/wfxm/周报.pdf\n先存着')
+  await say(host, '刚才那个文件再总结一下')
+  host.close()
+  const prompt = prompts[prompts.length - 1] ?? ''
+  return prompts.length === 2
+    && prompt.includes('本线程材料：')
+    && prompt.includes('周报.pdf')
+    && prompt.includes('/tmp/wfxm/周报.pdf')
 })
 
 await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {

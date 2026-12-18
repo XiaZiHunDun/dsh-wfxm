@@ -26,8 +26,10 @@ import {
   type ReceiptView,
 } from './context-pack.js'
 import { stablePrefixLines } from './prompt-prefix.js'
+import type { ThreadMaterialView } from './materials.js'
 
 export type { ConversationTurn, LiveTaskView, MemoryFactView, ReceiptView } from './context-pack.js'
+export type { ThreadMaterialView } from './materials.js'
 
 /** @deprecated Slice CA: 提醒列表不再注入提示词，仅为兼容旧调用保留。 */
 export interface ReminderPromptItem {
@@ -49,6 +51,11 @@ export interface DecisionContextInput {
    * pack keeps two: one task can no longer answer "那两个任务哪个好了".
    */
   liveTasks?: readonly LiveTaskView[]
+  /**
+   * Slice S-BA (docs/33 G3): 本线程最近用过的附件（新到旧），由宿主给的对话
+   * 历史抽出；没有材料时不渲染，也不占行。
+   */
+  materials?: readonly ThreadMaterialView[] | null
   /** The last receipt this thread received, if any (docs/33 G6). */
   receipt?: ReceiptView | null
   /** The previous turn's `ack` the owner never confirmed (docs/33 G5). */
@@ -150,6 +157,7 @@ export function buildDecisionPromptTrace(context: DecisionContextInput): Decisio
     projectName: context.projectName ?? null,
     projectId: context.projectId ?? null,
     liveTasks: context.liveTasks ?? [],
+    materials: context.materials ?? [],
     receipt: context.receipt ?? null,
     pendingAck: context.pendingAck ?? null,
     facts: context.facts ?? [],

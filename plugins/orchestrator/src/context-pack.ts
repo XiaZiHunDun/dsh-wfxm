@@ -9,13 +9,14 @@
  *
  * The pack makes the context explicit and bounded:
  *
- * - **blocks** — project, live tasks (≤2), last task receipt, pending ack,
- *   memory facts (≤5, docs/33 §4.5), history, plus the clock line. Order is
- *   fixed, budgets are declared below.
+ * - **blocks** — project, live tasks (≤2), thread materials (≤3, Slice S-BA /
+ *   docs/33 G3), last task receipt, pending ack, memory facts (≤5, docs/33
+ *   §4.5), history, plus the clock line. Order is fixed, budgets are declared
+ *   below.
  * - **trimming** — item caps are applied while drafting; when the whole pack
  *   still exceeds `CONTEXT_PACK_BUDGET`, blocks are shrunk in `TRIM_ORDER`
- *   (facts first, then history, receipt, live tasks, pending). The clock and
- *   the project are never trimmed.
+ *   (facts first, then history, receipt, materials, live tasks, pending). The
+ *   clock and the project are never trimmed.
  * - **trace** — every block that lost content is returned in `trimmed`, so the
  *   outcome can carry `context:trimmed:<block>` and the audit can explain why
  *   the model forgot something (docs/33 §4.4 "裁剪必须留痕").
@@ -24,7 +25,15 @@
  * caller passes `timeLine`). That keeps the prefix/tail split testable.
  */
 
-export type ContextBlockId = 'facts' | 'history' | 'receipt' | 'live-tasks' | 'pending'
+import {
+  MAX_MATERIAL_NAME,
+  MAX_MATERIAL_PATH,
+  MAX_MATERIALS,
+  MATERIALS_BUDGET,
+  type ThreadMaterialView,
+} from './materials.js'
+
+export type ContextBlockId = 'facts' | 'history' | 'receipt' | 'materials' | 'live-tasks' | 'pending'
 
 export interface ConversationTurn {
   role: 'user' | 'assistant'
@@ -76,6 +85,8 @@ export interface ContextPackInput {
   /** Resolved project id; only its short form is shown. */
   projectId?: string | null
   liveTasks?: readonly LiveTaskView[]
+  /** 本线程最近用过的附件（Slice S-BA / docs/33 G3），新到旧。 */
+  materials?: readonly ThreadMaterialView[] | null
   receipt?: ReceiptView | null
   /** The previous turn's `ack` text, when it was never confirmed. */
   pendingAck?: string | null
@@ -87,7 +98,7 @@ export interface ContextPackInput {
 }
 
 export interface ContextPack {
-  /** Tail lines: project → live tasks → receipt → pending → facts → clock → history. */
+  /** Tail lines: project → live tasks → materials → receipt → pending → facts → clock → history. */
   lines: string[]
   /** Blocks that lost content, in `TRIM_ORDER`. */
   trimmed: ContextBlockId[]
@@ -97,7 +108,14 @@ export interface ContextPack {
 export const CONTEXT_PACK_BUDGET = 1_800
 
 /** 1 = first to shrink when the pack is over budget. */
-export const TRIM_ORDER: readonly ContextBlockId[] = ['facts', 'history', 'receipt', 'live-tasks', 'pending']
+export const TRIM_ORDER: readonly ContextBlockId[] = [
+  'facts',
+  'history',
+  'receipt',
+  'materials',
+  'live-tasks',
+  'pending',
+]
 
 export const MAX_LIVE_TASKS = 2
 export const MAX_LIVE_TASK_INTENT = 60
@@ -153,6 +171,7 @@ const RECEIPT_OUTCOME_TEXT: Record<ReceiptOutcomeView, string> = {
 interface Draft {
   project: string
   liveTasks: LiveTaskView[]
+  materials: ThreadMaterialView[]
   receipt: ReceiptDraft | null
   pending: string | null
   facts: MemoryFactView[]
@@ -178,6 +197,36 @@ function factLine(fact: MemoryFactView): string {
   const at = fact.at?.trim() ?? ''
   const suffix = at === '' ? '' : `，${at}`
   return `- ${clip(fact.text, MAX_MEMORY_FACT_CHARS)}（来源：${clip(fact.source, MAX_MEMORY_SOURCE_CHARS)}${suffix}）`
+}
+
+/** `- [文件] a8-test.md（本地路径：/p/a.md）` (docs/33 §4.4 线程材料). */
+function materialLine(material: ThreadMaterialView): string {
+  return `- [${clip(material.kind, 8)}] ${clip(material.name, MAX_MATERIAL_NAME)}`
+    + `（本地路径：${clip(material.path, MAX_MATERIAL_PATH)}）`
+}
+
+/** ≤3 条、块预算 `MATERIALS_BUDGET`；超出从最旧的一条开始丢并留痕。 */
+function pickMaterials(
+  input: readonly ThreadMaterialView[] | null | undefined,
+  over: () => void,
+): ThreadMaterialView[] {
+  const kept: ThreadMaterialView[] = []
+  let used = 0
+  for (const material of input ?? []) {
+    if (material.path.trim() === '') continue
+    if (kept.length === MAX_MATERIALS) {
+      over()
+      break
+    }
+    const line = materialLine(material)
+    if (kept.length > 0 && used + line.length + 1 > MATERIALS_BUDGET) {
+      over()
+      break
+    }
+    kept.push(material)
+    used += line.length + 1
+  }
+  return kept
 }
 
 /** `最近任务回执：[#短号 ]结果（原因：code）：摘要（证据：…）`。 */
@@ -227,6 +276,9 @@ function render(draft: Draft): string[] {
   } else {
     lines.push('同线程进行中的任务：', ...draft.liveTasks.map(liveTaskLine))
   }
+  if (draft.materials.length > 0) {
+    lines.push('本线程材料：', ...draft.materials.map(materialLine))
+  }
   if (draft.receipt !== null) lines.push(receiptLine(draft.receipt))
   if (draft.pending !== null) lines.push(`上一轮已答复待确认：${draft.pending}`)
   lines.push(...(draft.facts.length === 0 ? [NO_MEMORY_LINE] : ['记忆事实：', ...draft.facts.map(factLine)]))
@@ -261,6 +313,8 @@ function canShrink(draft: Draft, block: ContextBlockId): boolean {
       return draft.history.length > 0
     case 'receipt':
       return draft.receipt !== null
+    case 'materials':
+      return draft.materials.length > 0
     case 'live-tasks':
       return draft.liveTasks.length > 0
     case 'pending':
@@ -284,6 +338,10 @@ function shrink(draft: Draft, block: ContextBlockId): void {
       if (draft.receipt === null) return
       if (draft.receipt.refs.length > 0) draft.receipt.refs.pop()
       else draft.receipt = null
+      return
+    case 'materials':
+      // Newest first, so the tail is the oldest material.
+      draft.materials.pop()
       return
     case 'live-tasks':
       draft.liveTasks.pop()
@@ -333,6 +391,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     project: projectLine(input),
     // Only the cap applies here; the overflow was already recorded above.
     liveTasks: liveTasks.slice(0, MAX_LIVE_TASKS),
+    materials: pickMaterials(input.materials, () => trimmed.add('materials')),
     receipt:
       input.receipt === null || input.receipt === undefined
         ? null

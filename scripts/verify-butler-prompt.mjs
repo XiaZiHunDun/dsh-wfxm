@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Butler prompt contract (docs/33 §4.4 / §4.5, slices S-B / S-E).
+ * Butler prompt contract (docs/33 §4.4 / §4.5, slices S-B / S-E / S-BA).
  *
  * The orchestrator suites assert *parts* of the decision prompt (this label is
  * present, this fact is clipped). None of them pins the assembled tail: block
@@ -42,6 +42,7 @@ function check(name, fn) {
 const LABELS = {
   project: '项目：',
   liveTasks: '同线程进行中的任务：',
+  materials: '本线程材料：',
   receipt: '最近任务回执：',
   pending: '上一轮已答复待确认：',
   facts: '记忆事实：',
@@ -88,7 +89,7 @@ check('prompt: 空上下文按 项目 → 任务 → 记忆 → 时间 → 消�
 })
 
 // ---- 2) 全量上下文：块顺序 + 每块上限 --------------------------------------------------
-check('prompt: 全量上下文块序为 项目/任务/回执/待确认/记忆/时间/历史/消息/票据', () => {
+check('prompt: 全量上下文块序为 项目/任务/材料/回执/待确认/记忆/时间/历史/消息/票据', () => {
   const { prompt, trimmed } = buildDecisionPromptTrace({
     text: '那两个任务哪个好了',
     projectName: '日报工具',
@@ -97,6 +98,10 @@ check('prompt: 全量上下文块序为 项目/任务/回执/待确认/记忆/�
       { id: 't_1', status: 'running', intent: '整理邮件' },
       { id: 't_2', status: 'waiting_input', intent: '生成日报' },
       { id: 't_3', status: 'queued', intent: '归档附件' },
+    ],
+    materials: [
+      { kind: '文件', name: '周报.pdf', path: '/tmp/wfxm/周报.pdf' },
+      { kind: '图片', name: 'shot.png', path: '/tmp/wfxm/shot.png' },
     ],
     receipt: { summary: '日报已生成', evidenceRefs: ['ref_1', 'ref_2', 'ref_3', 'ref_4'] },
     pendingAck: '我先把日报跑起来？',
@@ -108,8 +113,9 @@ check('prompt: 全量上下文块序为 项目/任务/回执/待确认/记忆/�
     now: NOW,
   })
   const at = positions(prompt)
-  return ordered(at, ['project', 'liveTasks', 'receipt', 'pending', 'facts', 'clock', 'history', 'message', 'ticket'])
+  return ordered(at, ['project', 'liveTasks', 'materials', 'receipt', 'pending', 'facts', 'clock', 'history', 'message', 'ticket'])
     && countPrefix(prompt.split('\n'), '- #') === 2
+    && countPrefix(prompt.split('\n'), '- [') === 2
     && countPrefix(prompt.split('\n'), '- 事实') === 5
     && countPrefix(prompt.split('\n'), '用户：') + countPrefix(prompt.split('\n'), '助手：') === 8
     && trimmed.includes('live-tasks') && trimmed.includes('receipt')
@@ -126,6 +132,10 @@ check('prompt: 超预算时从记忆事实开始裁，且最终长度 ≤ 1800',
       { id: 't_1', status: 'running', intent: '整理邮件' },
       { id: 't_2', status: 'waiting_input', intent: '生成日报' },
     ],
+    materials: [
+      { kind: '文件', name: '周报.pdf', path: '/tmp/wfxm/周报.pdf' },
+      { kind: '文件', name: '月报.pdf', path: '/tmp/wfxm/月报.pdf' },
+    ],
     receipt: { summary: longText('回执'), evidenceRefs: ['ref_1', 'ref_2', 'ref_3'] },
     pendingAck: longText('待确认'),
     facts: [1, 2, 3, 4, 5].map((index) => ({ text: longText(`事实 ${index}`), source: `preference:fact${index}` })),
@@ -134,7 +144,7 @@ check('prompt: 超预算时从记忆事实开始裁，且最终长度 ≤ 1800',
   }
   const pack = buildContextPack(input)
   const { trimmed } = buildDecisionPromptTrace({ ...input, text: '继续', now: NOW })
-  const order = ['facts', 'history', 'receipt', 'live-tasks', 'pending']
+  const order = ['facts', 'history', 'receipt', 'materials', 'live-tasks', 'pending']
   return pack.trimmed[0] === 'facts'
     && pack.trimmed.every((block) => order.includes(block))
     && pack.trimmed.every((block, index) => index === 0 || order.indexOf(block) >= order.indexOf(pack.trimmed[index - 1]))
@@ -208,7 +218,32 @@ check('pack: 全部块都裁到空仍超预算时安全返回', () => {
   return pack.lines.length > 0 && pack.lines[0].startsWith('项目：')
 })
 
-// ---- 8) S-AK/S-AM/S-AN/S-AP: L3 首轮发现的路由口径 ------------------------------------
+// ---- 8) 线程材料：≤3 条、位置在任务与回执之间、无材料不占行 ----------------------------
+check('prompt: 线程材料最多 3 条，位于任务与回执之间，无材料不占行', () => {
+  const materials = Array.from({ length: 4 }, (_, index) => ({
+    kind: '文件',
+    name: `m-${index}.pdf`,
+    path: `/tmp/wfxm/m-${index}.pdf`,
+  }))
+  const full = buildDecisionPromptTrace({
+    text: '刚才那个文件呢',
+    materials,
+    liveTasks: [{ id: 't_1', status: 'running', intent: '整理邮件' }],
+    receipt: { summary: '日报已生成' },
+    now: NOW,
+  })
+  const at = positions(full.prompt)
+  const lines = full.prompt.split('\n').filter((line) => line.startsWith('- ['))
+  const bare = buildDecisionPromptTrace({ text: '你好', now: NOW })
+  return ordered(at, ['liveTasks', 'materials', 'receipt'])
+    && lines.length === 3
+    && lines[0] === '- [文件] m-0.pdf（本地路径：/tmp/wfxm/m-0.pdf）'
+    && !full.prompt.includes('m-3.pdf')
+    && full.trimmed.includes('materials')
+    && !bare.prompt.includes(LABELS.materials)
+})
+
+// ---- 9) S-AK/S-AM/S-AN/S-AP: L3 首轮发现的路由口径 ------------------------------------
 check('prompt: 原则直答、天气交任务层、取消先问、无工具建议、清单直答（S-AK/S-AM/S-AN/S-AP）', () => {
   const rules = decisionRuleLines(true).join('\n')
   const query = queryToolLines().join('\n')
