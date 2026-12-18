@@ -28,6 +28,13 @@
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { DeepSeekHarness } from '@deepseek-ai/dsh-sdk-client'
+import {
+  asModelFailure,
+  classifyModelFailure,
+  classifyTurnFailure,
+  modelFailureError,
+  type TurnEventLike,
+} from './model-errors.js'
 import type { DecisionRunner } from './runner.js'
 
 /** One resident runtime that answers turns until it is closed. */
@@ -85,7 +92,13 @@ export function defaultSdkPatchPath(): string {
 
 /** The slice of `HarnessSession` the resident turn drives. */
 export interface ThreadSessionLike {
-  run(input: string): Promise<{ finalResponse: string }>
+  run(input: string): Promise<{ finalResponse: string; events?: readonly TurnEventLike[] }>
+}
+
+/** One thread turn: the model text plus the events needed to explain a failure. */
+export interface ThreadTurnResult {
+  text: string
+  events: readonly TurnEventLike[]
 }
 
 /** The slice of `DeepSeekHarness` needed for one session per thread. */
@@ -112,14 +125,30 @@ export async function runOnThreadSession(
   key: string,
   prompt: string,
 ): Promise<string> {
+  return (await runOnThreadSessionWithEvents(harness, sessions, key, prompt)).text
+}
+
+/**
+ * 与 `runOnThreadSession` 同一逻辑，但把本轮 `session.event` 一并带出：
+ * 模型的失败原因在 `turn/end → reason.kind='error'` 里，而不是异常文本里。
+ */
+export async function runOnThreadSessionWithEvents(
+  harness: ThreadSessionHarness,
+  sessions: Map<string, ThreadSessionLike>,
+  key: string,
+  prompt: string,
+): Promise<ThreadTurnResult> {
   const cached = sessions.get(key)
-  if (cached !== undefined) return (await cached.run(prompt)).finalResponse
+  if (cached !== undefined) {
+    const result = await cached.run(prompt)
+    return { text: result.finalResponse, events: result.events ?? [] }
+  }
 
   const created = harness.session(key === '' ? undefined : key)
   try {
     const result = await created.run(prompt)
     sessions.set(key, created)
-    return result.finalResponse
+    return { text: result.finalResponse, events: result.events ?? [] }
   } catch (error) {
     // Only the persisted-session collision is recoverable; every other error
     // must reach the decision runner so it can discard the poisoned runtime.
@@ -134,7 +163,7 @@ export async function runOnThreadSession(
     }
     const result = await restored.run(prompt)
     sessions.set(key, restored)
-    return result.finalResponse
+    return { text: result.finalResponse, events: result.events ?? [] }
   }
 }
 
@@ -175,7 +204,19 @@ export function createDshSdkTurn(options: DshSdkTurnOptions = {}): ResidentTurn 
 
     async ask(prompt, sessionKey) {
       if (harness === null) throw new Error('front-desk SDK runtime is not started')
-      return runOnThreadSession(harness, sessions, sessionKey ?? '', prompt)
+      const result = await runOnThreadSessionWithEvents(harness, sessions, sessionKey ?? '', prompt)
+      if (result.text.trim() === '') {
+        // An empty turn is the model failure itself: read the structured
+        // `LlmFailure` from this turn before the runtime is discarded.
+        const failure = classifyTurnFailure(result.events) ?? {
+          kind: 'model-empty' as const,
+          code: null,
+          status: null,
+          message: 'front-desk decision returned no text',
+        }
+        throw modelFailureError(failure)
+      }
+      return result.text
     },
 
     async close() {
@@ -248,7 +289,13 @@ export function createSdkDecisionRunner(options: SdkDecisionRunnerOptions): SdkD
       // A failed or timed-out turn cannot be cancelled, so the session is
       // poisoned: drop the child and let the next message boot a clean one.
       await discard(error instanceof Error ? error.message : String(error))
-      throw error
+      // Slice S-AY: keep the failure explainable. A classified error travels
+      // as-is; a plain timeout/transport message is classified once here.
+      if (asModelFailure(error) !== null) throw error
+      const failure = classifyModelFailure({
+        message: error instanceof Error ? error.message : String(error),
+      })
+      throw failure === null ? error : modelFailureError(failure)
     }
   }
 

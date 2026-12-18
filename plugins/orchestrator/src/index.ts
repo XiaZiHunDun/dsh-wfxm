@@ -144,6 +144,18 @@ export {
   matchQuickRequest,
   parseQuickRequest,
 } from './quick-answer.js'
+export type { ModelFailure, ModelFailureInput, ModelFailureKind, TurnEventLike } from './model-errors.js'
+export {
+  MODEL_FAILURE_KINDS,
+  MODEL_FAILURE_REPLIES,
+  ModelFailureError,
+  asModelFailure,
+  classifyModelFailure,
+  classifyTurnFailure,
+  modelFailureError,
+  modelFailureOf,
+  modelFailureReply,
+} from './model-errors.js'
 export type { DecisionRunner, DshDecisionRunnerOptions } from './runner.js'
 export {
   DEFAULT_KILL_GRACE_MS,
@@ -186,6 +198,7 @@ export type {
   SdkDecisionRunnerOptions,
   ThreadSessionHarness,
   ThreadSessionLike,
+  ThreadTurnResult,
 } from './sdk-runner.js'
 export {
   DEFAULT_SDK_PROFILE,
@@ -194,4 +207,5 @@ export {
   createSdkDecisionRunner,
   defaultSdkPatchPath,
   runOnThreadSession,
+  runOnThreadSessionWithEvents,
 } from './sdk-runner.js'

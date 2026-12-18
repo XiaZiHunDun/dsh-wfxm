@@ -58,6 +58,13 @@
   真机 `request/header` 复核 `tools=[]`。启动即 `warm()`，用户不付装配费；超时/失败**丢弃子进程**，不复用被污染的会话。
 - 提示六块本片只装第 1/2 块（身份与边界、治理硬约束）的压缩版 + 最小上下文（项目名、同线程活任务），
   块 3–6 待 `chat`/`task` preset 与装配器落地；**决策失败降级规则前台并在 `route_decisions` 留 `orchestrator-fallback:`**。
+- **切片 S-AY（2026-12-18）把模型故障说清**：决策抛错先经 `model-errors.ts` 归一成
+  `model-quota / model-auth / model-rate-limited / model-overloaded / model-timeout /
+  model-unavailable / model-empty / model-error`。命中时回执直接说原因与下一步（如「额度已用尽，
+  请充值或升级后重发」），`route_decisions.reason` 只写 `orchestrator-fallback: model-<kind>`；
+  未命中（解析、策略、端口错误）仍走 `DEGRADED_REPLY` 与 `decision-failed: …`，不把模型故障
+  伪装成用户没说清。SDK 轮从 `turn/end → reason.kind='error'` 的 `LlmFailure` 取 code/status，
+  空文本且无错误事件归 `model-empty`；健康告警按 `model-*` 计数补发一次 owner 通知。
 - **切片 BV（2026-12-01）已接上第一批工具**：专用 `sdk` profile 挂 `@dsh-wfxm/tasks`，只注册 `task_submit` / `task_status`，
   并把声明风险上限钉在 **R1**（`DSH_WFXM_TASK_TOOL_ONLY` / `DSH_WFXM_TASK_TOOL_MAX_RISK`）。模型先调 `task_submit` 拿 id，
   再输出 `{"action":"task","taskId":...}`；宿主用 `adoptTask` 补 `originMsgId`/`correlationId`、绑定线程、做确定性风险升级，

@@ -23,6 +23,10 @@ import { drainNotifications } from './lib/notify-spool.mjs'
 import { defaultDataDir } from './lib/paths.mjs'
 
 export const DEFAULT_COOLDOWN_MS = 30 * 60_000
+export const DEFAULT_MODEL_WINDOW_MS = 10 * 60_000
+export const DEFAULT_MODEL_THRESHOLD = 3
+/** 前台模型失败在 `route_decisions.reason` 里的稳定前缀（切片 S-AY）。 */
+export const MODEL_REASON_PREFIX = 'orchestrator-fallback: model-'
 const UNIT = 'dsh-wfxm'
 
 export function buildText(state, target = hostname(), now = new Date()) {
@@ -30,6 +34,31 @@ export function buildText(state, target = hostname(), now = new Date()) {
     `[服务告警] ${UNIT} 当前状态：${state}（${target}）`,
     `时间：${now.toISOString()}`,
     `请检查：journalctl -u ${UNIT} -n 50 --no-pager`,
+  ].join('\n')
+}
+
+/**
+ * Slice S-AY: the model-quota incident left the owner with no signal — the
+ * service stayed active while every decision turn failed. The message names
+ * the window, the count, the stable codes and how to see the raw rows.
+ */
+export function buildModelText(
+  summary,
+  target = hostname(),
+  now = new Date(),
+  windowMs = DEFAULT_MODEL_WINDOW_MS,
+  threshold = DEFAULT_MODEL_THRESHOLD,
+) {
+  const minutes = Math.max(1, Math.round(windowMs / 60_000))
+  const kinds = Object.entries(summary.kinds ?? {})
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 4)
+    .map(([kind, count]) => `${kind} ×${count}`)
+  return [
+    `[模型告警] 最近 ${minutes} 分钟前台模型失败 ${summary.total} 次（阈值 ${threshold}，${target}）`,
+    `分布：${kinds.length === 0 ? '未分类' : kinds.join('、')}`,
+    `时间：${now.toISOString()}`,
+    '请检查：模型配额 / 凭据 / 上游状态；明细见 route_decisions.reason 以 `orchestrator-fallback: model-` 开头',
   ].join('\n')
 }
 
@@ -92,6 +121,85 @@ export async function runHealthAlert(deps) {
   await deps.send(buildText(state, deps.target, new Date(nowMs)), chatId)
   writeState(deps.statePath, { state, sentAtMs: nowMs })
   return { status: 'sent', sent: true }
+}
+
+/** `orchestrator-fallback: model-quota` → `model-quota`; suffix after `;` is extra audit. */
+export function modelFailureKind(reason) {
+  const head = String(reason).split(';')[0].trim()
+  const match = head.match(/^orchestrator-fallback:\s*(model-[a-z-]+)$/)
+  return match === null ? 'model-error' : match[1]
+}
+
+/**
+ * Read-only count over `route_decisions` in `[sinceIso, untilIso]`.
+ * Returns `null` when the DB is missing/unreadable so the caller can say so
+ * instead of treating "cannot read" as "no failures".
+ */
+export function countModelFailures(dbPath, { sinceIso, untilIso }) {
+  if (!existsSync(dbPath)) return null
+  try {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const rows = db.prepare(
+        `SELECT reason, COUNT(*) AS n FROM route_decisions
+          WHERE reason LIKE ?
+            AND created_at >= ? AND created_at <= ?
+          GROUP BY reason`,
+      ).all(`${MODEL_REASON_PREFIX}%`, sinceIso, untilIso)
+      const kinds = {}
+      let total = 0
+      for (const row of rows) {
+        const kind = modelFailureKind(row.reason)
+        const count = Number(row.n) || 0
+        total += count
+        kinds[kind] = (kinds[kind] ?? 0) + count
+      }
+      return { total, kinds }
+    } finally {
+      db.close()
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Slice S-AY: one message when the model keeps failing while the service is
+ * alive. Same cooldown contract as the service alert, but its own state file so
+ * a crash alert cannot silence a quota alert.
+ */
+export async function runModelAlert(deps) {
+  const nowMs = deps.nowMs ?? Date.now()
+  const windowMs = deps.windowMs ?? DEFAULT_MODEL_WINDOW_MS
+  const threshold = deps.threshold ?? DEFAULT_MODEL_THRESHOLD
+  const summary = deps.countFailures({
+    sinceIso: new Date(nowMs - windowMs).toISOString(),
+    untilIso: new Date(nowMs).toISOString(),
+  })
+  if (summary === null) return { status: 'no-db', sent: false, count: 0 }
+  if (summary.total < threshold) {
+    return { status: 'below-threshold', sent: false, count: summary.total }
+  }
+
+  const previous = readState(deps.statePath)
+  if (previous !== null && !shouldSend(previous, nowMs, deps.cooldownMs)) {
+    return { status: 'cooldown', sent: false, count: summary.total }
+  }
+
+  const chatId = deps.loadChatId()
+  if (chatId === null) return { status: 'no-chat', sent: false, count: summary.total }
+
+  await deps.send(
+    buildModelText(summary, deps.target, new Date(nowMs), windowMs, threshold),
+    chatId,
+  )
+  writeState(deps.statePath, {
+    state: 'model-failures',
+    sentAtMs: nowMs,
+    count: summary.total,
+  })
+  return { status: 'sent', sent: true, count: summary.total }
 }
 
 function systemctlIsActive() {
@@ -163,6 +271,9 @@ async function sendFeishu(text, chatId, env = process.env) {
 async function main() {
   const dataDir = defaultDataDir({ env: process.env })
   const cooldownMinutes = Number(process.env.DSH_WFXM_HEALTH_ALERT_MINUTES ?? '30')
+  const cooldownMs = Number.isFinite(cooldownMinutes) ? cooldownMinutes * 60_000 : DEFAULT_COOLDOWN_MS
+  const modelWindowMinutes = Number(process.env.DSH_WFXM_MODEL_ALERT_MINUTES ?? '10')
+  const modelThreshold = Number(process.env.DSH_WFXM_MODEL_ALERT_THRESHOLD ?? '3')
   const loadChatId = () => process.env.DSH_WFXM_HEALTH_CHAT_ID ?? readChatId(join(dataDir, 'ops.sqlite'))
   const send = (text, chatId) => sendFeishu(text, chatId)
 
@@ -180,12 +291,30 @@ async function main() {
   const result = await runHealthAlert({
     checkService: () => serviceIsActive(dataDir),
     statePath: process.env.DSH_WFXM_HEALTH_STATE ?? join(dataDir, 'health-alert.state'),
-    cooldownMs: Number.isFinite(cooldownMinutes) ? cooldownMinutes * 60_000 : DEFAULT_COOLDOWN_MS,
+    cooldownMs,
     target: hostname(),
     loadChatId,
     send,
   })
   console.log(`health-alert: ${result.status}`)
+
+  // Slice S-AY：服务活着但模型一直失败时，上面那条不会响；这里按失败条数补一次。
+  if (result.status === 'healthy') {
+    const model = await runModelAlert({
+      countFailures: ({ sinceIso, untilIso }) =>
+        countModelFailures(join(dataDir, 'ops.sqlite'), { sinceIso, untilIso }),
+      statePath: process.env.DSH_WFXM_MODEL_ALERT_STATE ?? join(dataDir, 'model-alert.state'),
+      windowMs: Number.isFinite(modelWindowMinutes)
+        ? modelWindowMinutes * 60_000
+        : DEFAULT_MODEL_WINDOW_MS,
+      threshold: Number.isFinite(modelThreshold) ? modelThreshold : DEFAULT_MODEL_THRESHOLD,
+      cooldownMs,
+      target: hostname(),
+      loadChatId,
+      send,
+    })
+    console.log(`health-alert: model ${model.status}（${model.count} 次）`)
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

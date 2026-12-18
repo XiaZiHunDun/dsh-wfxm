@@ -67,6 +67,12 @@ const {
   buildDecisionPromptTrace,
   buildQuerySecondHopPrompt,
   buildStablePrefixHash,
+  asModelFailure,
+  classifyModelFailure,
+  classifyTurnFailure,
+  modelFailureError,
+  modelFailureOf,
+  modelFailureReply,
   plainTextAnswer,
   stablePrefixLines,
   stablePrefixText,
@@ -1391,6 +1397,77 @@ await check('SD: a throwing decision run degrades to an ack and creates no task'
     && warnings.some((line) => line.includes('orchestrator-fallback'))
 })
 
+// ---- 切片 S-AY：模型故障可解释化 ------------------------------------------------
+
+await check('S-AY: provider failures classify into stable model-* codes', () => {
+  const quota = classifyModelFailure({
+    message: '已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。(2056)',
+    code: 'RATE_LIMIT',
+  })
+  const auth = classifyModelFailure({ message: 'unauthorized', status: 401 })
+  const limited = classifyModelFailure({ message: 'Too many requests', status: 429 })
+  const timeout = classifyModelFailure({ message: 'front-desk decision timed out after 60000ms' })
+  const empty = classifyModelFailure({ message: 'front-desk decision returned no text' })
+  const unknown = classifyModelFailure({ message: 'dsh binary not found: dsh' })
+  return quota?.kind === 'model-quota'
+    && auth?.kind === 'model-auth'
+    && limited?.kind === 'model-rate-limited'
+    && timeout?.kind === 'model-timeout'
+    && empty?.kind === 'model-empty'
+    && unknown === null
+})
+
+await check('S-AY: a quota failure explains itself and records a stable reason', async () => {
+  const { host } = makeHost({
+    decide: async () => {
+      throw new Error('已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。(2056)')
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '把日志清理一下')
+  const tasks = host.stores.tasks.listTasks()
+  const decisions = host.stores.gateway.listRouteDecisions({ triggerId: result.result.inbox.id })
+  host.close()
+  const noted = decisions.find((row) => row.reason === 'orchestrator-fallback: model-quota')
+  return result.foreground?.action === 'reply'
+    && result.foreground.text === modelFailureReply('model-quota')
+    && result.foreground.note === 'orchestrator-fallback: model-quota'
+    && noted !== undefined
+    && tasks.length === 0
+})
+
+await check('S-AY: an SDK turn/end LlmFailure drives the classification', async () => {
+  const failure = classifyTurnFailure([
+    { type: 'turn/start', data: {} },
+    {
+      type: 'turn/end',
+      data: {
+        reason: {
+          kind: 'error',
+          error: { code: 'QUOTA', status: 402, message: '已达到 Token Plan 用量上限 (2056)' },
+        },
+      },
+    },
+  ])
+  if (failure?.kind !== 'model-quota') return false
+  const turn = makeFakeTurn()
+  turn.ask = async () => {
+    throw modelFailureError(failure)
+  }
+  const decide = createSdkDecisionRunner({ createTurn: () => turn, timeoutMs: 1_000 })
+  try {
+    await decide('x')
+    return false
+  } catch (error) {
+    return asModelFailure(error)?.kind === 'model-quota' && turn.closes === 1
+  }
+})
+
+await check('S-AY: non-model errors keep the generic degradation', () => {
+  return modelFailureOf(new Error('session "x" already exists')) === null
+    && modelFailureOf(new Error('front-desk decision returned no text'))?.kind === 'model-empty'
+})
+
 await check('SD: an inflated R3 decision degrades instead of creating a task', async () => {
   const { host } = makeHost({ decide: async () => '{"action":"accept","intent":"重启服务","risk":"R3"}' })
   await pair(host)
@@ -2535,7 +2612,7 @@ await check('src has no SQL, table or channel-protocol names (AR32/AR33)', () =>
   // 只拦"像 SQL 语句/表名/渠道协议"的写法：裸 `update` 是普通 JS 标识符
   // （`todo-update`、端口方法 `update`），按原样拦截会把规则名一起误伤。
   const banned = /(SELECT\s|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|\bsqlite\b|\bfeishu\b|\bopen_id\b|\bwebhook\b|\bom_)/i
-  const files = ['decision.ts', 'desk.ts', 'foreground.ts', 'prompt.ts', 'runner.ts', 'runner-factory.ts', 'sdk-runner.ts', 'index.ts']
+  const files = ['decision.ts', 'desk.ts', 'foreground.ts', 'model-errors.ts', 'prompt.ts', 'runner.ts', 'runner-factory.ts', 'sdk-runner.ts', 'index.ts']
   for (const file of files) {
     const body = readFileSync(join(srcDir, file), 'utf8')
     const code = body

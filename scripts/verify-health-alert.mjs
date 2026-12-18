@@ -11,11 +11,15 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  buildModelText,
   buildText,
+  countModelFailures,
   isRootlessServiceRunning,
+  modelFailureKind,
   readChatId,
   readState,
   runHealthAlert,
+  runModelAlert,
   shouldSend,
 } from './health-alert.mjs'
 import { drainNotifications, notifyDir, readNotifyState, writeNotification } from './lib/notify-spool.mjs'
@@ -252,6 +256,126 @@ await check('rootless serve.lock with a live pid counts as active', () => {
   assert.equal(isRootlessServiceRunning(dir), false)
   rmSync(dir, { recursive: true, force: true })
   return 'live/dead pid'
+})
+
+// ---- 切片 S-AY：模型失败告警 ----------------------------------------------------
+
+await check('模型失败 reason：稳定码归一，其他 fallback 不误计', () => {
+  assert.equal(modelFailureKind('orchestrator-fallback: model-quota'), 'model-quota')
+  assert.equal(
+    modelFailureKind('orchestrator-fallback: model-timeout; context:trimmed:history'),
+    'model-timeout',
+  )
+  assert.equal(modelFailureKind('orchestrator-fallback: decision-failed: boom'), 'model-error')
+  return 'model-* only'
+})
+
+await check('模型失败计数：只数窗口内 model-*，按稳定码分组', () => {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
+  const dbPath = join(stateDir, 'model-count.sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.exec('CREATE TABLE route_decisions (reason TEXT, created_at TEXT)')
+  const insert = db.prepare('INSERT INTO route_decisions VALUES (?, ?)')
+  insert.run('orchestrator-fallback: model-quota', '2026-12-18T00:05:00.000Z')
+  insert.run('orchestrator-fallback: model-quota', '2026-12-18T00:06:00.000Z')
+  insert.run('orchestrator-fallback: model-timeout', '2026-12-18T00:07:00.000Z')
+  insert.run('orchestrator-fallback: decision-failed: boom', '2026-12-18T00:07:30.000Z')
+  insert.run('orchestrator-fallback: model-quota', '2026-12-18T00:20:00.000Z')
+  db.close()
+
+  const summary = countModelFailures(dbPath, {
+    sinceIso: '2026-12-18T00:00:00.000Z',
+    untilIso: '2026-12-18T00:10:00.000Z',
+  })
+  assert.equal(summary.total, 3, JSON.stringify(summary))
+  assert.equal(summary.kinds['model-quota'], 2)
+  assert.equal(summary.kinds['model-timeout'], 1)
+  assert.equal(countModelFailures(join(stateDir, 'missing.sqlite'), {
+    sinceIso: '2026-12-18T00:00:00.000Z',
+    untilIso: '2026-12-18T00:10:00.000Z',
+  }), null)
+  return '3 / 2+1'
+})
+
+await check('模型告警正文：窗口、次数、稳定码与明细提示', () => {
+  const text = buildModelText(
+    { total: 5, kinds: { 'model-quota': 5 } },
+    'host-a',
+    new Date('2026-12-18T00:10:00Z'),
+    10 * 60_000,
+    3,
+  )
+  assert(text.includes('最近 10 分钟'), text)
+  assert(text.includes('失败 5 次'), text)
+  assert(text.includes('model-quota ×5'), text)
+  assert(text.includes('orchestrator-fallback: model-'), text)
+  return 'quota ×5'
+})
+
+await check('模型告警：低于阈值不发，达到阈值发一次并落状态，冷却内不重发', async () => {
+  const sent = []
+  const statePath = join(stateDir, 'model-alert.state')
+  const base = {
+    statePath,
+    loadChatId: () => 'oc_1',
+    send: async (text, chatId) => sent.push({ text, chatId }),
+    target: 'host-a',
+    windowMs: 10 * 60_000,
+    threshold: 3,
+    cooldownMs: 30 * 60_000,
+  }
+  const below = await runModelAlert({
+    ...base,
+    nowMs: 1_800_000_000_000,
+    countFailures: () => ({ total: 2, kinds: { 'model-quota': 2 } }),
+  })
+  assert.equal(below.status, 'below-threshold')
+  assert.equal(sent.length, 0)
+
+  const summary = { total: 3, kinds: { 'model-quota': 3 } }
+  const first = await runModelAlert({
+    ...base,
+    nowMs: 1_800_000_000_000,
+    countFailures: () => summary,
+  })
+  assert.equal(first.status, 'sent')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].chatId, 'oc_1')
+  assert.equal(readState(statePath).count, 3)
+
+  const second = await runModelAlert({
+    ...base,
+    nowMs: 1_800_000_000_000 + 60_000,
+    countFailures: () => summary,
+  })
+  assert.equal(second.status, 'cooldown')
+  assert.equal(sent.length, 1)
+  return '2 → 3 → cooldown'
+})
+
+await check('模型告警：没有 DB 或没有 chat 时不发送', async () => {
+  const sent = []
+  const noDb = await runModelAlert({
+    countFailures: () => null,
+    statePath: join(stateDir, 'model-nodb.state'),
+    loadChatId: () => 'oc_1',
+    send: async (text) => sent.push(text),
+    nowMs: 1_800_000_000_000,
+  })
+  assert.equal(noDb.status, 'no-db')
+
+  const noChat = await runModelAlert({
+    countFailures: () => ({ total: 9, kinds: { 'model-quota': 9 } }),
+    statePath: join(stateDir, 'model-nochat.state'),
+    loadChatId: () => null,
+    send: async (text) => sent.push(text),
+    nowMs: 1_800_000_000_000,
+    threshold: 3,
+  })
+  assert.equal(noChat.status, 'no-chat')
+  assert.equal(sent.length, 0)
+  assert.equal(readState(join(stateDir, 'model-nochat.state')), null)
+  return 'no-db / no-chat'
 })
 
 rmSync(stateDir, { recursive: true, force: true })

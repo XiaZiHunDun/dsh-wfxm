@@ -38,6 +38,7 @@ import { buildDecisionPromptTrace, type ConversationTurn } from './prompt.js'
 import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
 import { FRONT_DESK_QUERY_TOOLS, queryToolLabel, queryToolTimeout, validateQueryArgs } from './query-tools.js'
 import { createQuickAnswer, type QuickAnswer, type QuickChecks, type ResourceSnapshot } from './quick-answer.js'
+import { modelFailureOf, modelFailureReply, type ModelFailure } from './model-errors.js'
 import {
   decisionReason,
   degradedReason,
@@ -900,6 +901,27 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   }
 
   /**
+   * Slice S-AY: 模型侧失败的专用降级。回执说清原因与下一步，reason 只写稳定码
+   * `orchestrator-fallback: model-*`（健康告警按这个前缀计数），原始文本进日志。
+   */
+  function degradeModel(
+    threadId: string,
+    failure: ModelFailure,
+    trimmed: readonly ContextBlockId[] = [],
+  ): ForegroundOutcome {
+    const note = withContextTrim(degradedReason(failure.kind), trimmed)
+    const detail = failure.code === null ? failure.message : `${failure.code}: ${failure.message}`
+    logger?.warn?.(`${note}: ${detail}`)
+    return {
+      action: 'reply',
+      text: modelFailureReply(failure.kind),
+      threadId,
+      note,
+      promptVersion: DECISION_PROMPT_STAMP,
+    }
+  }
+
+  /**
    * Slice S-D (docs/33 P5-A): a failed / rejected decision only ever answers —
    * it never creates work. The rule foreground used to take over here, which
    * turned one model hiccup into a task nobody asked to scope. The note keeps
@@ -1002,6 +1024,8 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       }
       second = parsed.decision
     } catch (error) {
+      const failure = modelFailureOf(error)
+      if (failure !== null) return degradeModel(threadId, failure, trimmed)
       return invalidSecondHop(
         threadId,
         `decision-failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1671,6 +1695,8 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       if (!parsed.ok) return degrade(thread.id, parsed.reason, trimmedBlocks)
       decision = parsed.decision
     } catch (error) {
+      const failure = modelFailureOf(error)
+      if (failure !== null) return degradeModel(thread.id, failure, trimmedBlocks)
       const message = error instanceof Error ? error.message : String(error)
       return degrade(thread.id, `decision-failed: ${message}`, trimmedBlocks)
     }
