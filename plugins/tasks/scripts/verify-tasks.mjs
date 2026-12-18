@@ -3907,14 +3907,16 @@ await check('usage-report：按尝试汇总用量，缺用量单独计数（docs
   const summary = summarizeUsage([
     { task_id: 't1', input_tokens: 100, output_tokens: 20, cache_read_tokens: 300, cache_write_tokens: 0, cost_usd: 0.5 },
     { task_id: 't1', input_tokens: 50, output_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 0, cost_usd: 0.1 },
-    { task_id: 't2', input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cost_usd: null },
+    { task_id: 't2', outcome: 'succeeded', input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cost_usd: null },
+    { task_id: 't2', outcome: 'cancelled', input_tokens: null, output_tokens: null },
   ])
-  assert.equal(summary.attempts, 3)
+  assert.equal(summary.attempts, 4)
   assert.equal(summary.tasks, 2)
   assert.equal(summary.input, 150)
   assert.equal(summary.output, 30)
   assert.equal(summary.cacheRead, 350)
   assert.equal(summary.missingUsage, 1)
+  assert.equal(summary.noModel, 1)
   assert.equal(summary.hitRate, 350 / 500)
   assert.equal(summary.top[0].taskId, 't1')
   assert(Math.abs(summary.costUsd - 0.6) < 1e-9)

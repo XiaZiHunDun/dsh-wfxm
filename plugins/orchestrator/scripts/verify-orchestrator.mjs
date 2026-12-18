@@ -1943,6 +1943,12 @@ await check('SBG: a merged forward with an expanded body still gets a count-only
     && outcome.note === 'structured:merge_forward'
 })
 
+await check('SBL: an empty merge_forward never claims the body is in context', async () => {
+  const { structuredReplyOf } = await import('../lib/structured.js')
+  const text = structuredReplyOf('merge_forward', '')
+  return text === '收到合并转发，但飞书没有返回其中的消息内容；把要处理的要点发我一句，或直接说要基于它做什么。'
+})
+
 await check('SBI: a reply anchored to an archived project is refused with a way out', async () => {
   const { host } = makeHost({})
   await pair(host)

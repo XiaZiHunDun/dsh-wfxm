@@ -92,5 +92,10 @@ export function structuredReplyOf(kind: StructuredKind, summary: string): string
   const firstLine = summary.split('\n')[0] ?? ''
   const detail = clip(firstLine.replace(/^\[[^\]]*\]\s*/, ''), MAX_STRUCTURED_DETAIL)
   const body = detail === '' ? '' : `：${detail}`
+  // 真机 2026-12-18：飞书 OpenAPI 不返回合并转发的子消息（body 里只有
+  // "Merged and Forwarded Message"），此时不能声称「已放进上下文」。
+  if (kind === 'merge_forward' && body === '') {
+    return '收到合并转发，但飞书没有返回其中的消息内容；把要处理的要点发我一句，或直接说要基于它做什么。'
+  }
   return `收到${STRUCTURED_LABEL[kind]}${body}。已放进上下文；需要我基于它做什么，直接说。`
 }
