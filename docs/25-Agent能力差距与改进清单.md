@@ -90,8 +90,8 @@
 | ID | 事项 | 现状 | 建议动作 | 优先级 | 验收 |
 |---|---|---|---|---|---|
 | E-1 | 固定成本 | AGENTS 64 KB + 工具描述 | 同 A-2 / A-3 | P0 | 固定段占比可量化 |
-| E-2 | 省下的 token 被注入吃回 | 无统一观测 | 同 C-1 / D-3 | P1 | 每轮“节省 vs 注入”可对账 |
-| E-3 | 截断导致重复调用 | 只截断不落盘 | 同 C-2 | P1 | 大输出任务工具调用次数下降 |
+| E-2 | 省下的 token 被注入吃回 | **部分收口（2026-12-18 对账）**：C-1 已记录 usage / cache 读写，D-3 已给注入统一预算；单轮「节省 vs 注入」对账报表仍未做 | 需要时加一份按轮的汇总行 | P2 | 每轮“节省 vs 注入”可对账 |
+| E-3 | 截断导致重复调用 | **随 C-2 收口**：dsh `spill-policy` 会把超限输出落盘，本仓不再有「只截断不落盘」的路径；大输出任务的调用次数未单独度量 | 需要时按任务统计工具调用数 | P2 | 大输出任务工具调用次数下降 |
 
 ### F. 浏览器操作能力
 
@@ -171,9 +171,9 @@
 
 | # | 事项 | 当前状态 | 触发条件 | 验收 |
 | --- | --- | --- | --- | --- |
-| 1 | 备份 7 天保留验证 | cron 每日 03:30，已实测生成 0600 归档 + `prune keep=7` | 等条件：积累 8 天归档 | 第 8 天后只剩最近 7 个 `.tar.gz` 与 `.sha256` |
-| 2 | eval nightly 首跑 | cron 04:10，尚未自然跑过 | 等条件：次日 04:10 | `<data>/eval-cron.log` 有成功记录、产出可读 |
-| 3 | `@reboot` 自愈 | 已装用户 crontab `@reboot`，未真重启 | 等条件：下次重启窗口 | 重启后 `service.mjs status` 为 running/ready，无需人工 |
+| 1 | 备份 7 天保留验证 | **已验证（2026-12-18）**：当时用户 crontab 只剩 `health-alert`（每日备份/eval/@reboot 三条已丢失，见 docs/16 §12.230）；手动按 cron 命令跑 `backup.mjs --json`，生成 `dsh-wfxm-20261218T090250Z.tar.gz`（1.4M，0600）并 `prune kept 7 / removed 1`；03:30 条目已补回 | 已收口 | 第 8 天后只剩最近 7 个 `.tar.gz` 与 `.sha256` |
+| 2 | eval nightly 首跑 | **已跑（2026-12-18）**：`scripts/eval/nightly.mjs` 报 `agent-eval 不在 …/agent-eval（缺 src/cli.mjs）；未生成任何 run`——cron 04:10 已恢复，但引擎未安装，故只留日志不产 run | 等条件：安装 agent-eval 后自然跑一次 | `<data>/eval-cron.log` 有成功记录、产出可读 |
+| 3 | `@reboot` 自愈 | **已恢复（2026-12-18）**：`@reboot` 条目补回；在服务运行态按原命令演练，返回 `already running … stop it first`（exit 3）、未动现有进程 | 等条件：下次重启窗口 | 重启后 `service.mjs status` 为 running/ready，无需人工 |
 | 4 | 真机验收清单（[06 §六](06-风险与待验证.md)） | **基本完成（2026-12-03，浏览器直操飞书）**：统一批次 1/3/4/5/7/8 已真机通过（断言证据 `h3yywy876f`、预算排队 `p4crt2aus8`、停止 `dnhpwkmyay`、重启恢复 `5sbxasht79`、`/diag h3yywy876f`、缺 risk 启动报错）；审批卡片点击此前已验。2 只验证了 quick-answer 无证据（ready 无证据 receipt 不可构造）；6 无法主动构造飞书重投（本地去重用例通过）；Web 审批未跑。**发现并修复**：控制帧不认「停止。」与「取消这个任务」→ 已支持尾标点与取消/停掉别名（release 14）；`host` 未透传 `dailyTokenBudget` 导致日预算门禁从未生效 → 已修 | Web 审批需 dsh-wfxm-web 环境 | 已验项有 DB/回执证据；release 14 已切换 |
 | 5 | H-4 >1MB 图片 offload 驱逐 | **已完成（2026-12-03）**：12 张 4.1MB 图经真实任务链路读出；`maxImagesPerRequest=2` 的临时 patch 下 5 张图触发 3 次 `image/offload`，任务仍成功汇总 | 已收口 | 大图任务仍能读图；session 有 `image/offload` 事件，正文未被撑爆 |
 | 6 | LSP profile 安装脚本化 | **已完成（2026-12-03）**：`scripts/install-lsp-profile.mjs` 固定三个 LSP 包版本、幂等追加 patch、自动备份、绝对命令路径；`--install` 走 pnpm，`--dry-run` 可预演 | 已收口 | 新机 `node scripts/install-lsp-profile.mjs --install` 即可复现；`verify-lsp-profile` 7 例 |
