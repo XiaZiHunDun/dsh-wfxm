@@ -471,7 +471,7 @@ export interface RequestApprovalInput {
   impact?: Record<string, unknown>
   /** Slice S-G: the accepted range baseline, rendered as a numbered plan. */
   plan?: readonly string[]
-  /** Slice S-G: `explore` tells the owner the task is read-only until confirmed. */
+  /** Slice S-G: `explore` / `diagnose` tells the owner the task is read-only until confirmed. */
   mode?: string | null
   /** Thread the card is posted into — the card must be addressable. */
   threadId: string

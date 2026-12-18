@@ -69,10 +69,11 @@ export type TaskThreadRelation = 'default_owner' | 'anchor'
 
 /**
  * Slice S-G (docs/33 §4.8): how far a task may go on its own.
- * `explore` produces a plan / read-only diagnosis; it must not write until the
- * owner confirms the plan (executor gate, not a prompt request).
+ * `explore` produces a plan; `diagnose` (Slice S-BE, G10) produces a root-cause
+ * diagnosis. Neither may write until the owner confirms (executor gate, not a
+ * prompt request).
  */
-export type TaskMode = 'execute' | 'explore'
+export type TaskMode = 'execute' | 'explore' | 'diagnose'
 
 export type ThreadReleaseReason = 'handback' | 'stopped' | 'superseded' | 'failed'
 

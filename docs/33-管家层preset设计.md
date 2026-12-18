@@ -16,7 +16,7 @@
 | # | 组成 | 落点 | 现状 |
 |---|---|---|---|
 | 1 | 底座 | [frontdesk.sdk.patch.yml](../plugins/orchestrator/assets/frontdesk.sdk.patch.yml)（`personaPrefix` + 全 `tool-*` 与 `plan-mode` 禁用）+ `DSH_PERMISSION_MODE=read-only` | 有；**黑名单**式 |
-| 2 | 稳定前缀 | [prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts)（身份 / 数据层 / 契约 / 规则 / 媒体 / **只读查询**）+ [prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) | 有；块级组合戳 `fd:1+data:1+contract:2+rules:4+tools:1+media:1+query:6` |
+| 2 | 稳定前缀 | [prompt-assets.ts](../plugins/orchestrator/src/prompt-assets.ts)（身份 / 数据层 / 契约 / 规则 / 媒体 / **只读查询**）+ [prompt-prefix.ts](../plugins/orchestrator/src/prompt-prefix.ts) | 有；块级组合戳 `fd:1+data:1+contract:2+rules:8+tools:1+media:1+query:9` |
 | 3 | 易变尾 | [prompt.ts](../plugins/orchestrator/src/prompt.ts)（项目 / 活任务 / 时间 / 历史 / 消息 / 回合票据） | 有；预算硬编码 |
 | 4 | 工具面 | `scripts/serve.mjs` 的 `DSH_WFXM_TASK_TOOL_ONLY` 与环境开关 | 5 个：`task_status`、`task_control`、`task_rollback`、`image_understand`、`image_generate` |
 | 5 | 记忆 | 无 | **缺** |
@@ -106,7 +106,7 @@
 | G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务 | 合并转发正文仍只有条数（内容未展开，另起一片） |
 | G8 | 群上下文无「谁在说」 | **失效**：群聊已整类拒收（G1），单聊场景不存在「谁在说」；恢复群聊时重开 | 无 |
 | G9 | 无决策 golden 集 | **已闭环**：`scripts/verify-decision-golden.mjs` 30 条表驱动 golden（S-F），注册进 `verify-all` | 无 |
-| G10 | 开放式开发需求缺闭环 | **部分闭环**：`accept.scope/mode`、任务 `scope`/`mode` 列与 `explore` 只读闸已落（S-G）；**缺陷型 `diagnose` 仍只有提示规则 18**，没有结构化分类 | 缺陷型需求的范围仍靠模型自律 |
+| G10 | 开放式开发需求缺闭环 | **已闭环（2026-12-18）**：`accept.scope/mode`、任务 `scope`/`mode` 列与只读闸（S-G）；缺陷型由 `mode:"diagnose"` 结构化分类，执行器给【诊断模式】块并强制只读（S-BE） | 无 |
 
 ---
 
@@ -168,7 +168,7 @@
 4. **外部内容边界**：已声明「只当数据」，补一句「网页 / 邮件里的链接也不要主动打开」。
 5. **拒绝话术**：对用户只输出人话，不外泄 `reason` code 与内部 id。
 6. **开放式需求**：方向型先 `ack` 给 2–3 条范围建议由 owner 选；目标型标 `mode:"explore"` 先出方案；
-   缺陷型先派 R0 只读诊断。仍是一次只问一个具体问题，但允许「问 + 给默认范围」，不要连问三个。
+   缺陷型标 `mode:"diagnose"` 先派 R0 只读诊断。仍是一次只问一个具体问题，但允许「问 + 给默认范围」，不要连问三个。
 
 不做：把 `docs/17` 六块提示全量搬进前台（[25 A-5](25-Agent能力差距与改进清单.md) 已拍板不做，任务块会挤掉决策契约）。
 
@@ -267,7 +267,7 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 | 字段 | 取值 | 用途 |
 |---|---|---|
 | `scope` | 3–5 条短语 | 范围基线，随任务落库，执行器提示里成【范围基线】块 |
-| `mode` | `execute`（默认）/ `explore` | `explore` 先出方案，owner 确认前不允许写 |
+| `mode` | `execute`（默认）/ `explore` / `diagnose` | `explore` 先出方案，`diagnose` 先出根因诊断；两者 owner 确认前都不允许写 |
 
 三类子形态由模型在提示词里判定（规则不猜语义）：
 
@@ -275,11 +275,11 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 |---|---|---|---|
 | 方向型 | 「优化一下」「稳一点」，无具体对象 | `ack` 给 2–3 条范围建议，等 owner 选 | 暂不创建 |
 | 目标型 | 有明确产物、缺实现路径 | `accept` + `mode:"explore"` + `scope` | 先出方案 → 审批卡展示计划 → 确认后执行 |
-| 缺陷型 | 描述现象（老是挂、偶尔 502） | `accept` + `mode:"explore"` + 只读范围 | 先 R0 诊断，结论回来再决定修 |
+| 缺陷型 | 描述现象（老是挂、偶尔 502） | `accept` + `mode:"diagnose"`（不给 `scope`） | 先 R0 只读根因诊断，结论回来再决定修 |
 
 三条约束：
 
-1. `explore` 任务在 owner 确认计划前，工具面只允许只读；写入类工具由任务层闸拒绝，不靠提示词。
+1. `explore` / `diagnose` 任务在 owner 确认前，工具面只允许只读；写入类工具由任务层闸拒绝，不靠提示词。
 2. `scope` 不是判据：判据仍来自断言模板库（[17 §8.3](17-Agent侧设计.md)）；无判据只能 R0/R1。
 3. `intent` 仍是 ≤500 字一句话；范围细节放 `scope`，owner 原话继续落 `source_text` 并进执行器【用户原话】区。
 
@@ -290,6 +290,13 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 【探索模式】块、`explore` 子进程强制 `DSH_PERMISSION_MODE=read-only` 均已完成；
 **审批卡已展示计划**（2026-12-16 追加）：R2/R3 挂起时把 `task.scope` 作为 `plan` 传给审批卡，
 `explore` 的标题写明「确认前只读」，见 §七。
+
+**落地（2026-12-18，S-BE，G10 收尾）**：`mode` 增加 `diagnose`（缺陷型）。
+[decision.ts](../plugins/orchestrator/src/decision.ts) 接受该值；`@dsh-wfxm/tasks` 的 `TaskMode` 与
+落库 / 读回两处归一化保留它（列为 TEXT，无需迁移）；执行器对 `diagnose` 插【诊断模式】块
+（现象 / 证据 / 根因 / 修复建议），并与 `explore` 共用 `DSH_PERMISSION_MODE=read-only` 闸；
+审批卡计划标题区分「诊断模式：确认前只读」。提示规则 18 改为缺陷型用 `diagnose` 且不给 `scope`，
+`frontdesk.rules` v7 → **8**，组合戳 `fd:1+data:1+contract:2+rules:8+tools:1+media:1+query:9`。
 
 ### 4.9 只读查询层（frontdesk.query-tier，Slice S-U / S-Z）
 
@@ -437,6 +444,19 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 已注册进 `scripts/verify-all.mjs`（91 → 92，`decision-golden`）。`attach` 误判率与 P95 延迟
 需要真实模型，不在本套件内。
 
+**进度（2026-12-18）**：**S-BE 已落地（G10 收尾）**。缺陷型需求不再与目标型挤同一个 `explore`：
+[decision.ts](../plugins/orchestrator/src/decision.ts) 的 `DecisionMode` 增 `diagnose`，
+`parseMode` 接受该值（`plan` 等未知值仍 `invalid-mode`）；`@dsh-wfxm/tasks` 的 `TaskMode` 与
+[store.ts](../plugins/tasks/src/store.ts) 落库 / 读回两处归一化保留 `diagnose`（`mode` 列是 TEXT，
+**无迁移**）；[executor.ts](../plugins/executor/src/executor.ts) 新增【诊断模式】块
+（现象 / 证据 / 根因 / 修复建议，证据要能指回命令输出或文件行号），并与 `explore` 共用
+`DSH_PERMISSION_MODE=read-only` 闸；[card.ts](../plugins/feishu/src/card.ts) 的计划标题区分
+「诊断模式：确认前只读」。提示规则 18 改为缺陷型用 `"mode":"diagnose"` 且不给 `scope`，
+`frontdesk.rules` v7 → **8**（组合戳 `rules:8`）；不新增动作 / 工具 / 环境变量 / 表。
+验证：`verify-orchestrator` **238**（SG 用例扩到 `diagnose` 解析、落库与规则 18 进提示词）、
+`verify-tasks` **171**（`diagnose` 回读、范围仍为空）、`verify-executor` **60**（诊断块位置与
+`perm=read-only`）、`verify-feishu` **73**（审批卡诊断标题）。
+
 **进度（2026-12-18）**：**S-BD 已落地（G4 闭环）**。① 删掉「多活任务 → `ask`」的旁路
 （[ingest.ts](../plugins/gateway/src/ingest.ts)）：候选仍随 `followUp` 带出，但整轮交前台；
 [foreground.ts](../plugins/orchestrator/src/foreground.ts) 在 `liveTasks.length > 1` 时把
@@ -507,7 +527,7 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 4. 上下文有预算、裁剪有留痕；记忆只读且带来源。
 5. 新增输入类别必须先回答「哪道闸处理」，再写提示；不允许只加提示词。
 6. 模型不可用时只 `ack` / `ask`，不派单（P5-A）；任务数不得因降级而增加。
-7. `explore` 任务未获 owner 确认前只读；范围基线随任务落库，回执须能对回 `scope`。
+7. `explore` / `diagnose` 任务未获 owner 确认前只读；范围基线随任务落库，回执须能对回 `scope`。
 
 ---
 
@@ -540,3 +560,4 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | S-BC 落地（G4 上下文层）：宿主传同会话线程 id（≤8），活任务扩到其他线程并标「其他话题」，本线程优先、总量仍 ≤2；`verify-orchestrator` 231 → **235** |
 | 2026-12-18 | S-BD 落地（G4 闭环）：① 不再把多活任务挡成 `ask`（候选随 `followUp`），前台在 ≥2 活任务时把 `accept`/`attach`/`stop` 改问「哪一个」（`ambiguous-task`），只读回答照常；`verify-orchestrator` 235 → **238**、`verify-gateway` **202**（P-14 / F-02 期望更新） |
 | 2026-12-18 | §2.4 缺口对账：G2（语音 / 附件已闭环）、G5（`pendingAck`）、G6（S-AZ）、G9（golden）标已闭环；G8 因群聊后置失效；G4 仍缺跨线程、G10 仍缺 `diagnose`，与 G3 / G7 同列未做 |
+| 2026-12-18 | S-BE 落地（G10 收尾）：`mode` 增 `diagnose`（缺陷型），决策解析 / 任务落库读回 / 执行器【诊断模式】块与只读闸 / 审批卡标题同批；规则 18 改结构化 `diagnose` 且不给 `scope`，`frontdesk.rules` v7 → **8**；无迁移、无新动作与工具；`verify-orchestrator` **238**、`verify-tasks` **171**、`verify-executor` **60**、`verify-feishu` **73** |

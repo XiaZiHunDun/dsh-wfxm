@@ -127,7 +127,7 @@ export interface ExecutorTaskRef {
    * against it; absent = the request was specific enough.
    */
   scope?: readonly string[] | null
-  /** Slice S-G: `explore` → plan / read-only diagnosis, never a write. */
+  /** Slice S-G: `explore` → plan; Slice S-BE: `diagnose` → root-cause report. Both read-only. */
   mode?: string | null
   /**
    * P6-1: `tasks.correlation_id` — the trace id shared with the gateway
@@ -381,6 +381,17 @@ export const EXPLORE_INSTRUCTION =
   + '结论里写清方案、影响面与验证步骤，等 owner 确认后再执行。'
 
 /**
+ * Slice S-BE (G10): defect-type requests are diagnosed first, fixed later.
+ * The deliverable is the diagnosis — symptom, evidence, root cause, suggested
+ * fix — not a change. Same read-only env gate as `explore`.
+ */
+export const DIAGNOSE_INSTRUCTION =
+  '【诊断模式】本轮只做只读根因诊断，不要修改文件、配置或系统状态：'
+  + '结论按「现象 / 证据 / 根因 / 修复建议（含影响面）」四段写清；'
+  + '证据要能指回命令输出或文件行号，拿不到就写明缺什么，不要猜；'
+  + '等 owner 确认修复方案后再执行。'
+
+/**
  * Build the task prompt in a fixed priority order: the owner's intent first,
  * then the instruction hierarchy, then the untrusted data zone, and finally
  * the output conventions. Exported so the boundary itself is testable.
@@ -395,6 +406,7 @@ export function buildTaskPrompt(
   const memory = memoryContext?.trim() ?? ''
   const scope = (task.scope ?? []).map((item) => item.trim()).filter((item) => item !== '')
   const explore = task.mode === 'explore'
+  const diagnose = task.mode === 'diagnose'
   // Skip when there is nothing new: an unrewritten task (or a steered intent
   // that already carries the original sentence) must not be printed twice.
   const quote = sourceText !== '' && !intent.includes(sourceText)
@@ -405,6 +417,7 @@ export function buildTaskPrompt(
       ? []
       : ['', SCOPE_BASELINE_START, ...scope.map((item) => `- ${item}`), SCOPE_BASELINE_END]),
     ...(explore ? ['', EXPLORE_INSTRUCTION] : []),
+    ...(diagnose ? ['', DIAGNOSE_INSTRUCTION] : []),
     '',
     INSTRUCTION_HIERARCHY,
     '',
@@ -834,10 +847,13 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     }
 
     // Slice S-G (docs/33 §4.8): an `explore` task must not write before the
-    // owner confirms its plan. The prompt explains the contract; this env is
-    // the task-layer gate (same second layer the front desk uses). An explicit
-    // `options.env` still wins, so a test or operator can override it.
-    if (task.mode === 'explore' && options.env?.DSH_PERMISSION_MODE === undefined) {
+    // owner confirms its plan. Slice S-BE: `diagnose` is the defect-type twin
+    // (root-cause report first), same read-only gate. The prompt explains the
+    // contract; this env is the task-layer gate (same second layer the front
+    // desk uses). An explicit `options.env` still wins, so a test or operator
+    // can override it.
+    if ((task.mode === 'explore' || task.mode === 'diagnose')
+      && options.env?.DSH_PERMISSION_MODE === undefined) {
       env.DSH_PERMISSION_MODE = 'read-only'
     }
 

@@ -73,7 +73,7 @@ export interface CreateTaskInput {
   sourceText?: string | null
   /** Slice S-G: confirmed range baseline (3–5 phrases); null = not needed. */
   scope?: readonly string[] | null
-  /** Slice S-G: `explore` never writes until the owner confirms the plan. */
+  /** Slice S-G: `explore` / `diagnose` never write until the owner confirms. */
   mode?: TaskMode
   riskLevel: RiskLevel
   /**
@@ -779,7 +779,7 @@ function toTask(row: TaskRow): Task {
     intent: row.intent,
     sourceText: row.source_text,
     scope: parseScopeJson(row.scope_json),
-    mode: row.mode === 'explore' ? 'explore' : 'execute',
+    mode: row.mode === 'explore' || row.mode === 'diagnose' ? row.mode : 'execute',
     expert: row.expert,
     riskLevel: row.risk_level,
     priority: row.priority,
@@ -2047,7 +2047,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         intent: input.intent.trim(),
         sourceText: optionalText(input.sourceText?.trim(), 'sourceText'),
         scope: normalizeScopeInput(input.scope),
-        mode: input.mode === 'explore' ? 'explore' : 'execute',
+        mode: input.mode === 'explore' || input.mode === 'diagnose' ? input.mode : 'execute',
         expert: optionalText(input.expert, 'expert'),
         riskLevel: input.riskLevel,
         priority,

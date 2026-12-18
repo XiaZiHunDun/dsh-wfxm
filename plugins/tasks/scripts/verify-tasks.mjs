@@ -3882,12 +3882,17 @@ await check('SG: scope and mode round-trip, and the default mode is execute', ()
     scope: ['清理 7 天前的日志', '保留最近一次错误现场'],
     mode: 'explore',
   })
+  const diagnosed = store.createTask({ intent: '诊断 nginx 偶发 502', riskLevel: 'R0', mode: 'diagnose' })
   const plain = store.createTask({ intent: '清理日志', riskLevel: 'R0' })
   const loaded = store.getTask(scoped.id)
+  const diagnosedLoaded = store.getTask(diagnosed.id)
   const plainLoaded = store.getTask(plain.id)
   return loaded !== null
     && JSON.stringify(loaded.scope) === JSON.stringify(['清理 7 天前的日志', '保留最近一次错误现场'])
     && loaded.mode === 'explore'
+    && diagnosedLoaded !== null
+    && diagnosedLoaded.mode === 'diagnose'
+    && (diagnosedLoaded.scope === null || diagnosedLoaded.scope === undefined)
     && plainLoaded !== null
     && (plainLoaded.scope === null || plainLoaded.scope === undefined)
     && plainLoaded.mode === 'execute'

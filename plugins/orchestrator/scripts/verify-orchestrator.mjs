@@ -2430,6 +2430,7 @@ await check('SG: accept defaults to execute and accepts a 3–5 phrase scope', (
     mode: 'explore',
     scope: ['读取最近 7 天邮件', '按发件人归类', '输出待办清单'],
   }))
+  const diagnose = parseDecision('{"action":"accept","intent":"诊断 nginx 偶发 502","risk":"R0","mode":"diagnose"}')
   return plain.ok
     && plain.decision.mode === 'execute'
     && plain.decision.scope === undefined
@@ -2437,6 +2438,9 @@ await check('SG: accept defaults to execute and accepts a 3–5 phrase scope', (
     && explore.decision.mode === 'explore'
     && explore.decision.scope?.length === 3
     && explore.decision.scope[1] === '按发件人归类'
+    && diagnose.ok
+    && diagnose.decision.mode === 'diagnose'
+    && diagnose.decision.scope === undefined
 })
 
 await check('SG: a malformed scope or unknown mode is rejected, never guessed', () => {
@@ -2482,9 +2486,13 @@ await check('SG: the three open-ended sub-types land on ack / explore / read-onl
   const targetTask = target.host.stores.tasks.getTask(targetTurn.result.foreground?.taskId ?? '')
   target.host.close()
 
-  // 缺陷型：描述现象 → explore 先只读诊断，范围可以不给。
+  // 缺陷型：描述现象 → diagnose 先只读根因诊断，范围可以不给。
+  let defectPrompt = ''
   const defect = makeHost({
-    decide: async () => '{"action":"accept","intent":"诊断 nginx 偶发 502","risk":"R0","mode":"explore"}',
+    decide: async (text) => {
+      defectPrompt = text
+      return '{"action":"accept","intent":"诊断 nginx 偶发 502","risk":"R0","mode":"diagnose"}'
+    },
   })
   await pair(defect.host)
   const defectTurn = await say(defect.host, 'nginx 老是偶尔 502')
@@ -2500,8 +2508,9 @@ await check('SG: the three open-ended sub-types land on ack / explore / read-onl
     && JSON.stringify(targetTask.scope) === JSON.stringify(targetScope)
     && defectTurn.result.foreground?.action === 'task-created'
     && defectTask !== null
-    && defectTask.mode === 'explore'
+    && defectTask.mode === 'diagnose'
     && (defectTask.scope === null || defectTask.scope === undefined)
+    && defectPrompt.includes('"mode":"diagnose"')
 })
 
 // ---- 切片 CB：任务单入口（accept → submit 端口）与发言单路径 --------------------------

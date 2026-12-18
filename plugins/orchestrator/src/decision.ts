@@ -24,10 +24,15 @@ export type DecisionRisk = 'R0' | 'R1'
 
 /**
  * Slice S-G (docs/33 §4.8): open-ended work carries a range baseline and an
- * execution mode. `explore` means plan / read-only diagnosis first; the task
- * layer keeps it read-only until the owner confirms.
+ * execution mode. `explore` means plan first; the task layer keeps it read-only
+ * until the owner confirms.
+ *
+ * Slice S-BE (G10): defect-type requests get their own `diagnose` mode —
+ * read-only root-cause investigation whose deliverable is the diagnosis itself
+ * (symptom / evidence / cause / suggested fix), not a change plan. Same
+ * read-only gate, different instructions.
  */
-export type DecisionMode = 'execute' | 'explore'
+export type DecisionMode = 'execute' | 'explore' | 'diagnose'
 
 /** 提醒的重复类型（与 `@dsh-wfxm/reminder` 一致，但本包不 import 它）。 */
 export type DecisionRepeat = 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
@@ -158,7 +163,7 @@ function parseMode(raw: unknown): DecisionMode | 'invalid-mode' {
   if (raw === undefined || raw === null || raw === '') return 'execute'
   if (typeof raw !== 'string') return 'invalid-mode'
   const value = raw.trim().toLowerCase()
-  if (value === 'execute' || value === 'explore') return value
+  if (value === 'execute' || value === 'explore' || value === 'diagnose') return value
   return 'invalid-mode'
 }
 

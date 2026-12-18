@@ -554,11 +554,17 @@ await check('card 3b: an approval card shows the accepted plan, explore says rea
     mode: 'explore',
   }))
   const body = JSON.stringify(card.elements)
+  const diagnosed = JSON.stringify(buildApprovalCard(approvalCardPayload({
+    plan: ['复现 502', '取证日志'],
+    mode: 'diagnose',
+  })).elements)
   const bare = JSON.stringify(buildApprovalCard(approvalCardPayload()).elements)
   const capped = JSON.stringify(buildApprovalCard(approvalCardPayload({
     plan: ['a', 'b', 'c', 'd', 'x'.repeat(120), 'f'],
   })).elements)
   return body.includes('计划（探索模式：确认前只读）')
+    && diagnosed.includes('计划（诊断模式：确认前只读）')
+    && diagnosed.includes('1. 复现 502')
     && body.includes('1. 读取最近 7 天邮件')
     && body.includes('3. 输出待办清单')
     && !bare.includes('计划')

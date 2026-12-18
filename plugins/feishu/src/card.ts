@@ -218,7 +218,9 @@ export function buildApprovalCard(payload: ApprovalCardPayload): Json {
     { tag: 'div', text: { tag: 'lark_md', content: `**要做什么**\n${payload.summary}` } },
   ]
   if (plan.length > 0) {
-    const heading = payload.mode === 'explore' ? '计划（探索模式：确认前只读）' : '计划'
+    const heading = payload.mode === 'explore'
+      ? '计划（探索模式：确认前只读）'
+      : payload.mode === 'diagnose' ? '计划（诊断模式：确认前只读）' : '计划'
     elements.push({
       tag: 'div',
       text: { tag: 'plain_text', content: `${heading}\n${plan.join('\n')}` },

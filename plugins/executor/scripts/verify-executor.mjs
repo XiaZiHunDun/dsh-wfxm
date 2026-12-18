@@ -410,6 +410,34 @@ await check('SG: an execute task has neither a baseline block nor the explore in
     && !plainPromptText.includes('【探索模式】')
 })
 
+const diagnosePrompt = join(dir, 'diagnose-prompt.txt')
+const diagnoseExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'need-input', STUB_OUTFILE: diagnosePrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: scopeStore,
+})
+const diagnoseTask = scopeStore.createTask({
+  intent: '诊断 nginx 偶发 502',
+  riskLevel: 'R0',
+  mode: 'diagnose',
+})
+await diagnoseExec(
+  { id: diagnoseTask.id, intent: diagnoseTask.intent, mode: diagnoseTask.mode },
+  { attempt: 1, heartbeat: () => true },
+)
+const diagnosePromptText = existsSync(diagnosePrompt) ? readFileSync(diagnosePrompt, 'utf8') : ''
+
+await check('S-BE: a diagnose task gets the root-cause block instead of the explore block', () => {
+  const diagnose = diagnosePromptText.indexOf('【诊断模式】')
+  return diagnose > 0
+    && diagnosePromptText.includes('现象 / 证据 / 根因 / 修复建议')
+    && diagnosePromptText.includes('等 owner 确认修复方案后再执行')
+    && diagnose < diagnosePromptText.indexOf('【指令层级】')
+    && !diagnosePromptText.includes('【探索模式】')
+})
+
 await check('SG: an explore task runs its child read-only (task-layer gate)', async () => {
   const gateExec = createDshExecutor({
     dshBin: stubBin,
@@ -422,12 +450,18 @@ await check('SG: an explore task runs its child read-only (task-layer gate)', as
     { id: scopeTask.id, intent: scopeTask.intent, mode: 'explore' },
     { attempt: 1, heartbeat: () => true },
   )
+  const diagnoseOutcome = await gateExec(
+    { id: diagnoseTask.id, intent: diagnoseTask.intent, mode: 'diagnose' },
+    { attempt: 1, heartbeat: () => true },
+  )
   const executeOutcome = await gateExec(
     { id: plainTask.id, intent: plainTask.intent, mode: 'execute' },
     { attempt: 1, heartbeat: () => true },
   )
   return outcome.status === 'succeeded'
     && outcome.summary.includes('perm=read-only')
+    && diagnoseOutcome.status === 'succeeded'
+    && diagnoseOutcome.summary.includes('perm=read-only')
     && executeOutcome.status === 'succeeded'
     && executeOutcome.summary.includes('perm=none')
 })

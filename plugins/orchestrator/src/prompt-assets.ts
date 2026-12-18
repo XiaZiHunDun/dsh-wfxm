@@ -8,7 +8,7 @@
  * punctuation change in one block used to force a whole-asset version bump, so
  * the version recorded in `route_decisions.prompt_version` could not say *what*
  * changed. Now every turn records a composite stamp
- * (`fd:1+data:1+contract:2+rules:7+tools:1+media:1+query:9`) and
+ * (`fd:1+data:1+contract:2+rules:8+tools:1+media:1+query:9`) and
  * `scripts/verify-prompt-assets.mjs` compares each block's hash against
  * `assets/prompt-assets.json`, so "which block, which version" is always
  * answerable.
@@ -54,7 +54,8 @@ export const PROMPT_BLOCKS = [
   // Slice S-AM: 规则块追加第 22 条（取消目标不明确先问），查询块顺延成 23–26。
   // Slice S-AN: 规则块追加第 23 条（无工具的生活问题给一般性建议），查询块顺延成 24–27。
   // Slice S-AP: 规则块追加第 24 条（清单/计划类纯文本直答），查询块顺延成 25–28。
-  { id: 'frontdesk.rules', short: 'rules', version: 7 },
+  // Slice S-BE (G10): 规则 18 缺陷型改结构化 `mode:"diagnose"`，rules:7 → 8。
+  { id: 'frontdesk.rules', short: 'rules', version: 8 },
   { id: 'frontdesk.tools', short: 'tools', version: 1 },
   { id: 'frontdesk.media', short: 'media', version: 1 },
   // Slice S-U: 只读查询层。只在部署挂了白名单时才拼进前缀，但版本与哈希
@@ -180,7 +181,8 @@ export function decisionRuleLines(toolsEnabled: boolean): string[] {
     // Slice S-G (docs/33 §4.8): 开放式需求先定范围，不把模糊要求直接放大成任务。
     '18. 开放式需求（「优化一下」「做个能自动整理邮件的」）：方向型先用 ack 给 2–3 条范围建议让 owner 选；'
       + '目标型用 accept 配 "mode":"explore" 与 "scope"（3–5 条短语）；'
-      + '缺陷型用 accept + "mode":"explore" 先只读诊断，结论回来再决定是否执行。',
+      + '缺陷型（描述现象，如「老是挂」「偶尔 502」）用 accept 配 "mode":"diagnose" 先只读诊断，'
+      + '不要用 explore，也不要给 scope；结论回来再决定是否执行。',
     // S-W (docs/34 G143): 显式「记住 X」是记忆写入，前台不抢成待办。
     '19. 用户明确说「记住 X」时用 accept 交给执行器写 mem_remember；不要用 answer 假装记住，也不要当成待办。'
       + '缺日期等必填信息时，交给任务层处理，不要自己编。',

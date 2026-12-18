@@ -36,7 +36,7 @@ export interface TaskSubmitInput {
    * (3–5 phrases). Persisted on the task and printed to the executor.
    */
   scope?: readonly string[] | null
-  /** Slice S-G: `explore` = plan / read-only diagnosis until the owner confirms. */
+  /** Slice S-G: `explore` / `diagnose` = read-only until the owner confirms. */
   mode?: TaskMode
   /** Only R0/R1 reach here (`parseDecision` rejects R2+ from the model). */
   risk: RiskLevel
