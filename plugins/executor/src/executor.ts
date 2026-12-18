@@ -199,6 +199,11 @@ export interface DshExecutorOptions {
   maxToolCalls?: number | null
   /** Hard wall-clock limit per attempt; a timeout is a transient failure. */
   timeoutMs?: number
+  /**
+   * Slice S-BF: per-`task.mode` wall-clock overrides. A mode listed here gets
+   * its own budget instead of `timeoutMs`; unlisted modes keep `timeoutMs`.
+   */
+  modeTimeoutMs?: Readonly<Record<string, number>> | null
   /** Grace between SIGTERM and SIGKILL when killing the child. */
   killGraceMs?: number
   /** Where the child runs; async is allowed (worktree create + prepare). */
@@ -306,6 +311,12 @@ export interface ExecutorMemoryBlock {
 export type ExecutorMemoryContext = string | ExecutorMemoryBlock | null
 
 export const DEFAULT_TIMEOUT_MS = 600_000
+/**
+ * Slice S-BF: a diagnose run reads far more than it writes and legitimately
+ * runs long — 2026-12-18 真机首跑在 600s 被砍掉、重试才成功，等于白烧一轮。
+ * `diagnose` 单独给 30 分钟墙钟；其他模式仍用 `DEFAULT_TIMEOUT_MS`。
+ */
+export const DEFAULT_MODE_TIMEOUT_MS: Readonly<Record<string, number>> = { diagnose: 1_800_000 }
 export const DEFAULT_KILL_GRACE_MS = 5_000
 export const DEFAULT_HEARTBEAT_MS = 15_000
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000
@@ -591,6 +602,15 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     ? options.tokenBudget
     : null
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const modeTimeoutMs = options.modeTimeoutMs ?? DEFAULT_MODE_TIMEOUT_MS
+  /** S-BF: the attempt's own wall clock; a mode override wins over the base. */
+  const timeoutFor = (mode: string | null | undefined): number => {
+    if (typeof mode === 'string' && mode !== '') {
+      const override = modeTimeoutMs[mode]
+      if (typeof override === 'number' && Number.isFinite(override) && override > 0) return override
+    }
+    return timeoutMs
+  }
   const maxToolCalls = options.maxToolCalls !== undefined && options.maxToolCalls !== null
     && options.maxToolCalls > 0
     ? options.maxToolCalls
@@ -602,6 +622,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
 
   return async function execute(task, hooks) {
     const telemetry = options.telemetry ?? null
+    // S-BF: 诊断任务按 mode 用更宽的墙钟（见 DEFAULT_MODE_TIMEOUT_MS）。
+    const attemptTimeoutMs = timeoutFor(task.mode)
     const traceId = typeof task.correlationId === 'string' && task.correlationId !== ''
       ? task.correlationId
       : null
@@ -1016,7 +1038,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       killTimer.term = setTimeout(() => {
         timedOut = true
         killChild()
-      }, timeoutMs)
+      }, attemptTimeoutMs)
       killTimer.term.unref?.()
 
       const handleLine = (line: string): void => {
@@ -1233,7 +1255,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         }
         if (timedOut) {
           closeCheckpoint('aborted')
-          fail('transient', `dsh run timed out after ${timeoutMs}ms and was killed`, 'timeout')
+          fail('transient', `dsh run timed out after ${attemptTimeoutMs}ms and was killed`, 'timeout')
           return
         }
         if (runError !== null) {

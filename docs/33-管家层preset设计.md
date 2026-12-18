@@ -298,6 +298,12 @@ ContextPack 增 `facts` 块：≤5 条、整块 1200 字、每条 160 字、来�
 审批卡计划标题区分「诊断模式：确认前只读」。提示规则 18 改为缺陷型用 `diagnose` 且不给 `scope`，
 `frontdesk.rules` v7 → **8**，组合戳 `fd:1+data:1+contract:2+rules:8+tools:1+media:1+query:9`。
 
+**执行墙钟（S-BF，2026-12-18）**：`diagnose` 是读多写零的长任务，600s 的真机首跑被砍、
+靠重试才成功。执行器新增 `modeTimeoutMs`，`diagnose` 默认 **30 分钟**
+（`DSH_WFXM_DIAGNOSE_TIMEOUT_MS`，60000..7200000），`explore` / `execute` 仍走
+`DSH_WFXM_EXECUTOR_TIMEOUT_MS`（默认 600s）；超时仍是 `transient` + `errorCode: timeout`。
+见 [16 §12.226](16-部署与运行.md)。
+
 ### 4.9 只读查询层（frontdesk.query-tier，Slice S-U / S-Z）
 
 「查一下」不该变成任务：以前「这周有什么日程」「这个月餐饮花了多少」这类只读问题，
@@ -561,3 +567,5 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | S-BD 落地（G4 闭环）：① 不再把多活任务挡成 `ask`（候选随 `followUp`），前台在 ≥2 活任务时把 `accept`/`attach`/`stop` 改问「哪一个」（`ambiguous-task`），只读回答照常；`verify-orchestrator` 235 → **238**、`verify-gateway` **202**（P-14 / F-02 期望更新） |
 | 2026-12-18 | §2.4 缺口对账：G2（语音 / 附件已闭环）、G5（`pendingAck`）、G6（S-AZ）、G9（golden）标已闭环；G8 因群聊后置失效；G4 仍缺跨线程、G10 仍缺 `diagnose`，与 G3 / G7 同列未做 |
 | 2026-12-18 | S-BE 落地（G10 收尾）：`mode` 增 `diagnose`（缺陷型），决策解析 / 任务落库读回 / 执行器【诊断模式】块与只读闸 / 审批卡标题同批；规则 18 改结构化 `diagnose` 且不给 `scope`，`frontdesk.rules` v7 → **8**；无迁移、无新动作与工具；`verify-orchestrator` **238**、`verify-tasks` **171**、`verify-executor` **60**、`verify-feishu` **73** |
+| 2026-12-18 | S-BF 落地（长诊断超时）：执行器新增 `modeTimeoutMs`，`diagnose` 默认 **30 分钟**墙钟（`DSH_WFXM_DIAGNOSE_TIMEOUT_MS`，60000..7200000），`explore` / `execute` 仍 600s；超时判定与重试阶梯不变；无迁移 / 提示块变更；`verify-executor` 60 → **62** |
+

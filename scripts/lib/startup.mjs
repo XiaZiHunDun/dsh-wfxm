@@ -208,6 +208,9 @@ export function parseServeConfig(env = process.env, options = {}) {
     feishuAppId: readString(env, 'DSH_WFXM_FEISHU_APP_ID', null),
     credentialsPath: readString(env, 'DSH_WFXM_CREDENTIALS', null),
     executorTimeoutMs: readInt(env, 'DSH_WFXM_EXECUTOR_TIMEOUT_MS', 600_000, problems, [1_000, 3_600_000]),
+    // Slice S-BF：诊断任务（mode=diagnose）读多写零，2026-12-18 真机在 600s 被砍；
+    // 单独给 30 分钟墙钟，其他模式仍用上面的默认值。
+    diagnoseTimeoutMs: readInt(env, 'DSH_WFXM_DIAGNOSE_TIMEOUT_MS', 1_800_000, problems, [60_000, 7_200_000]),
     // docs/25 B-1: after a successful code-writing task, run the project's own
     // checks (verifyCmd, else package.json lint/typecheck/test) and give the
     // model one repair round. On by default; `0` keeps the pre-B-1 behaviour.

@@ -130,6 +130,16 @@ process.stdin.on('end', () => {
         emit({ type: 'final', text: 'late' })
       }, 60_000)
       break
+    case 'slow-ok':
+      // Slice S-BF：沉默 400ms 再成功——用来证明按 mode 的墙钟预算真的被采用。
+      setTimeout(() => {
+        if (process.env.STUB_OUTFILE) {
+          writeFileSync(process.env.STUB_OUTFILE, `stub slow wrote: ${input.trim()}\n`)
+        }
+        emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+        emit({ type: 'final', text: 'slow but fine' })
+      }, 400)
+      break
     case 'verify-repair': {
       // docs/25 B-1: the first run writes a code file that fails the check; the
       // repair run (its prompt carries the failure summary) fixes it.

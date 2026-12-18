@@ -942,6 +942,35 @@ await check('a timed-out child is killed and classified transient', () => {
     && slowElapsed < 5_000
 })
 
+// Slice S-BF：诊断任务读多写零、跑得久，按 mode 单独给墙钟；其它模式不变。
+const modeSlowWorker = makeWorker(
+  { STUB_MODE: 'slow-ok', STUB_OUTFILE: join(dir, 'slow.txt') },
+  { timeoutMs: 250, modeTimeoutMs: { diagnose: 10_000 } },
+)
+const diagnoseLong = makeTask({
+  intent: '诊断一次偶发 502',
+  riskLevel: 'R0',
+  mode: 'diagnose',
+  maxAttempts: 1,
+})
+const diagnoseLongReport = await modeSlowWorker.runOnce()
+
+await check('S-BF: a diagnose task runs on its own wall clock, not timeoutMs', () => {
+  const receipt = store.listReceipts(diagnoseLong.id)[0]
+  return diagnoseLongReport.outcome === 'succeeded'
+    && store.getTask(diagnoseLong.id)?.status === 'succeeded'
+    && receipt.summary === 'slow but fine'
+})
+
+const executeShort = makeTask({ intent: '普通任务仍用基础墙钟', maxAttempts: 1 })
+const executeShortReport = await modeSlowWorker.runOnce()
+
+await check('S-BF: other modes keep the base timeout', () => {
+  return executeShortReport.outcome === 'needs-input'
+    && store.getTask(executeShort.id)?.status === 'waiting_input'
+    && store.listReceipts(executeShort.id).length === 0
+})
+
 const missingWorker = makeWorker(
   { STUB_MODE: 'ok' },
   { dshBin: join(dir, 'no-such-dsh') },

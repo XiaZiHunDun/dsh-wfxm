@@ -539,6 +539,8 @@ async function main() {
           defaultWorkdir: config.workdir,
           workdirResolver: config.worktreeIsolation ? workdirResolver : undefined,
           timeoutMs: config.executorTimeoutMs,
+          // Slice S-BF：诊断任务给更宽的墙钟，其余模式沿用 executorTimeoutMs。
+          modeTimeoutMs: { diagnose: config.diagnoseTimeoutMs },
           memoryContext: async (task) => {
             const block = await memoryProvider.context({
               goal: task.intent,
