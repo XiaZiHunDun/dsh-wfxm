@@ -78,6 +78,9 @@ export const FRONT_DESK_REASONS = [
   // Slice S-U: 第二跳（整理查询结果）失败。第一次查询本身成功，所以不是
   // 查询失败；它是「有数据但没能说清楚」，单独一个字面量便于对账。
   'frontdesk-query-second-hop-invalid',
+  // Slice S-BD（docs/33 G4）：多活任务时模型要写（接续 / 停止 / 新建）却没有
+  // 指明哪一条，前台改问。只读回答不受影响。
+  'ambiguous-task',
 ] as const
 
 /**

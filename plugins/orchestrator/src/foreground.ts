@@ -747,6 +747,19 @@ export function matchCalendarViewRequest(text: string): CalendarViewRequest | nu
   return { days: calendarDays(trimmed) }
 }
 
+/** 「现在有 2 个任务在进行：#a（整理日报）、#b（清理日志）。…」 */
+function ambiguousTaskReply(liveTasks: readonly LiveTask[]): string {
+  const list = liveTasks
+    .map((task) => {
+      const intent = task.intent.replace(/\s+/g, ' ').trim()
+      const short = intent.length <= 20 ? intent : `${intent.slice(0, 20)}…`
+      return `#${task.id.slice(0, 8)}（${short}）`
+    })
+    .join('、')
+  return `现在有 ${liveTasks.length} 个任务在进行：${list}。`
+    + '要接续、停止或新建，请先说是哪一个（直接说任务号即可）。'
+}
+
 /**
  * Slice S-B: up to `MAX_LIVE_TASKS` live tasks on this thread, newest binding
  * last. The pack shows two so "那两个任务哪个好了" is answerable (docs/33 G4).
@@ -1780,6 +1793,20 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // Slice S-U: 只读查询是唯一会「再调一次模型」的分支，且不建任务、不审批。
     if (decision.action === 'query') {
       return runQuery(decision, thread.id, prompt, trimmedBlocks)
+    }
+
+    // Slice S-BD（docs/33 G4）：同会话有多条活任务时，写动作必须先指明哪一条
+    // ——① 已不再把这一轮挡成 `ask`，盲 attach / stop / 接续会挂错任务。
+    // 只读回答（answer / ack / ask / ignore）不受影响。
+    if (liveTasks.length > 1
+      && (decision.action === 'accept' || decision.action === 'attach' || decision.action === 'stop')) {
+      return {
+        action: 'reply',
+        text: ambiguousTaskReply(liveTasks),
+        threadId: thread.id,
+        note: withContextTrim('ambiguous-task', trimmedBlocks),
+        promptVersion: DECISION_PROMPT_STAMP,
+      }
     }
 
     if (decision.action === 'answer' || decision.action === 'ack' || decision.action === 'ask') {

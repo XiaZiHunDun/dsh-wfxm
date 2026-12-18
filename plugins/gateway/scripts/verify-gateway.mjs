@@ -1395,10 +1395,11 @@ await check('ingest delivers an anchored follow-up to its task, not the orchestr
     && live.target.taskId === 'task_one'
     && live.disposition.action === 'attach'
     && live.inbox.status === 'triaged'
-    && ambiguous.bypassReason === 'ambiguous-task'
-    && ambiguous.target.kind === 'ask'
-    && ambiguous.target.candidates.length === 2
-    && ambiguous.disposition.action === 'ask'
+    // S-BD（docs/33 G4）：多活任务不再由 ① 回 ask，交给前台；候选仍随 followUp。
+    && ambiguous.target.kind === 'orchestrator'
+    && ambiguous.bypassReason === null
+    && ambiguous.followUp.ambiguous === true
+    && ambiguous.followUp.candidates.length === 2
     // 非回复消息不再唤醒已结束任务，直接按新消息进前台。
     && wake.target.kind === 'orchestrator'
     && wake.bypassReason === null
@@ -2702,7 +2703,7 @@ const projectRows = [
   { id: 'P-11', chat: 'scn_p11', steps: ['再跑一遍测试'], expect: { projectId: 'proj_alpha', matchedBy: 'sticky', target: 'task', taskId: 'task_scn_p11', relay: true } },
   { id: 'P-12', chat: 'scn_p11', steps: ['/use beta', '看下日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' } },
   { id: 'P-13', chat: 'scn_p13', replyToMsgId: 'm_task_scn_p13', steps: ['在 beta 项目里改个文案'], expect: { projectId: 'proj_alpha', matchedBy: 'anchor', target: 'task', taskId: 'task_scn_p13', relay: true } },
-  { id: 'P-14', chat: 'scn_p14', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'ask', bypassReason: 'ambiguous-task', candidates: 2 } },
+  { id: 'P-14', chat: 'scn_p14', steps: ['在 alpha 项目里改'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'orchestrator', relay: false } },
 ]
 
 for (const row of projectRows) {
@@ -2763,7 +2764,7 @@ await check('docs/27 C-09：「停一下手头的事」仍是补充，不是停�
 
 const followUpRows = [
   { id: 'F-01', chat: 'scn_f01', text: '再跑一遍', expect: { target: 'task', taskId: 'task_scn_f01', relay: true } },
-  { id: 'F-02', chat: 'scn_f02', text: '继续', expect: { projectId: null, target: 'ask', bypassReason: 'ambiguous-task', candidates: 2 } },
+  { id: 'F-02', chat: 'scn_f02', text: '继续', expect: { projectId: null, target: 'orchestrator', relay: false } },
   { id: 'F-03', chat: 'scn_f03', text: '再跑一次', expect: { target: 'orchestrator', relay: false } },
   { id: 'F-04', chat: 'scn_f04', replyToMsgId: 'm_task_scn_f04', text: '改成 80%', expect: { target: 'task', taskId: 'task_scn_f04', matchedBy: 'anchor', relay: true } },
 ]

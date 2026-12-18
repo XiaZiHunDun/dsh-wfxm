@@ -2085,6 +2085,99 @@ await check('SBC: the host hands the chat scoped thread ids to the front desk', 
     && seen.scopeThreadIds.includes(other.id)
 })
 
+// ---- 切片 S-BD：多活任务不再被 ① 挡成 ask，写动作必须先指明（G4 闭环） ------------
+
+await check('SBD: with two live tasks the status question reaches the front desk', async () => {
+  const prompts = []
+  const { host } = makeHost({
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"一个在跑，一个在等你补充。"}'
+    },
+  })
+  await pair(host)
+  const now = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT })
+  const other = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbd_other' })
+  const first = host.stores.tasks.createTask({ intent: '整理日报', riskLevel: 'R1', originMsgId: 'm_sbd_1' })
+  const second = host.stores.tasks.createTask({ intent: '清理日志', riskLevel: 'R1', originMsgId: 'm_sbd_other' })
+  host.stores.tasks.bindThread({ taskId: first.id, threadId: now.id, relation: 'default_owner' })
+  host.stores.tasks.bindThread({ taskId: second.id, threadId: other.id, relation: 'default_owner' })
+  const { result } = await say(host, '那两个任务哪个好了')
+  host.close()
+  const prompt = prompts[0] ?? ''
+  return result.foreground?.action === 'reply'
+    && prompt.includes('整理日报')
+    && prompt.includes('清理日志')
+    && prompt.includes('（其他话题）')
+})
+
+/** Two live tasks in one chat, one of them on another thread. */
+async function twoLiveTasks() {
+  const { host } = makeHost({})
+  await pair(host)
+  const now = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT })
+  const other = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbd_two' })
+  const first = host.stores.tasks.createTask({ intent: '整理日报', riskLevel: 'R1', originMsgId: 'm_sbd_a' })
+  const second = host.stores.tasks.createTask({ intent: '清理日志', riskLevel: 'R1', originMsgId: 'm_sbd_two' })
+  host.stores.tasks.bindThread({ taskId: first.id, threadId: now.id, relation: 'default_owner' })
+  host.stores.tasks.bindThread({ taskId: second.id, threadId: other.id, relation: 'default_owner' })
+  return { host, now, other, first, second }
+}
+
+await check('SBD: attach with two live tasks asks which one instead of queueing blindly', async () => {
+  const { host, now, other, first } = await twoLiveTasks()
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"attach","text":"再多加点参数"}',
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: now,
+      project: null,
+      inbox: { id: 'inbox_sbd_attach', msgId: 'm_sbd_attach' },
+    },
+    text: '再多加点参数',
+    scopeThreadIds: [other.id],
+  })
+  const queued = host.stores.tasks.pendingInputs(first.id)
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'ambiguous-task'
+    && outcome.text.includes('要接续、停止或新建')
+    && outcome.text.includes('整理日报')
+    && queued.length === 0
+})
+
+await check('SBD: stop with two live tasks asks which one and cancels nothing', async () => {
+  const { host, now, other, first, second } = await twoLiveTasks()
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"stop"}',
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: now,
+      project: null,
+      inbox: { id: 'inbox_sbd_stop', msgId: 'm_sbd_stop' },
+    },
+    text: '停掉它',
+    scopeThreadIds: [other.id],
+  })
+  const a = host.stores.tasks.getTask(first.id)?.status
+  const b = host.stores.tasks.getTask(second.id)?.status
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'ambiguous-task'
+    && outcome.text.includes('要接续、停止或新建')
+    && a === 'queued' && b === 'queued'
+})
+
 await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {
   const pending = buildDecisionPrompt({
     text: '就按这个来',

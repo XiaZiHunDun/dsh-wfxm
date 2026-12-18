@@ -1756,29 +1756,10 @@ export async function ingestInbound(
     }
   }
 
-  if (followUp !== null && followUp.ambiguous) {
-    const disposition = store.appendRouteDecision({
-      triggerId: inbox.id,
-      action: 'ask',
-      reason: `ambiguous task ownership: ${followUp.candidates.length} live tasks in this chat`,
-      threadId,
-      projectId: project.projectId,
-      projectMatchedBy: project.matchedBy,
-    })
-    return {
-      inbox: store.updateInboxStatus(inbox.id, 'triaged'),
-      duplicate: false,
-      actor: resolved.actor,
-      thread,
-      intent,
-      target: { kind: 'ask', candidates: followUp.candidates },
-      bypassReason: 'ambiguous-task',
-      disposition,
-      followUp,
-      project,
-      error: null,
-    }
-  }
+  // Slice S-BD（docs/33 G4）：两个及以上活任务不再由 ① 直接回 `ask` 把这一轮
+  // 挡在管家之前。多任务的「哪个好了 / 什么状态」必须能被回答，而写动作
+  // （接续 / 停止 / 建新）由前台在看到任务清单后要求指明，绝不盲选一个。
+  // 候选仍随 `followUp` 带出，宿主控制命令的回执照旧可用。
 
   // 5. Everything else (chat / command / event / unanchored) goes to the single
   // foreground orchestrator. The orchestrator records its own disposition.

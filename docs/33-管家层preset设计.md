@@ -100,7 +100,7 @@
 | G1 | 群聊无 `@` 准入 | **已按「仅单聊」收口（2026-12-18）**：`normalize` 读 `chat_type`，admission 增 `group-chat-unsupported` 整类拒收；群聊能力暂不做 | 群聊消息不处理（审计后静默）；单聊不变（[16 §12.218](16-部署与运行.md)、[14 §三](14-飞书接入方案.md)） |
 | G2 | 语音 / 纯文件无文本化 | **已闭环**：语音由 `plugins/feishu` 的 ASR 转写；文件 / 图片附件入站即抽正文并写成「本地路径」随消息进管家，任务里还能再调 `docs_extract` 取表格（[16 §12.35](16-部署与运行.md)、[16 §12.48](16-部署与运行.md)） | 无 |
 | G3 | 无「线程材料清单」 | **已闭环（2026-12-18）**：从宿主给的 12 轮历史里抽附件行（`[文件/图片/视频附件] … 本地路径：…`），ContextPack 增「本线程材料」块（≤3 条，§4.4）；不新增表 / 端口 / 入站格式 | 窗口外的旧材料仍不列出（超出 12 轮） |
-| G4 | 自然语言看不到跨线程任务 | **部分闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；**但 ① 的 followUp 仍先拦**——单活任务直投给任务、≥2 活任务回 `ask`（`ambiguous-task`），管家在真机上还看不到这类追问 | 上下文层已就绪；要真机生效需另起一片改 ① 分诊口径（动 `docs/13 §3.3` 与 3 条 gateway 用例） |
+| G4 | 自然语言看不到跨线程任务 | **已闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；① 不再把多活任务挡成 `ask`，改交前台（S-BD）；前台在 ≥2 活任务时把 `accept` / `attach` / `stop` 一律改问「哪一个」（`ambiguous-task`），只读回答照常 | 候选仍不按项目过滤（P-14 后续项） |
 | G5 | 「确认一次」无状态 | **已闭环**：宿主按最后一条 `decision:ack` 注入 `pendingAck`（S-B），规则 3 约束同一意图不再重复 `ack` | 无 |
 | G6 | 回执追问缺料 | **已闭环（2026-12-18）**：回执块补「任务短号 + 结果 + 原因码」，`error:<code>` 不再只藏在证据里被 3 条上限挤掉（§4.4） | 无 |
 | G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务 | 合并转发正文仍只有条数（内容未展开，另起一片） |
@@ -437,6 +437,15 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 已注册进 `scripts/verify-all.mjs`（91 → 92，`decision-golden`）。`attach` 误判率与 P95 延迟
 需要真实模型，不在本套件内。
 
+**进度（2026-12-18）**：**S-BD 已落地（G4 闭环）**。① 删掉「多活任务 → `ask`」的旁路
+（[ingest.ts](../plugins/gateway/src/ingest.ts)）：候选仍随 `followUp` 带出，但整轮交前台；
+[foreground.ts](../plugins/orchestrator/src/foreground.ts) 在 `liveTasks.length > 1` 时把
+`accept` / `attach` / `stop` 一律改成反问「现在有 N 个任务在进行：#a、#b……要接续、停止或新建，
+请先说是哪一个」，`note: ambiguous-task`；`answer / ack / ask / query / ignore` 不受影响。
+单活任务仍是直投补充（13 §3.3 不变），项目冲突与 desk 命令路径不变。
+验证：`verify-orchestrator` 235 → **238**（两个活任务的状态追问进前台、attach 改问且不入队、
+stop 改问且不取消）、`verify-gateway` **202**（P-14 / F-02 期望改为交给前台）、`verify-host` 不变。
+
 **进度（2026-12-18）**：**S-BC 已落地（G4 上下文层）**。宿主在每轮把同会话（`channel_id + chat_id`）
 的线程 id 列表（≤8）交前台（[host.ts](../plugins/host/src/host.ts) 只查 `threads` 表，不读任务表）；
 [foreground.ts](../plugins/orchestrator/src/foreground.ts) 的 `liveTasksOn` 先列本线程、再补其他线程，
@@ -444,8 +453,7 @@ facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-kno
 `（其他话题）`；总量仍 `MAX_LIVE_TASKS=2`，本线程永远排第一（`live[0]` 的 attach 语义不变）。
 **未新增**表 / 环境变量 / 提示块（提示词版本不变）。
 验证：`verify-orchestrator` 231 → **235**（标记渲染、跨线程任务进提示词、本线程优先与上限、宿主传 chat 线程 id）。
-**边界（未闭环）**：① 的 `resolveFollowUp` 仍先拦——单活任务直投给任务、≥2 活任务回 `ask`，
-所以真机上「另一个话题那个任务呢」暂时到不了管家；要放行需改 ① 分诊口径，另起一片。
+**边界**：① 的 `resolveFollowUp` 单活任务仍直投给任务（13 §3.3 的产品口径），多活任务已由 S-BD 交前台。
 
 **进度（2026-12-18）**：**S-BB 已落地（G7 收口）**。新增 [structured.ts](../plugins/orchestrator/src/structured.ts)：
 `structuredKindOf(inbox)` 用 ① 的 `classifyInbound` 判类，只对 `structured` 生效（wire 取
@@ -529,5 +537,6 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-18 | S-AZ 落地（G6 收口）：回执块补「任务短号 / 结果 / 原因码」，`error:<code>` 不再藏在证据里；块内 200 字预算先丢证据、摘要下限 40 字；不新增工具 / 动作 / 环境变量，提示块版本不变；`verify-orchestrator` 219 → **223** |
 | 2026-12-18 | S-BA 落地（G3 收口）：`materials.ts` 从 12 轮历史抽附件路径，ContextPack 增「本线程材料」块（≤3 / 300 字 / 位置在任务与回执之间 / 无材料不占行）；不新增表与端口，`verify-orchestrator` 223 → **227**、`verify-butler-prompt` 8 → **9** |
 | 2026-12-18 | S-BB 落地（G7 收口）：`structured.ts` 把结构化消息拦在模型之前（表情只记上下文、其余固定回执、未知 wire 通用句），`reason.ts` 增闭族 `structured:<kind>`；不新增提示块 / 工具 / 环境变量；`verify-orchestrator` 227 → **231** |
-| 2026-12-18 | S-BC 落地（G4 上下文层）：宿主传同会话线程 id（≤8），活任务扩到其他线程并标「其他话题」，本线程优先、总量仍 ≤2；真机仍被 ① 的 `ambiguous-task` / 单活任务直投挡住，标「部分闭环」；`verify-orchestrator` 231 → **235** |
+| 2026-12-18 | S-BC 落地（G4 上下文层）：宿主传同会话线程 id（≤8），活任务扩到其他线程并标「其他话题」，本线程优先、总量仍 ≤2；`verify-orchestrator` 231 → **235** |
+| 2026-12-18 | S-BD 落地（G4 闭环）：① 不再把多活任务挡成 `ask`（候选随 `followUp`），前台在 ≥2 活任务时把 `accept`/`attach`/`stop` 改问「哪一个」（`ambiguous-task`），只读回答照常；`verify-orchestrator` 235 → **238**、`verify-gateway` **202**（P-14 / F-02 期望更新） |
 | 2026-12-18 | §2.4 缺口对账：G2（语音 / 附件已闭环）、G5（`pendingAck`）、G6（S-AZ）、G9（golden）标已闭环；G8 因群聊后置失效；G4 仍缺跨线程、G10 仍缺 `diagnose`，与 G3 / G7 同列未做 |
