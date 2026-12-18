@@ -2616,11 +2616,21 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         const pendingAck = result.thread === null
           ? null
           : pendingAckOn(gateway, result.thread.id, history)
+        // Slice S-BC（docs/33 G4）：同会话的其他线程也纳入「活任务可见」。
+        // 只查 threads 表的 id，不读任务表；本线程由前台自己排在最前。
+        const scopeThreadIds = result.thread === null
+          ? []
+          : gateway.listThreads({
+              channelId: result.thread.channelId,
+              chatId: result.thread.chatId,
+              limit: 8,
+            }).map((row) => row.id)
         turn = await foreground({
           result,
           text: textOf(input.content),
           ...history.length === 0 ? {} : { history },
           ...pendingAck === null ? {} : { pendingAck },
+          ...scopeThreadIds.length === 0 ? {} : { scopeThreadIds },
         })
       } catch (error) {
         // AR13: a foreground that cannot decide is not a silent drop.

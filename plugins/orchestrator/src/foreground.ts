@@ -402,6 +402,11 @@ export interface ForegroundInput {
    * means "no unconfirmed ack", not "unknown".
    */
   pendingAck?: string | null
+  /**
+   * Slice S-BC（docs/33 G4）：同一会话（chat）里的其他线程 id，宿主按
+   * `threads` 表查得。只用于「活任务可见」；本线程始终排在最前。
+   */
+  scopeThreadIds?: readonly string[]
 }
 
 export type ForegroundHandler = (
@@ -631,6 +636,8 @@ interface LiveTask {
   id: string
   status: string
   intent: string
+  /** Slice S-BC（docs/33 G4）：这条任务挂在同会话的另一个话题线程上。 */
+  otherThread?: boolean
 }
 
 /** 「从邮件里提取最近 7 天的待办」这类明确请求；hours 已夹到 1..168。 */
@@ -743,24 +750,41 @@ export function matchCalendarViewRequest(text: string): CalendarViewRequest | nu
 /**
  * Slice S-B: up to `MAX_LIVE_TASKS` live tasks on this thread, newest binding
  * last. The pack shows two so "那两个任务哪个好了" is answerable (docs/33 G4).
+ *
+ * Slice S-BC: the same chat's other threads are appended after this thread's
+ * own tasks (a quoted reply / topic opens a new thread, and "那两个任务哪个
+ * 好了" may refer to one of those). This thread goes first so `live[0]` — the
+ * task a supplement attaches to — never changes.
  */
 function liveTasksOn(
   tasks: TaskStore,
   threadId: string,
   liveStatuses: readonly string[],
   projectId: string | null = null,
+  scopeThreadIds: readonly string[] = [],
 ): LiveTask[] {
   const found: LiveTask[] = []
-  const bindings = tasks.listTaskThreads({ threadId, liveOnly: true })
-  for (const binding of bindings) {
-    const task = tasks.getTask(binding.taskId)
-    if (task === null || !liveStatuses.includes(task.status)) continue
-    // A task freezes its project at submit (docs/11 §5.3.1). A turn resolved to
-    // another project is new work, not a supplement (docs/27 P-09/P-12); an
-    // unknown project on either side keeps the old attach behaviour.
-    if (projectId !== null && task.projectId !== null && task.projectId !== projectId) continue
-    found.push({ id: task.id, status: task.status, intent: task.intent })
-    if (found.length === MAX_LIVE_TASKS) break
+  const seen = new Set<string>()
+  const threadIds = [threadId, ...scopeThreadIds.filter((id) => id !== threadId)]
+  for (const id of threadIds) {
+    const bindings = tasks.listTaskThreads({ threadId: id, liveOnly: true })
+    for (const binding of bindings) {
+      if (seen.has(binding.taskId)) continue
+      const task = tasks.getTask(binding.taskId)
+      if (task === null || !liveStatuses.includes(task.status)) continue
+      // A task freezes its project at submit (docs/11 §5.3.1). A turn resolved to
+      // another project is new work, not a supplement (docs/27 P-09/P-12); an
+      // unknown project on either side keeps the old attach behaviour.
+      if (projectId !== null && task.projectId !== null && task.projectId !== projectId) continue
+      seen.add(binding.taskId)
+      found.push({
+        id: task.id,
+        status: task.status,
+        intent: task.intent,
+        ...id === threadId ? {} : { otherThread: true },
+      })
+      if (found.length === MAX_LIVE_TASKS) return found
+    }
   }
   return found
 }
@@ -1584,7 +1608,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     }
   }
 
-  return async ({ result, text, history, pendingAck }) => {
+  return async ({ result, text, history, pendingAck, scopeThreadIds }) => {
     if (result.target.kind !== 'orchestrator') {
       return { action: 'none', reason: targetReason(result.target.kind) }
     }
@@ -1644,7 +1668,13 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const desk = matchDeskAction(trimmed, clock())
     if (desk !== null) return runDesk(desk, result, thread.id, todoOwner)
 
-    const liveTasks = liveTasksOn(tasks, thread.id, liveStatuses, result.project?.projectId ?? null)
+    const liveTasks = liveTasksOn(
+      tasks,
+      thread.id,
+      liveStatuses,
+      result.project?.projectId ?? null,
+      scopeThreadIds ?? [],
+    )
     const live: LiveTask | null = liveTasks[0] ?? null
     // 15 §9.6 allows one live default owner per thread, so a project switch while
     // another project's task is running cannot simply start a second task. Ask

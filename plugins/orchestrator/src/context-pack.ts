@@ -45,6 +45,8 @@ export interface LiveTaskView {
   id: string
   status: string
   intent: string
+  /** Slice S-BC（docs/33 G4）：挂在同会话的另一话题线程上，渲染「其他话题」。 */
+  otherThread?: boolean
 }
 
 /** ⑤ `ReceiptOutcome` 的只读副本（本包不 import tasks，保持端口无关）。 */
@@ -188,8 +190,10 @@ function projectLine(input: ContextPackInput): string {
 
 function liveTaskLine(task: LiveTaskView): string {
   const waiting = WAITING_TEXT[task.status]
+  const elsewhere = task.otherThread === true ? '（其他话题）' : ''
   return `- #${shortId(task.id)} ${task.status} ${clip(task.intent, MAX_LIVE_TASK_INTENT)}`
     + (waiting === undefined ? '' : `（${waiting}）`)
+    + elsewhere
 }
 
 /** `- 事实（来源：<source>，<at>）` (docs/33 §4.5). */

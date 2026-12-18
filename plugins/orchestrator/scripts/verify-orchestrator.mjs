@@ -1957,6 +1957,134 @@ await check('SBB: an unknown structured wire gets the generic ack, never a guess
     && !isFrontDeskNote('structured:')
 })
 
+// ---- 切片 S-BC：同会话跨线程活任务可见（docs/33 G4） --------------------------------
+
+await check('SBC: a task from another thread of the chat is marked as such', () => {
+  const prompt = buildDecisionPrompt({
+    text: '那两个任务哪个好了',
+    liveTasks: [
+      { id: 't_now_0001', status: 'running', intent: '整理日报' },
+      { id: 't_other_01', status: 'waiting_input', intent: '清理日志', otherThread: true },
+    ],
+  })
+  const lines = prompt.split('\n').filter((line) => line.startsWith('- #'))
+  return lines.length === 2
+    && lines[0].includes('整理日报') && !lines[0].includes('其他话题')
+    && lines[1].includes('清理日志') && lines[1].includes('（其他话题）')
+    && lines[1].includes('在等 owner 补充')
+})
+
+await check('SBC: a task bound to another thread of the chat reaches the prompt', async () => {
+  const prompts = []
+  const { host } = makeHost({})
+  await pair(host)
+  const now = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT })
+  const other = host.stores.gateway.resolveThread({
+    channelId: CHANNEL,
+    chatId: CHAT,
+    rootMsgId: 'm_other_thread',
+  })
+  const outside = host.stores.tasks.createTask({ intent: '清理日志', riskLevel: 'R1', originMsgId: 'm_other_thread' })
+  host.stores.tasks.bindThread({ taskId: outside.id, threadId: other.id, relation: 'default_owner' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"它在另一个话题里跑着，还没结束。"}'
+    },
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  // 宿主把同 chat 的线程 id 传进来（① 的多活任务旁路另算，见 docs/33 G4 的边界）。
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: now,
+      project: null,
+      inbox: { id: 'inbox_sbc_other', msgId: 'm_sbc_other' },
+    },
+    text: '另一个话题里的任务跑完了吗',
+    scopeThreadIds: [other.id],
+  })
+  host.close()
+  const lines = (prompts[0] ?? '').split('\n').filter((line) => line.startsWith('- #'))
+  return outcome.action === 'reply'
+    && lines.length === 1
+    && lines[0].includes('清理日志')
+    && lines[0].includes('（其他话题）')
+})
+
+await check('SBC: this thread goes first and the live-task cap still holds', async () => {
+  const prompts = []
+  const { host } = makeHost({})
+  await pair(host)
+  const now = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT })
+  const otherA = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_other_a' })
+  const otherB = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_other_b' })
+  const targets = [
+    { thread: now, intent: '任务甲', originMsgId: 'm_t1' },
+    { thread: otherA, intent: '任务乙', originMsgId: 'm_t2' },
+    { thread: otherB, intent: '任务丙', originMsgId: 'm_t3' },
+  ]
+  for (const target of targets) {
+    const task = host.stores.tasks.createTask({
+      intent: target.intent,
+      riskLevel: 'R1',
+      originMsgId: target.originMsgId,
+    })
+    host.stores.tasks.bindThread({ taskId: task.id, threadId: target.thread.id, relation: 'default_owner' })
+  }
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"好的"}'
+    },
+    taskPort: createFrontDeskTaskPort(host.stores.tasks),
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread: now,
+      project: null,
+      inbox: { id: 'inbox_sbc_cap', msgId: 'm_sbc_cap' },
+    },
+    text: '另一个话题里的任务跑完了吗',
+    scopeThreadIds: [otherA.id, otherB.id],
+  })
+  host.close()
+  const lines = (prompts[0] ?? '').split('\n').filter((line) => line.startsWith('- #'))
+  return outcome.action === 'reply'
+    && outcome.note === 'decision:answer'
+    && lines.length === 2
+    && lines[0].includes('任务甲') && !lines[0].includes('其他话题')
+    && lines[1].includes('任务乙') && lines[1].includes('（其他话题）')
+    && !lines.some((line) => line.includes('任务丙'))
+})
+
+await check('SBC: the host hands the chat scoped thread ids to the front desk', async () => {
+  let seen = null
+  const { host } = makeHost({
+    foreground: async (input) => {
+      seen = input
+      return { action: 'reply', text: '好的', threadId: input.result.thread.id }
+    },
+  })
+  await pair(host)
+  const other = host.stores.gateway.resolveThread({
+    channelId: CHANNEL,
+    chatId: CHAT,
+    rootMsgId: 'm_scope_other',
+  })
+  await say(host, '随便问一句')
+  host.close()
+  return seen !== null
+    && Array.isArray(seen.scopeThreadIds)
+    && seen.scopeThreadIds.includes(seen.result.thread.id)
+    && seen.scopeThreadIds.includes(other.id)
+})
+
 await check('SB: an unconfirmed ack is in the pack; a thread without one shows no line', () => {
   const pending = buildDecisionPrompt({
     text: '就按这个来',
