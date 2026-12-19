@@ -102,9 +102,9 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
     .all()
     .map((row) => row.name)
   db.close()
-  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents', 'frontdesk_context']
+  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents', 'frontdesk_context', 'thread_ack_state']
     .every((table) => names.includes(table))
-    && version.version === 13
+    && version.version === 14
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && decisionColumns.includes('evidence_refs')
@@ -170,7 +170,7 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 13
+    && version.version === 14
     && threadsColumns.includes('chat_type')
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
@@ -914,6 +914,38 @@ await check('S-BT: 被拒的群消息不进历史，也不会成为引用目标'
     && history.length === 1
     && history[0] === '@机器人 看下磁盘'
     && lastMsgId === 'om_owner'
+})
+
+await check('S-BU: 线程级 ack 状态可写、可覆盖、可清除', () => {
+  const store = createGatewayStore(join(dir, 'ack-state.sqlite'))
+  const thread = store.resolveThread({ channelId: 'cli_ack', chatId: 'chat_ack' })
+  const first = store.recordPendingAck({
+    threadId: thread.id,
+    text: '收到，我准备清理 /var/log',
+    at: new Date('2026-12-19T01:00:00.000Z'),
+  })
+  store.recordPendingAck({
+    threadId: thread.id,
+    text: '收到，我先看磁盘',
+    at: new Date('2026-12-19T02:00:00.000Z'),
+  })
+  const read = store.getPendingAck(thread.id)
+  let rejected = false
+  try {
+    store.recordPendingAck({ threadId: thread.id, text: '   ' })
+  } catch (error) {
+    rejected = error instanceof Error && /text/.test(error.message)
+  }
+  const cleared = store.clearPendingAck(thread.id)
+  const after = store.getPendingAck(thread.id)
+  store.close()
+  return first.createdAt === '2026-12-19T01:00:00.000Z'
+    && read !== null
+    && read.text === '收到，我先看磁盘'
+    && read.createdAt === '2026-12-19T02:00:00.000Z'
+    && rejected
+    && cleared === true
+    && after === null
 })
 
 await check('H2: admission env parsing is explicit and fails closed on typos', () => {

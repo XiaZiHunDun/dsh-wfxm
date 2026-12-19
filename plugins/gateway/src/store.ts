@@ -114,8 +114,21 @@ export interface InboxFilter {
   limit?: number
 }
 
-export interface ResolveThreadInput {
-  channelId: string
+/** S-BU（docs/23 FR-B3）：线程级 ack 状态。 */
+export interface PendingAckRecord {
+  threadId: string
+  /** 当时给 owner 看的那句确认原文。 */
+  text: string
+  createdAt: string
+}
+
+export interface RecordPendingAckInput {
+  threadId: string
+  text: string
+  at?: Date
+}
+
+export interface ResolveThreadInput {  channelId: string
   chatId: string
   /** Feishu topic id; presence makes the thread `topic`, otherwise `root`. */
   topicId?: string | null
@@ -364,6 +377,13 @@ export interface GatewayStore {
    * 没有就返回 `null`，调用方按普通消息发。
    */
   lastInboundExternalMsgId(threadId: string): string | null
+  /**
+   * S-BU（docs/23 FR-B3）：线程级「已确认但还没开工」的 ack。
+   * 一次 ack 记住回复原文；后续 answer/ask 不清，accept/attach/stop 清掉。
+   */
+  recordPendingAck(input: RecordPendingAckInput): PendingAckRecord
+  getPendingAck(threadId: string): PendingAckRecord | null
+  clearPendingAck(threadId: string): boolean
   /**
    * Sticky project for one thread (11 §5.3.1). Threads always exist once a
    * message is routed, so `/use` persists here even before the chat has a
@@ -904,6 +924,13 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   `)
   const touchThread = db.prepare('UPDATE threads SET last_msg_at = ? WHERE id = ?')
   const rememberThreadChatType = db.prepare('UPDATE threads SET chat_type = ? WHERE id = ?')
+  const upsertPendingAck = db.prepare(`
+    INSERT INTO thread_ack_state(thread_id, ack_text, created_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(thread_id) DO UPDATE SET ack_text = excluded.ack_text, created_at = excluded.created_at
+  `)
+  const selectPendingAck = db.prepare('SELECT * FROM thread_ack_state WHERE thread_id = ?')
+  const deletePendingAck = db.prepare('DELETE FROM thread_ack_state WHERE thread_id = ?')
   const updateThreadProject = db.prepare('UPDATE threads SET project_id = ? WHERE id = ?')
   const listThreadsAll = db.prepare(
     'SELECT * FROM threads ORDER BY last_msg_at ASC, rowid ASC',
@@ -1193,6 +1220,27 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
       const externalMsgId = (content as Record<string, Json>).externalMsgId
       return typeof externalMsgId === 'string' && externalMsgId !== '' ? externalMsgId : null
+    },
+
+    recordPendingAck(input) {
+      const threadId = requiredText(input.threadId, 'threadId')
+      const text = requiredText(input.text, 'text')
+      const createdAt = (input.at ?? new Date()).toISOString()
+      upsertPendingAck.run(threadId, text, createdAt)
+      return { threadId, text, createdAt }
+    },
+
+    getPendingAck(threadId) {
+      const row = selectPendingAck.get(threadId) as
+        | { thread_id: string; ack_text: string; created_at: string }
+        | undefined
+      return row === undefined
+        ? null
+        : { threadId: row.thread_id, text: row.ack_text, createdAt: row.created_at }
+    },
+
+    clearPendingAck(threadId) {
+      return deletePendingAck.run(threadId).changes > 0
     },
 
     updateInboxStatus(id, status, errorCode) {

@@ -49,6 +49,8 @@ export type {
   OutboxFilter,
   OutboxHealth,
   OutboxHealthInput,
+  PendingAckRecord,
+  RecordPendingAckInput,
   ResolveThreadInput,
   RouteDecisionFilter,
   SessionRouteFilter,

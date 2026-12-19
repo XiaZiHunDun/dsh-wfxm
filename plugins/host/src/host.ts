@@ -691,30 +691,30 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** S-BU：「确认一次」的状态有效期；超过这个时间的 ack 不再注入。 */
+const PENDING_ACK_TTL_MS = 2 * 60 * 60_000
+
 /**
- * Slice S-B (docs/33 G5): the `ack` the owner has not answered yet. It is the
- * last disposition on the thread, and the ack reply is the assistant turn
- * right before the message being handled now (the current user turn is already
- * in `threadHistory`). Position, not timestamps: the inbox/outbox clocks are
- * not guaranteed to share one source.
+ * S-BU（docs/23 FR-B3）：线程级「已确认但还没开工」的 ack。
+ *
+ * 以前从「本线程最后一条路由决策」推断，中间答过一句 answer 就丢了；现在由
+ * `thread_ack_state` 记住那次 ack 原文，`accept` / `attach` / `stop` 才清掉，
+ * 读时再按 2 小时过期。返回的文本进 ContextPack 的「待确认」块。
  */
 function pendingAckOn(
-  store: Pick<GatewayStore, 'listRouteDecisions'>,
+  store: Pick<GatewayStore, 'getPendingAck' | 'clearPendingAck'>,
   threadId: string,
-  history: readonly { role: 'user' | 'assistant'; text: string; at: string }[],
+  at: Date,
 ): string | null {
-  const decisions = store.listRouteDecisions({ threadId })
-  const last = decisions[decisions.length - 1]
-  if (last === undefined || last.reason !== 'decision:ack') return null
-  // Skip the trailing user run (the message being handled now, and any message
-  // that never produced a disposition); the nearest assistant turn before it
-  // is the ack reply.
-  let end = history.length
-  while (end > 0 && history[end - 1].role === 'user') end -= 1
-  for (let index = end - 1; index >= 0; index -= 1) {
-    if (history[index].role === 'assistant') return history[index].text
+  const ack = store.getPendingAck(threadId)
+  if (ack === null) return null
+  const created = Date.parse(ack.createdAt)
+  if (!Number.isFinite(created) || at.getTime() - created > PENDING_ACK_TTL_MS) {
+    // 过期即清掉，别让一条旧确认长期占位。
+    store.clearPendingAck(threadId)
+    return null
   }
-  return null
+  return ack.text
 }
 
 /**
@@ -2615,7 +2615,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         // context ("确认一次"), derived from the thread's last disposition.
         const pendingAck = result.thread === null
           ? null
-          : pendingAckOn(gateway, result.thread.id, history)
+          : pendingAckOn(gateway, result.thread.id, now())
         // Slice S-BC（docs/33 G4）：同会话的其他线程也纳入「活任务可见」。
         // 只查 threads 表的 id，不读任务表；本线程由前台自己排在最前。
         const scopeThreadIds = result.thread === null
@@ -2671,6 +2671,20 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       // docs/25 A-1: the prompt asset that produced this turn (model paths only).
       ...(turn.promptVersion === undefined ? {} : { promptVersion: turn.promptVersion }),
     })
+
+    // S-BU（docs/23 FR-B3）：把「确认一次」落成线程状态。一次 ack 记住原文；
+    // accept / attach / stop 说明确认已经兑现或作废，清掉；answer / ask 保留。
+    if (result.thread !== null) {
+      const routeAction = TURN_ROUTE_ACTION[turn.action]
+      const note = turn.note ?? (turn.action === 'none' ? `ignored:${turn.reason}` : `decision:${turn.action}`)
+      const settled = routeAction === 'accept' || routeAction === 'attach' || routeAction === 'stop'
+        || note === 'decision:accept' || note === 'decision:attach' || note === 'decision:stop'
+      if (settled) {
+        gateway.clearPendingAck(result.thread.id)
+      } else if (note === 'decision:ack' && turn.action === 'reply' && turn.text.trim() !== '') {
+        gateway.recordPendingAck({ threadId: result.thread.id, text: turn.text.trim(), at: now() })
+      }
+    }
 
     // docs/25 D-1: index the user turn and, when the front desk answered, the
     // assistant reply. Best-effort: a transcript index failure must not fail the

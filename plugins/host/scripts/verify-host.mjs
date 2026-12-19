@@ -305,6 +305,44 @@ await check('a second message in the same chat merges into the live task instead
     && outbound.some((text) => text.includes('已并入任务'))
 })
 
+await check('S-BU: ack 落成线程状态，answer 不清、stop 清掉、超时过期', async () => {
+  const seen = []
+  const replies = [
+    { text: '收到，我准备清理日志。', note: 'decision:ack' },
+    { text: '日志在 /var/log。', note: 'decision:answer' },
+    { text: '好，挂到那件任务上了。', note: 'decision:attach' },
+  ]
+  let turn = 0
+  const foreground = async (input) => {
+    seen.push(input.pendingAck ?? null)
+    const reply = replies[Math.min(turn, replies.length - 1)]
+    turn += 1
+    return { action: 'reply', text: reply.text, note: reply.note, threadId: input.result.thread.id }
+  }
+  const { host } = makeHost({ options: { foreground } })
+  await pair(host)
+  const first = await say(host, '我要清理日志')
+  const threadId = first.result.result.thread.id
+  await say(host, '顺便问下日志在哪')
+  await say(host, '那就继续那件事吧')
+  // 过期：直接写一条 3 小时前的 ack，下一轮不应注入，且会被清掉。
+  host.stores.gateway.recordPendingAck({
+    threadId,
+    text: '旧的确认',
+    at: new Date(CLOCK.getTime() - 3 * 60 * 60_000),
+  })
+  const expired = await say(host, '还在吗')
+  const after = host.stores.gateway.getPendingAck(threadId)
+  host.close()
+  return seen.length === 4
+    && seen[0] === null
+    && seen[1] === '收到，我准备清理日志。'
+    && seen[2] === '收到，我准备清理日志。'
+    && seen[3] === null
+    && expired.result.foreground?.action === 'reply'
+    && after === null
+})
+
 // ---- 即时 ack：任务建好就回一条，长任务不至于看起来像死机 -----------------------------
 
 await check('creating a task sends one instant ack before any work runs', async () => {

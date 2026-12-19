@@ -2342,7 +2342,7 @@ await check('SB: a trimmed pack is visible in the note and still creates no task
     && tasks.length === 0
 })
 
-await check('SB: an unanswered ack reaches the next prompt, a settled one does not', async () => {
+await check('S-BU: ack 的状态跨 answer 保留，被 accept 清掉', async () => {
   const prompts = []
   let reply = '{"action":"ack","text":"收到，我准备清理 /var/log 下 7 天前的日志"}'
   const { host } = makeHost({
@@ -2358,11 +2358,21 @@ await check('SB: an unanswered ack reaches the next prompt, a settled one does n
   await say(host, '就按这个来')
   await host.pump()
   await say(host, '再说一句')
+  await host.pump()
+  reply = '{"action":"accept","intent":"清理 /var/log 下 7 天前的日志","text":"开始清理"}'
+  await say(host, '那就开始吧')
+  await host.pump()
+  const threadId = host.stores.gateway.listThreads()[0]?.id ?? null
+  const after = threadId === null ? null : host.stores.gateway.getPendingAck(threadId)
   host.close()
-  return prompts.length === 3
+  return prompts.length === 4
     && prompts[1].includes('上一轮已答复待确认')
     && prompts[1].includes('7 天前的日志')
-    && !prompts[2].includes('上一轮已答复待确认')
+    // S-BU：answer 不再把确认状态冲掉。
+    && prompts[2].includes('上一轮已答复待确认')
+    // S-BU：accept 兑现确认后必须清掉（接单后的补充会走任务输入，不再起模型轮次）。
+    && prompts[3].includes('上一轮已答复待确认')
+    && after === null
 })
 
 // ---- 切片 S-E：记忆只读注入（docs/33 §4.5） -----------------------------------------
