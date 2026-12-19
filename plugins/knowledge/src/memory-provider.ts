@@ -255,6 +255,45 @@ export function recallFacts(store: MemoryStore, input: MemoryRecallInput): Memor
     .map(({ fact }) => fact)
 }
 
+/** 管家一轮最多看几条事实（与宿主原先写死的 5 条一致）。 */
+export const DESK_MEMORY_LIMIT = 5
+
+/** 管家渲染需要的三个字段，与 orchestrator `MemoryReadPort` 结构同形。 */
+export interface DeskMemoryView {
+  text: string
+  source: string
+  at?: string
+}
+
+/** 结构同形副本（AR32）：orchestrator 侧声明端口，这里只实现，不互相 import。 */
+export interface DeskMemoryReadPort {
+  search(query: string, projectId: string | null): readonly DeskMemoryView[]
+}
+
+/**
+ * Slice S-BR（docs/23 §5.3）：⑥ 对管家（L2）的唯一只读开口。
+ *
+ * 一次轮次一次检索，排序与全局/项目隔离都由 `recallFacts` 决定；渲染成
+ * `subject / predicate = value`、`kind:id8`、`YYYY-MM-DD`。端口只读——管家
+ * 拿不到 `remember` / `propose`，写入仍走任务层 `memory_write`。
+ */
+export function createMemoryReadPort(store: MemoryStore): DeskMemoryReadPort {
+  return {
+    search(query, projectId) {
+      const text = typeof query === 'string' ? query : ''
+      return recallFacts(store, {
+        text,
+        projectId: projectId ?? null,
+        limit: DESK_MEMORY_LIMIT,
+      }).map((fact) => ({
+        text: `${fact.subject} / ${fact.predicate} = ${fact.value}`,
+        source: `${fact.kind}:${fact.id.slice(0, 8)}`,
+        at: fact.createdAt.slice(0, 10),
+      }))
+    },
+  }
+}
+
 /** Default backend: same facts, same write gate, no network. */
 export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): MemoryProvider {
   const { store } = options

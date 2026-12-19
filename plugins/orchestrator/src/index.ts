@@ -57,14 +57,16 @@ export {
   targetReason,
   withContextTrim,
 } from './reason.js'
-export type {
-  ContextBlockId,
-  ContextPack,
-  ContextPackInput,
-  LiveTaskView,
-  ReceiptView,
-} from './context-pack.js'
+export type { ContextBlockId, ContextPack, ContextPackInput, LiveTaskView, ReceiptView } from './context-pack.js'
 export { buildContextPack } from './context-pack.js'
+// Slice S-BR：管家只读边界（docs/23 §3.5/§5.3）—— ⑤ 的读子集 + ⑥ 的记忆召回。
+export type {
+  DeskReadPort,
+  DeskReceiptView,
+  DeskTaskBinding,
+  DeskTaskView,
+  MemoryReadPort,
+} from './read-ports.js'
 export { collectMaterials, MAX_MATERIALS, MAX_MATERIAL_NAME, MAX_MATERIAL_PATH } from './materials.js'
 export type { ThreadMaterialView } from './materials.js'
 export {

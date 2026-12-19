@@ -359,11 +359,13 @@ const ROWS = [
     name: 'model: answer（带记忆事实）',
     text: '这个项目的构建脚本在哪',
     decide: '{"action":"answer","text":"在 scripts/build.mjs。"}',
-    memory: () => [{
-      text: '构建脚本是 scripts/build.mjs',
-      source: 'environment:fact0001',
-      at: '2026-12-01',
-    }],
+    memory: {
+      search: () => [{
+        text: '构建脚本是 scripts/build.mjs',
+        source: 'environment:fact0001',
+        at: '2026-12-01',
+      }],
+    },
     expect: { action: 'reply', note: 'decision:answer', text: '在 scripts/build.mjs。' },
     promptIncludes: '- 构建脚本是 scripts/build.mjs（来源：environment:fact0001，2026-12-01）',
   },

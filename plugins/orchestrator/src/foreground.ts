@@ -23,7 +23,7 @@
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
 import { EXPERT_USAGE, isSupplementForLiveInput, parseExpertDirective } from '@dsh-wfxm/tasks'
-import type { TaskPort, TaskStore } from '@dsh-wfxm/tasks'
+import type { TaskPort } from '@dsh-wfxm/tasks'
 import {
   DEFAULT_MAX_INTENT_CHARS,
   DEFAULT_MAX_REPLY_CHARS,
@@ -34,6 +34,7 @@ import {
 } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
+import type { DeskReadPort, MemoryReadPort } from './read-ports.js'
 import { buildDecisionPromptTrace, type ConversationTurn, type DecisionPromptSizes } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
 import { structuredKindOf, structuredReplyOf } from './structured.js'
@@ -562,19 +563,22 @@ export const DEGRADED_REPLY =
   '这条我先记下了，但这次没能可靠地判断该怎么做。请再发一次，或说明要做什么、对象和期望结果。'
 
 export interface OrchestratorForegroundOptions {
-  tasks: TaskStore
+  /**
+   * Slice S-BR (docs/23 §3.5/§5.3): ⑤ 的只读子集。活的 `TaskStore` 结构上满足
+   * 它，所以装配不需要中间层；但管家只能读，写一律走 `taskPort`。
+   */
+  tasks: DeskReadPort
   /** The model seam: prompt in, raw model text out. `createDshDecisionRunner`. */
   decide: (prompt: string, sessionKey?: string) => Promise<string>
   liveStatuses?: readonly string[]
   maxReplyChars?: number
   /**
-   * Slice S-E (docs/33 §4.5): read-only fact recall. Called once per model
-   * turn, after the S1 rules fall through and before the prompt is built, with
-   * the message text and the turn's project. It must not write; a missing port
-   * and a throwing port both render the explicit "本次无长期记忆" line (AR13)
-   * instead of quietly looking like a thread with no history.
+   * Slice S-E (docs/33 §4.5) / Slice S-BR: ⑥ 的只读召回端口。每次模型轮次调用
+   * 一次，在 S1 规则之后、提示词装配之前，带消息原文与本轮项目。端口不可写；
+   * 缺端口与端口抛错都渲染显式的「本次无长期记忆」（AR13），不会看起来像
+   * 一条没有历史的消息。
    */
-  memory?: ((query: string, projectId: string | null) => readonly MemoryFactView[]) | null
+  memory?: MemoryReadPort | null
   /**
    * Slice S-BQ (docs/25 E-2): what this turn injected, recorded by the host so
    * `usage-report` can reconcile savings against injection. Best-effort: a
@@ -788,7 +792,7 @@ function ambiguousTaskReply(liveTasks: readonly LiveTask[]): string {
  * task a supplement attaches to — never changes.
  */
 function liveTasksOn(
-  tasks: TaskStore,
+  tasks: DeskReadPort,
   threadId: string,
   liveStatuses: readonly string[],
   projectId: string | null = null,
@@ -829,7 +833,7 @@ function liveTasksOn(
  * the code used to live only in an `error:<code>` ref that the 3-ref cap could
  * drop, so "为什么失败了" had to be guessed from prose.
  */
-function latestReceiptOn(tasks: TaskStore, threadId: string): ReceiptView | null {
+function latestReceiptOn(tasks: DeskReadPort, threadId: string): ReceiptView | null {
   const bindings = tasks.listTaskThreads({ threadId })
   for (let index = bindings.length - 1; index >= 0; index -= 1) {
     const receipts = tasks.listReceipts(bindings[index].taskId)
@@ -1764,7 +1768,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     let facts: readonly MemoryFactView[] = []
     if (memory !== null) {
       try {
-        facts = memory(trimmed, result.project?.projectId ?? null)
+        facts = memory.search(trimmed, result.project?.projectId ?? null)
       } catch (error) {
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
       }

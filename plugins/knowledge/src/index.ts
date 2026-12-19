@@ -105,13 +105,17 @@ export type {
   MemoryRememberInput,
   MemoryRememberResult,
   MemoryScope,
+  DeskMemoryReadPort,
+  DeskMemoryView,
 } from './memory-provider.js'
 export {
   DEFAULT_MEMORY_CHARS,
   DEFAULT_MEMORY_TIMEOUT_MS,
+  DESK_MEMORY_LIMIT,
   MEMORY_BLOCK_END,
   MEMORY_BLOCK_START,
   createLocalMemoryProvider,
+  createMemoryReadPort,
   createMemoryProvider,
   readMemoryProviderConfig,
   recallFacts,

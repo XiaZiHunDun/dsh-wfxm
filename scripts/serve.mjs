@@ -77,7 +77,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn, recallFacts } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -990,14 +990,9 @@ async function main() {
                     }),
                   },
               queryTools,
-              // Slice S-E (docs/33 §4.5): 记忆只读注入 —— 每轮检索一次，
-              // 带来源与日期；管家永不写记忆，写入属任务层 memory_write。
-              memory: (query, projectId) => recallFacts(stores.memory, { text: query, projectId, limit: 5 })
-                .map((fact) => ({
-                  text: `${fact.subject} / ${fact.predicate} = ${fact.value}`,
-                  source: `${fact.kind}:${fact.id.slice(0, 8)}`,
-                  at: fact.createdAt.slice(0, 10),
-                })),
+              // Slice S-E / S-BR (docs/23 §5.3): 记忆只读注入 —— 每轮检索一次，
+              // 带来源与日期；管家只拿到 ⑥ 的只读端口，写入属任务层 memory_write。
+              memory: createMemoryReadPort(stores.memory),
               logger: { warn: (message) => log('front:warn', message) },
               // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
               // `frontdesk_context`，`usage-report` 据此做「节省 vs 注入」对账。

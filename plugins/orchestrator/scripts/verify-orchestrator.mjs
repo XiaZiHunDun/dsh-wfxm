@@ -2468,9 +2468,11 @@ await check('SE: the memory seam is called once, read-only, with the turn projec
       prompts.push(prompt)
       return '{"action":"answer","text":"好的"}'
     },
-    memory: (query, projectId) => {
-      calls.push({ query, projectId })
-      return [{ text: 'owner 偏好中文回复', source: 'preference:abc12345', at: '2026-12-01' }]
+    memory: {
+      search: (query, projectId) => {
+        calls.push({ query, projectId })
+        return [{ text: 'owner 偏好中文回复', source: 'preference:abc12345', at: '2026-12-01' }]
+      },
     },
   })
   const outcome = await foreground({
@@ -2506,8 +2508,10 @@ await check('SE: a failing recall degrades to the explicit no-memory line', asyn
       prompts.push(prompt)
       return '{"action":"answer","text":"好的"}'
     },
-    memory: () => {
-      throw new Error('memory db locked')
+    memory: {
+      search: () => {
+        throw new Error('memory db locked')
+      },
     },
     logger: { warn: (message) => warnings.push(message) },
   })
@@ -2527,6 +2531,86 @@ await check('SE: a failing recall degrades to the explicit no-memory line', asyn
     && prompts.length === 1
     && prompts[0].includes('记忆事实：（本次无长期记忆）')
     && warnings.some((message) => message.includes('memory recall failed'))
+})
+
+await check('SBR: 管家只依赖 ⑤ 的只读子集，记忆端口拿到本轮项目', async () => {
+  const reads = []
+  const seenProjects = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbr' })
+  // 只有三个读方法：没有 createTask / bindThread，写能力不在管家手上。
+  const foreground = createOrchestratorForeground({
+    tasks: {
+      listTaskThreads: (filter) => {
+        reads.push(['listTaskThreads', filter.threadId])
+        return []
+      },
+      getTask: (taskId) => {
+        reads.push(['getTask', taskId])
+        return null
+      },
+      listReceipts: (taskId) => {
+        reads.push(['listReceipts', taskId])
+        return []
+      },
+    },
+    decide: async () => '{"action":"answer","text":"好的"}',
+    memory: {
+      search: (query, projectId) => {
+        seenProjects.push(projectId)
+        return []
+      },
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: {
+        available: true,
+        projectId: 'proj_sbr',
+        name: 'sbr',
+        matchedBy: 'explicit',
+        ambiguous: false,
+        candidates: [],
+      },
+      inbox: { id: 'inbox_sbr', msgId: 'm_sbr_2' },
+    },
+    text: '这个项目的构建脚本在哪',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && seenProjects.length === 1
+    && seenProjects[0] === 'proj_sbr'
+    && reads.some(([name, arg]) => name === 'listTaskThreads' && arg === thread.id)
+})
+
+await check('SBR: 没挂记忆端口时仍显式写「本次无长期记忆」', async () => {
+  const prompts = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbr_none' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"好的"}'
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_sbr_none', msgId: 'm_sbr_none_2' },
+    },
+    text: '这个项目的构建脚本在哪',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && prompts.length === 1
+    && prompts[0].includes('记忆事实：（本次无长期记忆）')
 })
 
 // ---- 切片 S-G：开放任务闭环（docs/33 §4.8） -----------------------------------------

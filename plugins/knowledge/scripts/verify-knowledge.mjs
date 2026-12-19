@@ -6,10 +6,12 @@ import DatabaseConstructor from 'better-sqlite3'
 import {
   MEMORY_TOOL_RISK,
   MemoryError,
+  DESK_MEMORY_LIMIT,
   apply,
   checkFacts,
   createAgentRagProvider,
   createLocalMemoryProvider,
+  createMemoryReadPort,
   createMemoryStore,
   createPathProbe,
   createProjectLookupPort,
@@ -1200,6 +1202,51 @@ await check('local provider remember/feedback keep the local contract', async ()
     && live.some((fact) => fact.kind === 'preference' && fact.value === '先结论后细节')
     && feedback.accepted === 0
     && /no recall scoring/.test(feedback.reason)
+})
+
+await check('管家只读端口：全局 ∪ 本项目、带来源、只读且有条数上限', () => {
+  const s = createMemoryStore(join(dir, 'desk-read.sqlite'))
+  const alpha = s.upsertProject({ name: 'alpha', rootPath: '/srv/alpha' })
+  const beta = s.upsertProject({ name: 'beta', rootPath: '/srv/beta' })
+  const global = seedFact(s, {
+    ...envFact(),
+    scope: 'global',
+    subject: 'release-branch',
+    predicate: 'policy',
+    value: 'always release',
+  })
+  seedFact(s, {
+    ...envFact(),
+    scope: 'project',
+    projectId: alpha.id,
+    subject: 'release-branch',
+    predicate: 'channel',
+    value: 'nightly',
+  })
+  seedFact(s, {
+    ...envFact(),
+    scope: 'project',
+    projectId: beta.id,
+    subject: 'release-branch',
+    predicate: 'channel',
+    value: 'beta-only',
+  })
+  for (let index = 0; index < 6; index += 1) {
+    seedFact(s, { ...envFact(), scope: 'project', projectId: alpha.id, subject: `note-${index}` })
+  }
+  const port = createMemoryReadPort(s)
+  const globalOnly = port.search('release-branch', null)
+  const scoped = port.search('release-branch', alpha.id)
+  const capped = port.search('', alpha.id)
+  s.close()
+  return globalOnly.length === 1
+    && globalOnly[0].text === 'release-branch / policy = always release'
+    && globalOnly[0].source === `environment:${global.id.slice(0, 8)}`
+    && globalOnly[0].at === global.createdAt.slice(0, 10)
+    && scoped.some((fact) => fact.text === 'release-branch / channel = nightly')
+    && !scoped.some((fact) => fact.text.includes('beta-only'))
+    && capped.length === DESK_MEMORY_LIMIT
+    && Object.keys(port).join(',') === 'search'
 })
 
 await check('agent-rag provider maps context/recall/remember/feedback over HTTP', async () => {
