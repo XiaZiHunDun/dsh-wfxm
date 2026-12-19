@@ -35,6 +35,13 @@ import {
 
 export type ContextBlockId = 'facts' | 'history' | 'receipt' | 'materials' | 'live-tasks' | 'pending'
 
+/**
+ * Slice S-BQ (docs/25 E-2): every rendered block plus the two that are never
+ * trimmed (project, clock). Sizes are character counts so the usage report can
+ * say how much context the front desk actually injected per turn.
+ */
+export type ContextSizeBlock = ContextBlockId | 'project' | 'clock'
+
 export interface ConversationTurn {
   role: 'user' | 'assistant'
   text: string
@@ -104,6 +111,11 @@ export interface ContextPack {
   lines: string[]
   /** Blocks that lost content, in `TRIM_ORDER`. */
   trimmed: ContextBlockId[]
+  /**
+   * Slice S-BQ: characters per block (`lines.join('\n').length`). Separators
+   * between blocks are counted in `prompt.ts`'s total, not here.
+   */
+  sizes: Record<ContextSizeBlock, number>
 }
 
 /** Whole-pack budget. Caps below can exceed it on purpose: trimming is the point. */
@@ -273,30 +285,48 @@ function receiptDraft(view: ReceiptView, refs: string[], over: () => void): Rece
   return draft
 }
 
-function render(draft: Draft): string[] {
-  const lines: string[] = [`项目：${draft.project}`]
-  if (draft.liveTasks.length === 0) {
-    lines.push('同线程进行中的任务：（无）')
-  } else {
-    lines.push('同线程进行中的任务：', ...draft.liveTasks.map(liveTaskLine))
-  }
+interface RenderedBlock {
+  block: ContextSizeBlock
+  lines: string[]
+}
+
+function renderBlocks(draft: Draft): RenderedBlock[] {
+  const blocks: RenderedBlock[] = [{ block: 'project', lines: [`项目：${draft.project}`] }]
+  blocks.push({
+    block: 'live-tasks',
+    lines: draft.liveTasks.length === 0
+      ? ['同线程进行中的任务：（无）']
+      : ['同线程进行中的任务：', ...draft.liveTasks.map(liveTaskLine)],
+  })
   if (draft.materials.length > 0) {
-    lines.push('本线程材料：', ...draft.materials.map(materialLine))
+    blocks.push({ block: 'materials', lines: ['本线程材料：', ...draft.materials.map(materialLine)] })
   }
-  if (draft.receipt !== null) lines.push(receiptLine(draft.receipt))
-  if (draft.pending !== null) lines.push(`上一轮已答复待确认：${draft.pending}`)
-  lines.push(...(draft.facts.length === 0 ? [NO_MEMORY_LINE] : ['记忆事实：', ...draft.facts.map(factLine)]))
-  if (draft.timeLine !== '') lines.push(draft.timeLine)
+  if (draft.receipt !== null) blocks.push({ block: 'receipt', lines: [receiptLine(draft.receipt)] })
+  if (draft.pending !== null) {
+    blocks.push({ block: 'pending', lines: [`上一轮已答复待确认：${draft.pending}`] })
+  }
+  blocks.push({
+    block: 'facts',
+    lines: draft.facts.length === 0 ? [NO_MEMORY_LINE] : ['记忆事实：', ...draft.facts.map(factLine)],
+  })
+  if (draft.timeLine !== '') blocks.push({ block: 'clock', lines: [draft.timeLine] })
   if (draft.history.length > 0) {
-    lines.push(
-      '',
-      '最近对话（旧→新）：',
-      ...draft.history.map(
-        (turn) => `${turn.role === 'user' ? '用户' : '助手'}：${clip(turn.text, MAX_HISTORY_CHARS)}`,
-      ),
-    )
+    blocks.push({
+      block: 'history',
+      lines: [
+        '',
+        '最近对话（旧→新）：',
+        ...draft.history.map(
+          (turn) => `${turn.role === 'user' ? '用户' : '助手'}：${clip(turn.text, MAX_HISTORY_CHARS)}`,
+        ),
+      ],
+    })
   }
-  return lines
+  return blocks
+}
+
+function render(draft: Draft): string[] {
+  return renderBlocks(draft).flatMap((rendered) => rendered.lines)
 }
 
 /** Keep ≤8 turns, dropping assistant turns first (user turns are the anchors). */
@@ -417,5 +447,22 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
     trimmed.add(block)
   }
 
-  return { lines: render(draft), trimmed: TRIM_ORDER.filter((block) => trimmed.has(block)) }
+  const blocks = renderBlocks(draft)
+  const sizes: Record<ContextSizeBlock, number> = {
+    project: 0,
+    'live-tasks': 0,
+    materials: 0,
+    receipt: 0,
+    pending: 0,
+    facts: 0,
+    clock: 0,
+    history: 0,
+  }
+  for (const rendered of blocks) sizes[rendered.block] = rendered.lines.join('\n').length
+
+  return {
+    lines: blocks.flatMap((rendered) => rendered.lines),
+    trimmed: TRIM_ORDER.filter((block) => trimmed.has(block)),
+    sizes,
+  }
 }

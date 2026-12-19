@@ -99,10 +99,31 @@ export interface DecisionContextInput {
   turnId?: string
 }
 
+/**
+ * Slice S-BQ (docs/25 E-2): characters per prompt section, so the usage report
+ * can reconcile "saved" tokens against "injected" context. `total` is the exact
+ * `prompt.length`; the parts exclude the separators between sections.
+ */
+export interface DecisionPromptSizes {
+  prefix: number
+  project: number
+  liveTasks: number
+  materials: number
+  receipt: number
+  pending: number
+  facts: number
+  clock: number
+  history: number
+  message: number
+  ticket: number
+  total: number
+}
+
 /** The prompt plus the blocks the pack had to trim (docs/33 §4.4). */
 export interface DecisionPromptTrace {
   prompt: string
   trimmed: readonly ContextBlockId[]
+  sizes: DecisionPromptSizes
 }
 
 const TIME_ZONE = 'Asia/Shanghai'
@@ -165,19 +186,37 @@ export function buildDecisionPromptTrace(context: DecisionContextInput): Decisio
     timeLine: `当前时间：${formatNow(context.now ?? new Date())}（${TIME_ZONE}）`,
   })
 
+  const prompt = [
+    ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled, queryToolsEnabled),
+    '',
+    ...pack.lines,
+    '',
+    '消息：',
+    '"""',
+    context.text.trim(),
+    '"""',
+    ...ticket,
+  ].join('\n')
+  const prefixChars = stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled, queryToolsEnabled)
+    .join('\n').length
+
   return {
-    prompt: [
-      ...stablePrefixLines(toolsEnabled, writeToolsEnabled, mediaToolsEnabled, queryToolsEnabled),
-      '',
-      ...pack.lines,
-      '',
-      '消息：',
-      '"""',
-      context.text.trim(),
-      '"""',
-      ...ticket,
-    ].join('\n'),
+    prompt,
     trimmed: pack.trimmed,
+    sizes: {
+      prefix: prefixChars,
+      project: pack.sizes.project,
+      liveTasks: pack.sizes['live-tasks'],
+      materials: pack.sizes.materials,
+      receipt: pack.sizes.receipt,
+      pending: pack.sizes.pending,
+      facts: pack.sizes.facts,
+      clock: pack.sizes.clock,
+      history: pack.sizes.history,
+      message: context.text.trim().length,
+      ticket: ticket.join('\n').length,
+      total: prompt.length,
+    },
   }
 }
 

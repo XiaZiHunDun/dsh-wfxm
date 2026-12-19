@@ -2405,6 +2405,58 @@ await check('SE: facts are the first block trimmed', () => {
     && withContextTrim(decisionReason('answer'), trace.trimmed).startsWith('decision:answer; context:trimmed:facts')
 })
 
+await check('S-BQ: the prompt trace reports per-block injected characters', () => {
+  const trace = buildDecisionPromptTrace({
+    text: '继续',
+    facts: [{ text: 'owner 偏好中文', source: 'preference:abc12345' }],
+    history: [{ role: 'user', text: '上一句' }],
+    receipt: { summary: '构建失败', outcome: 'failed', reason: 'tests' },
+    now: new Date('2026-12-19T01:00:00.000Z'),
+  })
+  const sizes = trace.sizes
+  const parts = sizes.prefix + sizes.project + sizes.liveTasks + sizes.materials
+    + sizes.receipt + sizes.pending + sizes.facts + sizes.clock + sizes.history
+    + sizes.message + sizes.ticket
+  return sizes.total === trace.prompt.length
+    && sizes.prefix > 0
+    && sizes.facts > 0
+    && sizes.history > 0
+    && sizes.receipt > 0
+    && sizes.message === '继续'.length
+    && parts <= sizes.total
+})
+
+await check('S-BQ: the foreground records the injection once per model turn', async () => {
+  const records = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbq' })
+  try {
+    const foreground = createOrchestratorForeground({
+      tasks: host.stores.tasks,
+      decide: async () => '{"action":"answer","text":"好的"}',
+      recordContext: (record) => records.push(record),
+    })
+    const outcome = await foreground({
+      result: {
+        target: { kind: 'orchestrator' },
+        duplicate: false,
+        thread,
+        project: null,
+        inbox: { id: 'inbox_sbq', msgId: 'm_sbq_2' },
+      },
+      text: '这个项目的构建脚本在哪',
+    })
+    return outcome.action === 'reply'
+      && records.length === 1
+      && records[0].turnId === 'inbox_sbq'
+      && records[0].promptVersion === DECISION_PROMPT_STAMP
+      && records[0].chars.total > 0
+      && Array.isArray(records[0].trimmed)
+  } finally {
+    host.close()
+  }
+})
+
 await check('SE: the memory seam is called once, read-only, with the turn project', async () => {
   const prompts = []
   const calls = []

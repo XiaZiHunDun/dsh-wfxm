@@ -999,6 +999,21 @@ async function main() {
                   at: fact.createdAt.slice(0, 10),
                 })),
               logger: { warn: (message) => log('front:warn', message) },
+              // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
+              // `frontdesk_context`，`usage-report` 据此做「节省 vs 注入」对账。
+              recordContext: (record) => {
+                try {
+                  stores.gateway.recordFrontDeskContext({
+                    triggerId: record.turnId,
+                    promptVersion: record.promptVersion,
+                    totalChars: record.chars.total,
+                    chars: record.chars,
+                    trimmed: record.trimmed,
+                  })
+                } catch (error) {
+                  log('front:context:warn', error instanceof Error ? error.message : String(error))
+                }
+              },
             })
           },
           pumpIntervalMs: config.pumpIntervalMs,

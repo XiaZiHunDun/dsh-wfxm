@@ -3923,6 +3923,30 @@ await check('usage-report：按尝试汇总用量，缺用量单独计数（docs
   return summary
 })
 
+await check('usage-report：注入体积按块汇总，裁剪次数单列（S-BQ）', async () => {
+  const { summarizeInjection } = await import('../../../scripts/usage-report.mjs')
+  const summary = summarizeInjection([
+    { trigger_id: 'a', total_chars: 1200, chars_json: '{"prefix":800,"facts":100,"history":300}', trimmed: 'history' },
+    { trigger_id: 'b', total_chars: 1000, chars_json: '{"prefix":800,"facts":50,"history":150}', trimmed: 'facts+history' },
+    { trigger_id: 'c', total_chars: 900, chars_json: 'not-json', trimmed: '' },
+  ])
+  assert.equal(summary.turns, 3)
+  assert.equal(summary.avgChars, Math.round(3100 / 3))
+  assert.equal(summary.maxChars, 1200)
+  assert.deepEqual(summary.blocks.map((item) => item.block), ['prefix', 'history', 'facts'])
+  assert.equal(summary.blocks[0].avg, Math.round(1600 / 3))
+  assert.deepEqual(summary.trimmed, [{ block: 'history', count: 2 }, { block: 'facts', count: 1 }])
+  assert.deepEqual(summarizeInjection([]), {
+    turns: 0,
+    totalChars: 0,
+    avgChars: 0,
+    maxChars: 0,
+    blocks: [],
+    trimmed: [],
+  })
+  return summary
+})
+
 await check('usage-report：--since 支持 7d / 24h / ISO 日期', async () => {
   const { windowStart } = await import('../../../scripts/usage-report.mjs')
   const now = Date.parse('2026-12-18T00:00:00Z')

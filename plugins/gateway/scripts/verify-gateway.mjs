@@ -98,9 +98,9 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
     .all()
     .map((row) => row.name)
   db.close()
-  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents']
+  return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents', 'frontdesk_context']
     .every((table) => names.includes(table))
-    && version.version === 11
+    && version.version === 12
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && decisionColumns.includes('evidence_refs')
@@ -161,7 +161,7 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 11
+    && version.version === 12
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && migrated !== null
@@ -547,8 +547,47 @@ await check('decisions require a reason and a known action', () => {
   return true
 })
 
-await check('route_decisions is append-only at the database level', () => {
-  const db = new DatabaseConstructor(dbPath)
+// ---- Slice S-BQ: injected-context sizes --------------------------------------
+
+await check('frontdesk_context stores one row per turn and ignores retries', () => {
+  const first = store.recordFrontDeskContext({
+    triggerId: 'trn_ctx',
+    promptVersion: 'frontdesk.decision@v1',
+    totalChars: 1_234,
+    chars: { prefix: 800, facts: 120, history: 200, message: 114 },
+    trimmed: ['facts', 'history'],
+    now: new Date('2026-12-19T01:00:00.000Z'),
+  })
+  const retry = store.recordFrontDeskContext({
+    triggerId: 'trn_ctx',
+    promptVersion: 'frontdesk.decision@v1',
+    totalChars: 9_999,
+    chars: { prefix: 1 },
+    trimmed: [],
+    now: new Date('2026-12-19T01:00:01.000Z'),
+  })
+  const rows = store.listFrontDeskContext({ since: '2026-12-19T00:00:00.000Z' })
+  return first.totalChars === 1_234
+    && retry.totalChars === 1_234
+    && rows.length === 1
+    && rows[0].chars.facts === 120
+    && rows[0].trimmed.join('+') === 'facts+history'
+    && rows[0].createdAt === '2026-12-19T01:00:00.000Z'
+})
+
+await check('frontdesk_context rejects a non-integer total and filters by since', () => {
+  assert.throws(
+    () => store.recordFrontDeskContext({ triggerId: 'trn_bad', totalChars: -1, chars: {} }),
+    (error) => error instanceof GatewayError && error.code === 'invalid-input',
+  )
+  assert.throws(
+    () => store.recordFrontDeskContext({ triggerId: 'trn_bad', totalChars: 1.5, chars: {} }),
+    (error) => error instanceof GatewayError && error.code === 'invalid-input',
+  )
+  return store.listFrontDeskContext({ since: '2026-12-20T00:00:00.000Z' }).length === 0
+})
+
+await check('route_decisions is append-only at the database level', () => {  const db = new DatabaseConstructor(dbPath)
   let updateBlocked = false
   let deleteBlocked = false
   try {

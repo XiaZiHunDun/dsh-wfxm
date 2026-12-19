@@ -12,6 +12,10 @@
  * persisted as sizes, so E-2 stays half-closed — this report is the half that
  * can be answered from data we already store.
  *
+ * Slice S-BQ closes the other half: `frontdesk_context` holds one row per model
+ * turn with the characters injected per block, so "saved vs injected" is
+ * reconciled from data instead of guessed.
+ *
  * Usage:
  *   node scripts/usage-report.mjs [--db <ops.sqlite>] [--since 7d|24h|<ISO date>] [--json]
  *
@@ -93,8 +97,54 @@ export function summarizeUsage(rows) {
   return { ...totals, hitRate, top }
 }
 
-function option(name, fallback) {
-  const args = process.argv.slice(2)
+/**
+ * Aggregate `frontdesk_context` rows (Slice S-BQ): per-block average characters
+ * per model turn, the worst turn, and how often each block was trimmed. Block
+ * names stay in the report as-is so a new block shows up without a code change.
+ */
+export function summarizeInjection(rows) {
+  const blockSums = new Map()
+  const trimmedCounts = new Map()
+  let turns = 0
+  let totalChars = 0
+  let maxChars = 0
+  for (const row of rows) {
+    let chars = {}
+    try {
+      chars = JSON.parse(String(row.chars_json ?? '{}'))
+    } catch {
+      chars = {}
+    }
+    const total = Number(row.total_chars ?? 0) || 0
+    turns += 1
+    totalChars += total
+    if (total > maxChars) maxChars = total
+    for (const [block, value] of Object.entries(chars)) {
+      const number = Number(value) || 0
+      blockSums.set(block, (blockSums.get(block) ?? 0) + number)
+    }
+    for (const block of String(row.trimmed ?? '').split('+')) {
+      if (block === '') continue
+      trimmedCounts.set(block, (trimmedCounts.get(block) ?? 0) + 1)
+    }
+  }
+  const blocks = [...blockSums.entries()]
+    .map(([block, sum]) => ({ block, avg: turns === 0 ? 0 : Math.round(sum / turns) }))
+    .sort((left, right) => right.avg - left.avg)
+  const trimmed = [...trimmedCounts.entries()]
+    .map(([block, count]) => ({ block, count }))
+    .sort((left, right) => right.count - left.count)
+  return {
+    turns,
+    totalChars,
+    avgChars: turns === 0 ? 0 : Math.round(totalChars / turns),
+    maxChars,
+    blocks,
+    trimmed,
+  }
+}
+
+function option(name, fallback) {  const args = process.argv.slice(2)
   const index = args.indexOf(`--${name}`)
   return index === -1 ? fallback : args[index + 1]
 }
@@ -120,10 +170,28 @@ function main() {
     FROM task_attempts
     WHERE COALESCE(started_at, created_at) >= ?
   `).all(new Date(start).toISOString())
+  let injectionRows = []
+  try {
+    injectionRows = db.prepare(`
+      SELECT trigger_id, prompt_version, total_chars, chars_json, trimmed, created_at
+      FROM frontdesk_context
+      WHERE created_at >= ?
+    `).all(new Date(start).toISOString())
+  } catch {
+    // Table arrives with gateway migration 012; an older library must not fail.
+    injectionRows = []
+  }
   db.close()
   const summary = summarizeUsage(rows)
+  const injection = summarizeInjection(injectionRows)
   if (json) {
-    console.log(JSON.stringify({ dbPath, since, start: new Date(start).toISOString(), ...summary }, null, 2))
+    console.log(JSON.stringify({
+      dbPath,
+      since,
+      start: new Date(start).toISOString(),
+      ...summary,
+      injection,
+    }, null, 2))
     return
   }
   const fmt = (value) => value.toLocaleString('en-US')
@@ -140,7 +208,18 @@ function main() {
       console.log(`  ${item.taskId.slice(0, 8)}  ${fmt(item.input + item.output)}  token  ${item.attempts} 次`)
     }
   }
-  console.log('不做单价（2026-12-18 决定）：只报 token 用量；常驻上下文的注入体积尚未持久化。')
+  if (injection.turns === 0) {
+    console.log('前台注入：本窗口内没有记录（S-BQ 部署后第一轮对话开始记录）。')
+  } else {
+    console.log(`前台注入：${fmt(injection.turns)} 轮 · 平均 ${fmt(injection.avgChars)} 字/轮 · 最大 ${fmt(injection.maxChars)} 字`)
+    if (injection.blocks.length > 0) {
+      console.log(`  分块均值：${injection.blocks.map((item) => `${item.block} ${fmt(item.avg)}`).join(' · ')}`)
+    }
+    console.log(`  被裁剪：${injection.trimmed.length === 0
+      ? '无'
+      : injection.trimmed.map((item) => `${item.block} ${fmt(item.count)} 次`).join(' · ')}`)
+  }
+  console.log('不做单价（2026-12-18 决定）：只报 token 用量；注入体积按字计（中文约 1 字 ≈ 0.6–0.7 token）。')
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main()

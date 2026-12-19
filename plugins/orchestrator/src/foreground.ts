@@ -34,7 +34,7 @@ import {
 } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
-import { buildDecisionPromptTrace, type ConversationTurn } from './prompt.js'
+import { buildDecisionPromptTrace, type ConversationTurn, type DecisionPromptSizes } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
 import { structuredKindOf, structuredReplyOf } from './structured.js'
 import { DECISION_PROMPT_STAMP } from './prompt-assets.js'
@@ -244,6 +244,18 @@ export interface FrontDeskQueryPort {
  */
 export interface PromptDecisionMeta {
   promptVersion?: string
+}
+
+/**
+ * Slice S-BQ (docs/25 E-2): one row per model turn — how many characters of
+ * each context block the front desk injected, and which blocks were trimmed.
+ */
+export interface FrontDeskContextRecord {
+  /** This turn's inbox id; the host keys the row by it (one turn, one row). */
+  turnId: string
+  promptVersion: string
+  chars: DecisionPromptSizes
+  trimmed: readonly ContextBlockId[]
 }
 
 export type ForegroundOutcome = (
@@ -563,6 +575,12 @@ export interface OrchestratorForegroundOptions {
    * instead of quietly looking like a thread with no history.
    */
   memory?: ((query: string, projectId: string | null) => readonly MemoryFactView[]) | null
+  /**
+   * Slice S-BQ (docs/25 E-2): what this turn injected, recorded by the host so
+   * `usage-report` can reconcile savings against injection. Best-effort: a
+   * throwing sink must not change the turn.
+   */
+  recordContext?: ((record: FrontDeskContextRecord) => void) | null
   /**
    * ⑤ rejects intents over 500 characters; validating here means an oversized
    * intent degrades instead of throwing inside `createTask`.
@@ -928,6 +946,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const mediaToolsEnabled = options.mediaToolsEnabled === true
   const taskPort = options.taskPort ?? null
   const memory = options.memory ?? null
+  const recordContext = options.recordContext ?? null
   const queries = options.queries ?? null
   // Slice S-U: 默认挂 5 个本地 R0 工具；`[]` = 这个部署没有只读查询层。
   const queryTools = options.queryTools ?? [...FRONT_DESK_QUERY_TOOLS]
@@ -1774,6 +1793,21 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     })
     const prompt = trace.prompt
     const trimmedBlocks = trace.trimmed
+
+    // Slice S-BQ (docs/25 E-2): record the injection before the model call so a
+    // turn that fails still shows how much context it carried. Never fatal.
+    if (recordContext !== null) {
+      try {
+        recordContext({
+          turnId: result.inbox.id,
+          promptVersion: DECISION_PROMPT_STAMP,
+          chars: trace.sizes,
+          trimmed: trimmedBlocks,
+        })
+      } catch (error) {
+        logger?.warn?.(`context record failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
 
     let decision: Decision
     try {

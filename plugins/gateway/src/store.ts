@@ -218,6 +218,36 @@ export interface RouteDecisionFilter {
   limit?: number
 }
 
+/**
+ * Slice S-BQ (docs/25 E-2): what one model turn injected. Written by the host
+ * from the orchestrator's context record; one row per turn (inbox id), and a
+ * retry must not add a second row.
+ */
+export interface RecordFrontDeskContextInput {
+  triggerId: string
+  promptVersion?: string | null
+  totalChars: number
+  /** Characters per block (`prefix` / `facts` / `history` / …). */
+  chars: Record<string, number>
+  trimmed?: readonly string[]
+  now?: Date
+}
+
+export interface FrontDeskContextRecord {
+  triggerId: string
+  promptVersion: string | null
+  totalChars: number
+  chars: Record<string, number>
+  trimmed: string[]
+  createdAt: string
+}
+
+export interface FrontDeskContextFilter {
+  /** Inclusive ISO lower bound on `created_at`. */
+  since?: string
+  limit?: number
+}
+
 export interface EnqueueOutboxInput {
   topic: string
   payload: Json
@@ -227,9 +257,7 @@ export interface EnqueueOutboxInput {
   /** Idempotency key; a repeated enqueue returns the existing row. */
   dedupeKey?: string | null
   now?: Date
-}
-
-export interface ClaimOutboxInput {
+}export interface ClaimOutboxInput {
   owner: string
   leaseMs: number
   limit?: number
@@ -322,6 +350,10 @@ export interface GatewayStore {
 
   appendRouteDecision(input: AppendRouteDecisionInput): RouteDecision
   listRouteDecisions(filter?: RouteDecisionFilter): RouteDecision[]
+
+  /** Slice S-BQ: persist one turn's injected-context sizes (idempotent). */
+  recordFrontDeskContext(input: RecordFrontDeskContextInput): FrontDeskContextRecord
+  listFrontDeskContext(filter?: FrontDeskContextFilter): FrontDeskContextRecord[]
 
   resolveThread(input: ResolveThreadInput): ThreadRecord
   getThread(id: string): ThreadRecord | null
@@ -431,6 +463,15 @@ interface DecisionRow {
   project_id: string | null
   project_matched_by: string | null
   evidence_refs: string | null
+}
+
+interface FrontDeskContextRow {
+  trigger_id: string
+  prompt_version: string | null
+  total_chars: number
+  chars_json: string
+  trimmed: string | null
+  created_at: string
 }
 
 interface OutboxRow {
@@ -589,6 +630,17 @@ function toDecision(row: DecisionRow): RouteDecision {
     projectId: row.project_id ?? null,
     projectMatchedBy: (row.project_matched_by ?? null) as RouteDecision['projectMatchedBy'],
     evidenceRefs: parseEvidenceRefs(row.evidence_refs),
+  }
+}
+
+function toFrontDeskContext(row: FrontDeskContextRow): FrontDeskContextRecord {
+  return {
+    triggerId: row.trigger_id,
+    promptVersion: row.prompt_version,
+    totalChars: row.total_chars,
+    chars: parseJson(row.chars_json) as Record<string, number>,
+    trimmed: row.trimmed === null || row.trimmed === '' ? [] : row.trimmed.split('+'),
+    createdAt: row.created_at,
   }
 }
 
@@ -799,6 +851,21 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   `)
   const listDecisionsAll = db.prepare(
     'SELECT * FROM route_decisions ORDER BY created_at ASC, rowid ASC',
+  )
+  const insertFrontDeskContext = db.prepare(`
+    INSERT INTO frontdesk_context(
+      trigger_id, prompt_version, total_chars, chars_json, trimmed, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(trigger_id) DO NOTHING
+  `)
+  const selectFrontDeskContext = db.prepare(
+    'SELECT * FROM frontdesk_context WHERE trigger_id = ?',
+  )
+  const listFrontDeskContextSince = db.prepare(
+    'SELECT * FROM frontdesk_context WHERE created_at >= ? ORDER BY created_at ASC, rowid ASC',
+  )
+  const listFrontDeskContextAll = db.prepare(
+    'SELECT * FROM frontdesk_context ORDER BY created_at ASC, rowid ASC',
   )
   /** Slice CE (P2-1): one trigger gets exactly one disposition. */
   const findDecisionByTrigger = db.prepare(
@@ -1418,6 +1485,35 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         ? decisions
         : decisions.filter((decision) => decision.action === filter.action)
       return limit === undefined ? filtered : filtered.slice(0, limit)
+    },
+
+    recordFrontDeskContext(input) {
+      const triggerId = requiredText(input.triggerId, 'triggerId')
+      if (!Number.isInteger(input.totalChars) || input.totalChars < 0) {
+        throw new GatewayError('invalid-input', 'totalChars must be a non-negative integer')
+      }
+      const existing = selectFrontDeskContext.get(triggerId) as FrontDeskContextRow | undefined
+      if (existing !== undefined) return toFrontDeskContext(existing)
+      insertFrontDeskContext.run(
+        triggerId,
+        optionalText(input.promptVersion, 'promptVersion'),
+        input.totalChars,
+        JSON.stringify(input.chars ?? {}),
+        (input.trimmed ?? []).filter((block) => typeof block === 'string').join('+') || null,
+        (input.now ?? new Date()).toISOString(),
+      )
+      const row = selectFrontDeskContext.get(triggerId) as FrontDeskContextRow
+      return toFrontDeskContext(row)
+    },
+
+    listFrontDeskContext(filter) {
+      const rows = (filter?.since === undefined
+        ? listFrontDeskContextAll.all()
+        : listFrontDeskContextSince.all(filter.since)) as FrontDeskContextRow[]
+      const records = rows.map(toFrontDeskContext)
+      const limit = filter?.limit === undefined ? undefined : Math.max(1, Math.floor(filter.limit))
+      if (limit === undefined) return records
+      return records.slice(-limit)
     },
 
     resolveThread(input) {
