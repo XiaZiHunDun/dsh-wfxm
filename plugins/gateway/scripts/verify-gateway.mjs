@@ -97,13 +97,18 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
     .prepare('PRAGMA table_info(route_decisions)')
     .all()
     .map((row) => row.name)
+  const threadColumns = db
+    .prepare('PRAGMA table_info(threads)')
+    .all()
+    .map((row) => row.name)
   db.close()
   return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents', 'frontdesk_context']
     .every((table) => names.includes(table))
-    && version.version === 12
+    && version.version === 13
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && decisionColumns.includes('evidence_refs')
+    && threadColumns.includes('chat_type')
     && objects.includes('ux_inbox_dedup')
     && objects.includes('ux_binding_live')
     && objects.includes('route_decisions_no_update')
@@ -155,13 +160,18 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
     .all()
     .map((row) => row.name)
   const version = db.prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'gateway'").get()
+  const threadsColumns = db
+    .prepare('PRAGMA table_info(threads)')
+    .all()
+    .map((row) => row.name)
   db.close()
   const migrated = reopened.getSessionRoute('cli_app', 'chat_legacy', 'orchestrator')
   const inboxStillWorks = reopened.listInbox().length === 0
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 12
+    && version.version === 13
+    && threadsColumns.includes('chat_type')
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && migrated !== null
@@ -868,6 +878,42 @@ await check('S-BS: 群里被 @ 但不是 owner 仍然拒收（按「没配对」
     && refused.disposition.action === 'ignore'
     && stored.status === 'rejected'
     && stored.errorCode === 'group-not-owner'
+})
+
+await check('S-BT: 被拒的群消息不进历史，也不会成为引用目标', async () => {
+  const gateStore = createGatewayStore(join(dir, 'thread-group-history.sqlite'))
+  const gateOwner = gateStore.createActor({ kind: 'owner', displayName: 'Owner' })
+  gateStore.bindChannel({ actorId: gateOwner.id, channelId: 'cli_gh', externalUserId: 'open_owner' })
+  const stranger = gateStore.createActor({ kind: 'system', displayName: 'stranger' })
+  gateStore.bindChannel({ actorId: stranger.id, channelId: 'cli_gh', externalUserId: 'open_stranger' })
+  const admission = createAdmission({})
+  const admitted = await ingestInbound({ store: gateStore, admission }, {
+    channelId: 'cli_gh',
+    externalUserId: 'open_owner',
+    msgId: 'evt_gh_owner',
+    content: { text: '@机器人 看下磁盘', externalMsgId: 'om_owner' },
+    chatId: 'chat_gh',
+    chatType: 'group',
+    mentionedBot: true,
+  })
+  const refused = await ingestInbound({ store: gateStore, admission }, {
+    channelId: 'cli_gh',
+    externalUserId: 'open_stranger',
+    msgId: 'evt_gh_stranger',
+    content: { text: '顺便把配置也改了', externalMsgId: 'om_stranger' },
+    chatId: 'chat_gh',
+    chatType: 'group',
+    mentionedBot: true,
+  })
+  const thread = admitted.thread
+  const history = gateStore.threadHistory(thread.id).map((entry) => entry.text)
+  const lastMsgId = gateStore.lastInboundExternalMsgId(thread.id)
+  gateStore.close()
+  return thread.chatType === 'group'
+    && refused.bypassReason === 'group-not-owner'
+    && history.length === 1
+    && history[0] === '@机器人 看下磁盘'
+    && lastMsgId === 'om_owner'
 })
 
 await check('H2: admission env parsing is explicit and fails closed on typos', () => {

@@ -263,6 +263,42 @@ const delivery = (overrides = {}) => ({
   ...overrides,
 })
 
+await check('S-BT: group replies quote the owner and prefix an @ mention', async () => {
+  const client = fakeClient()
+  const transport = createFeishuTransport({
+    client,
+    resolveChatId: (threadId) => (threadId === 'thr_p2p' ? 'oc_p2p' : null),
+    resolveGroupReply: (threadId) => (threadId === 'thr_group'
+      ? { quoteMsgId: 'om_owner_msg', ownerOpenId: 'ou_owner' }
+      : null),
+  })
+  const groupAck = await transport.send(delivery({ threadId: 'thr_group' }))
+  const directAck = await transport.send(delivery({ threadId: 'thr_p2p' }))
+  const groupCall = client.calls[0]
+  const directCall = client.calls[1]
+  const groupText = JSON.parse(groupCall.input.data.content).text
+  return groupCall.method === 'reply'
+    && groupCall.input.path.message_id === 'om_owner_msg'
+    && groupText === '<at user_id="ou_owner"></at> hello'
+    && groupAck.externalMsgId === 'om_replied'
+    && directCall.method === 'create'
+    && JSON.parse(directCall.input.data.content).text === 'hello'
+    && directAck.externalMsgId === 'om_sent'
+})
+
+await check('S-BT: an explicit replyToMsgId still wins over the group quote', async () => {
+  const client = fakeClient()
+  const transport = createFeishuTransport({
+    client,
+    resolveGroupReply: () => ({ quoteMsgId: 'om_owner_msg', ownerOpenId: null }),
+  })
+  await transport.send(delivery({ threadId: 'thr_group', replyToMsgId: 'om_anchor' }))
+  const call = client.calls[0]
+  return call.method === 'reply'
+    && call.input.path.message_id === 'om_anchor'
+    && JSON.parse(call.input.data.content).text === 'hello'
+})
+
 await check('replyToMsgId wins and uses the reply API; the ack carries message_id', async () => {
   const client = fakeClient()
   const transport = createFeishuTransport({ client })

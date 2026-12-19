@@ -833,6 +833,7 @@ export async function ingestInbound(
       topicId: input.topicId ?? null,
       rootMsgId: input.rootMsgId ?? null,
       projectId: input.projectId ?? null,
+      chatType: input.chatType ?? null,
       now,
     })
 

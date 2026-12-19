@@ -97,14 +97,14 @@
 
 | # | 缺口 | 证据 | 影响 |
 |---|---|---|---|
-| G1 | 群聊无 `@` 准入 | **已按「@ 机器人 + owner」放行（2026-12-19 S-BS）**：`normalize` 比对 `mentions[].id.open_id` 与 `botOpenId` 产出 `mentionedBot`，admission 用 `group-not-mentioned` / `group-not-owner` 分段拒收；@ 且 owner 才进前台（[16 §12.242](16-部署与运行.md)） | 群内 `/bind`、群内发言范围与多人群历史共享仍未定 |
+| G1 | 群聊无 `@` 准入 | **已按「@ 机器人 + owner」放行（2026-12-19 S-BS）**：`normalize` 比对 `mentions[].id.open_id` 与 `botOpenId` 产出 `mentionedBot`，admission 用 `group-not-mentioned` / `group-not-owner` 分段拒收；@ 且 owner 才进前台（[16 §12.242](16-部署与运行.md)）。S-BT 补齐群内口径：回复引用 + @、群内不放行 `/bind`、群友消息不进历史 | 多人群历史共享与「谁在说」仍未定 |
 | G2 | 语音 / 纯文件无文本化 | **已闭环**：语音由 `plugins/feishu` 的 ASR 转写；文件 / 图片附件入站即抽正文并写成「本地路径」随消息进管家，任务里还能再调 `docs_extract` 取表格（[16 §12.35](16-部署与运行.md)、[16 §12.48](16-部署与运行.md)） | 无 |
 | G3 | 无「线程材料清单」 | **已闭环（2026-12-18）**：从宿主给的 12 轮历史里抽附件行（`[文件/图片/视频附件] … 本地路径：…`），ContextPack 增「本线程材料」块（≤3 条，§4.4）；不新增表 / 端口 / 入站格式 | 窗口外的旧材料仍不列出（超出 12 轮） |
 | G4 | 自然语言看不到跨线程任务 | **已闭环（2026-12-18）**：ContextPack 的活任务扩到「本会话其他线程」（标「其他话题」，总量仍 ≤2）；① 不再把多活任务挡成 `ask`，改交前台（S-BD）；前台在 ≥2 活任务时把 `accept` / `attach` / `stop` 一律改问「哪一个」（`ambiguous-task`），只读回答照常；S-BH 起 ① 先用本轮项目收窄候选 | 无（同项目仍有 ≥2 条时才问「哪一个」） |
 | G5 | 「确认一次」无状态 | **已闭环**：宿主按最后一条 `decision:ack` 注入 `pendingAck`（S-B），规则 3 约束同一意图不再重复 `ack` | 无 |
 | G6 | 回执追问缺料 | **已闭环（2026-12-18）**：回执块补「任务短号 + 结果 + 原因码」，`error:<code>` 不再只藏在证据里被 3 条上限挤掉（§4.4） | 无 |
 | G7 | `structured` 无专门策略 | **已闭环（2026-12-18）**：新增 `structured.ts` 把结构化消息拦在模型之前——表情只记上下文，位置 / 合并转发 / 名片 / 日程 / 投票 / 待办回固定回执并记 `structured:<kind>`，永不建任务；合并转发摘要由 S-BG 展开前 5 条正文 | 无（S-BG 后正文进线程历史，回执仍只回条数） |
-| G8 | 群上下文无「谁在说」 | **重开（2026-12-19）**：群聊已按「@ 机器人 + owner」放行（G1 / S-BS），被 @ 的群消息进入同一群线程；当前只认 owner 发言，多人群的「谁在说」、历史共享与回复可见范围仍未定（[16 §12.242](16-部署与运行.md)） | 多人群场景下历史会混在一起 |
+| G8 | 群上下文无「谁在说」 | **部分闭环（2026-12-19 S-BT）**：群内只认 owner（其他人被准入拒收且不进历史），回复引用 owner 原消息并 @ 他们；多人群的「谁在说」仍未建模（同线程只有 owner 的行） | 多人群场景下无法区分其他成员 |
 | G9 | 无决策 golden 集 | **已闭环**：`scripts/verify-decision-golden.mjs` 30 条表驱动 golden（S-F），注册进 `verify-all` | 无 |
 | G10 | 开放式开发需求缺闭环 | **已闭环（2026-12-18）**：`accept.scope/mode`、任务 `scope`/`mode` 列与只读闸（S-G）；缺陷型由 `mode:"diagnose"` 结构化分类，执行器给【诊断模式】块并强制只读（S-BE） | 无 |
 
@@ -570,6 +570,7 @@ calendar/finance 并新增 health/home 两个 store，`DSH_WFXM_FRONTDESK_QUERY=
 | 2026-12-17 | S-AL 补丁：`serve.mjs` 的 `mail_lookup` 适配器透传 `unread` / `flagged`（首版漏透传，真机回归暴露）；查询块版本仍为 `query:6` |
 | 2026-12-18 | G1 收口为「仅单聊」：飞书 `normalize` 产出 `chatType`，admission 增 `group-chat-unsupported`（`chat_type` 非空且非 `p2p` 整类拒收；缺失时放行）；不做 @ 识别、不请求 `bot/v3/info`；`verify-feishu` +1、`verify-gateway` +1，套件总数仍 100 |
 | 2026-12-19 | S-BS 放开 G1：owner 拍板「群聊只在 @ 机器人 且发送者是 owner 时放行」；`normalize` 用 `mentions[].id.open_id` 与凭据 `botOpenId` 比对产出 `mentionedBot`（未配置 fail-closed），admission 分段给 `group-not-mentioned` / `group-not-owner`；`serve` 透传 `botOpenId` 与 `mentionedBot`；`verify-feishu` 74 → **75**、`verify-gateway` 208 → **209** |
+| 2026-12-19 | S-BT 补齐群内三条口径：group 回复引用 owner 最近一条消息并 @ 他们（gateway v13 `threads.chat_type` + transport `resolveGroupReply`）；群内不放行 `/bind`；`threadHistory` 排除 `rejected`，群友消息不进上下文；`verify-gateway` **210**、`verify-feishu` **77** |
 | 2026-12-18 | S-AZ 落地（G6 收口）：回执块补「任务短号 / 结果 / 原因码」，`error:<code>` 不再藏在证据里；块内 200 字预算先丢证据、摘要下限 40 字；不新增工具 / 动作 / 环境变量，提示块版本不变；`verify-orchestrator` 219 → **223** |
 | 2026-12-18 | S-BA 落地（G3 收口）：`materials.ts` 从 12 轮历史抽附件路径，ContextPack 增「本线程材料」块（≤3 / 300 字 / 位置在任务与回执之间 / 无材料不占行）；不新增表与端口，`verify-orchestrator` 223 → **227**、`verify-butler-prompt` 8 → **9** |
 | 2026-12-18 | S-BB 落地（G7 收口）：`structured.ts` 把结构化消息拦在模型之前（表情只记上下文、其余固定回执、未知 wire 通用句），`reason.ts` 增闭族 `structured:<kind>`；不新增提示块 / 工具 / 环境变量；`verify-orchestrator` 227 → **231** |

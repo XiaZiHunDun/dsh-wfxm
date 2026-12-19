@@ -250,6 +250,16 @@ export interface FeishuTransportOptions {
    * hands us the chat id; this plugin never touches the store).
    */
   readonly resolveChatId?: (threadId: string) => string | null | Promise<string | null>
+  /**
+   * S-BT: 群聊回复的落点。宿主只在「线程 `chat_type` 非 `p2p`」时返回非 null：
+   * `quoteMsgId` 是 owner 最近一条被接收消息（用它引用回复），`ownerOpenId`
+   * 用来在正文前 @ owner。返回 null = 按普通消息发，不引用不 @。
+   */
+  readonly resolveGroupReply?: (
+    threadId: string,
+  ) => { quoteMsgId: string | null; ownerOpenId: string | null } | null | Promise<
+    { quoteMsgId: string | null; ownerOpenId: string | null } | null
+  >
   readonly logger?: FeishuTransportLogger
   readonly maxSegmentChars?: number
   /**
@@ -391,6 +401,18 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
       rendered.push(renderMention(item))
     }
     return rendered.length === 0 ? text : `${rendered.join(' ')} ${text}`
+  }
+
+  /**
+   * S-BT: 群内回复在正文前 @ owner。payload 自带 `mentions` 时不重复加；
+   * 非对象 payload 原样返回（`textWithMentions` 会忽略）。
+   */
+  const withOwnerMention = (payload: Json, openId: string): Json => {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return payload
+    const record = payload as Record<string, Json>
+    const existing = record.mentions
+    if (Array.isArray(existing) && existing.length > 0) return payload
+    return { ...record, mentions: [{ openId }] }
   }
 
   /** Feishu `post` body: one row per line, mentions and a space on row one. */
@@ -705,8 +727,20 @@ export function createFeishuTransport(options: FeishuTransportOptions): Transpor
       }
       // `@` mentions live in the text payload (`mentions: [{openId, name}]`),
       // so a rich/card reply still degrades to something addressable.
-      const rendered = textWithMentions(text, payload)
-      const address = await addressOf(delivery)
+      // S-BT: 群聊里先问宿主「这条线程怎么回」——引用 owner 最近一条消息并 @ 他们。
+      const group = delivery.threadId === null || options.resolveGroupReply === undefined
+        ? null
+        : await options.resolveGroupReply(delivery.threadId)
+      const rendered = textWithMentions(
+        text,
+        group === null || group.ownerOpenId === null
+          ? payload
+          : withOwnerMention(payload, group.ownerOpenId),
+      )
+      const noReply = delivery.replyToMsgId === null || delivery.replyToMsgId === ''
+      const address = group !== null && group.quoteMsgId !== null && noReply
+        ? { kind: 'reply' as const, messageId: group.quoteMsgId }
+        : await addressOf(delivery)
       const segments = segmentText(rendered, maxSegmentChars)
       let firstMessageId: string | null = null
       for (let index = 0; index < segments.length; index += 1) {

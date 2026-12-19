@@ -100,6 +100,8 @@ export interface ThreadRecord {
   topicId: string | null
   rootMsgId: string | null
   projectId: string | null
+  /** S-BT: 渠道 `chat_type`（`p2p` / `group`）；null = 渠道没给，回复不做引用/@。 */
+  chatType: string | null
   createdAt: string
   lastMsgAt: string | null
 }

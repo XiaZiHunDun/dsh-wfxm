@@ -121,6 +121,8 @@ export interface ResolveThreadInput {
   topicId?: string | null
   rootMsgId?: string | null
   projectId?: string | null
+  /** S-BT: 渠道给的 `chat_type`（`p2p` / `group`）；写一次后不再改。 */
+  chatType?: string | null
   now?: Date
 }
 
@@ -358,6 +360,11 @@ export interface GatewayStore {
   resolveThread(input: ResolveThreadInput): ThreadRecord
   getThread(id: string): ThreadRecord | null
   /**
+   * S-BT: 本线程最近一条被接收消息的渠道消息 id（群内回复用它引用 owner 的话）；
+   * 没有就返回 `null`，调用方按普通消息发。
+   */
+  lastInboundExternalMsgId(threadId: string): string | null
+  /**
    * Sticky project for one thread (11 §5.3.1). Threads always exist once a
    * message is routed, so `/use` persists here even before the chat has a
    * session route row.
@@ -446,6 +453,8 @@ interface ThreadRow {
   topic_id: string | null
   root_msg_id: string | null
   project_id: string | null
+  /** S-BT: `p2p` / `group` / null（渠道没给）。 */
+  chat_type: string | null
   created_at: string
   last_msg_at: string | null
 }
@@ -611,6 +620,7 @@ function toThread(row: ThreadRow): ThreadRecord {
     topicId: row.topic_id,
     rootMsgId: row.root_msg_id,
     projectId: row.project_id,
+    chatType: row.chat_type ?? null,
     createdAt: row.created_at,
     lastMsgAt: row.last_msg_at,
   }
@@ -889,10 +899,11 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   `)
   const insertThread = db.prepare(`
     INSERT INTO threads(
-      id, channel_id, chat_id, kind, topic_id, root_msg_id, project_id, created_at, last_msg_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, channel_id, chat_id, kind, topic_id, root_msg_id, project_id, chat_type, created_at, last_msg_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const touchThread = db.prepare('UPDATE threads SET last_msg_at = ? WHERE id = ?')
+  const rememberThreadChatType = db.prepare('UPDATE threads SET chat_type = ? WHERE id = ?')
   const updateThreadProject = db.prepare('UPDATE threads SET project_id = ? WHERE id = ?')
   const listThreadsAll = db.prepare(
     'SELECT * FROM threads ORDER BY last_msg_at ASC, rowid ASC',
@@ -965,8 +976,15 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   )
   const listHistoryInbox = db.prepare(`
     SELECT content_json, received_at FROM inbox
-     WHERE thread_id = ? AND kind = 'message' AND status <> 'failed'
+     WHERE thread_id = ? AND kind = 'message' AND status NOT IN ('failed', 'rejected')
      ORDER BY received_at DESC, rowid DESC LIMIT ?
+  `)
+  // S-BT: 群内回复引用 owner 最近一条被接收的消息。inbox 没有单独的
+  // external_msg_id 列，渠道消息 id 在 `content_json.externalMsgId` 里。
+  const selectLastInboundContent = db.prepare(`
+    SELECT content_json FROM inbox
+     WHERE thread_id = ? AND kind = 'message' AND status NOT IN ('failed', 'rejected')
+     ORDER BY received_at DESC, rowid DESC LIMIT 1
   `)
   const listHistoryOutbox = db.prepare(`
     SELECT payload_json, COALESCE(sent_at, created_at) AS at FROM outbox
@@ -1166,6 +1184,15 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       return entries
         .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1))
         .slice(-n)
+    },
+
+    lastInboundExternalMsgId(threadId) {
+      const row = selectLastInboundContent.get(threadId) as { content_json: string } | undefined
+      if (row === undefined) return null
+      const content = parseJson(row.content_json)
+      if (typeof content !== 'object' || content === null || Array.isArray(content)) return null
+      const externalMsgId = (content as Record<string, Json>).externalMsgId
+      return typeof externalMsgId === 'string' && externalMsgId !== '' ? externalMsgId : null
     },
 
     updateInboxStatus(id, status, errorCode) {
@@ -1522,6 +1549,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       const topicId = optionalText(input.topicId, 'topicId')
       const rootMsgId = optionalText(input.rootMsgId, 'rootMsgId')
       const projectId = optionalText(input.projectId, 'projectId')
+      const chatType = optionalText(input.chatType, 'chatType')
       const kind: ThreadKind = topicId === null ? 'root' : 'topic'
       const nowIso = (input.now ?? new Date()).toISOString()
 
@@ -1534,6 +1562,10 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       ) as ThreadRow | undefined
       if (existing !== undefined) {
         touchThread.run(nowIso, existing.id)
+        // S-BT: 老线程没有 `chat_type` 时用本轮补一次；已知就不再改。
+        if (chatType !== null && (existing.chat_type ?? null) === null) {
+          rememberThreadChatType.run(chatType, existing.id)
+        }
         return toThread(selectThreadById.get(existing.id) as ThreadRow)
       }
 
@@ -1545,6 +1577,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         topicId,
         rootMsgId,
         projectId,
+        chatType,
         createdAt: nowIso,
         lastMsgAt: nowIso,
       }
@@ -1557,6 +1590,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
           thread.topicId,
           thread.rootMsgId,
           thread.projectId,
+          thread.chatType,
           thread.createdAt,
           thread.lastMsgAt,
         )

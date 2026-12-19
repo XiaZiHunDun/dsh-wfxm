@@ -1143,6 +1143,22 @@ async function main() {
           client,
           patchDelayMs: 8000,
           resolveChatId: (threadId) => host?.stores.gateway.getThread(threadId)?.chatId ?? null,
+          // S-BT: 群聊回复引用 owner 最近一条被接收的消息，并在正文前 @ 他们；
+          // 单聊或渠道没给 `chat_type` 时返回 null，按普通消息发。
+          resolveGroupReply: (threadId) => {
+            const gatewayStore = host?.stores.gateway
+            if (gatewayStore === undefined) return null
+            const thread = gatewayStore.getThread(threadId)
+            if (thread === null || thread.chatType === null || thread.chatType === 'p2p') return null
+            const owner = gatewayStore.listActors().find((actor) => actor.kind === 'owner') ?? null
+            const binding = owner === null
+              ? null
+              : gatewayStore.listBindings().find((row) => row.actorId === owner.id) ?? null
+            return {
+              quoteMsgId: gatewayStore.lastInboundExternalMsgId(threadId),
+              ownerOpenId: binding?.externalUserId ?? null,
+            }
+          },
           logger: {
             info: (message, meta) => log('transport', meta === undefined ? message : { message, ...meta }),
             warn: (message, meta) => log('transport:warn', meta === undefined ? message : { message, ...meta }),
