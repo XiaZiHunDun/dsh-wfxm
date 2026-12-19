@@ -813,7 +813,7 @@ await check('H2: an oversized payload is rejected before triage', async () => {
     && stored.errorCode === 'content-too-large'
 })
 
-await check('G1: group chats are out of scope; only p2p is routed', async () => {
+await check('S-BS: 群聊只在 @ 机器人 且 owner 时放行', async () => {
   const gateStore = createGatewayStore(join(dir, 'admission-group.sqlite'))
   const gateOwner = gateStore.createActor({ kind: 'owner', displayName: 'Owner' })
   gateStore.bindChannel({ actorId: gateOwner.id, channelId: 'cli_group', externalUserId: 'open_group' })
@@ -824,18 +824,50 @@ await check('G1: group chats are out of scope; only p2p is routed', async () => 
     chatId: 'chat_group',
     ...input,
   })
-  const group = await send({ msgId: 'evt_group', content: { text: '大家早' }, chatType: 'group' })
-  const stored = gateStore.getInbox(group.inbox.id)
+  const plain = await send({ msgId: 'evt_group_plain', content: { text: '大家早' }, chatType: 'group' })
+  const storedPlain = gateStore.getInbox(plain.inbox.id)
+  const mentioned = await send({
+    msgId: 'evt_group_at',
+    content: { text: '@机器人 看下磁盘' },
+    chatType: 'group',
+    mentionedBot: true,
+  })
+  const storedMentioned = gateStore.getInbox(mentioned.inbox.id)
   const direct = await send({ msgId: 'evt_p2p', content: { text: '在吗' }, chatType: 'p2p' })
   const unknown = await send({ msgId: 'evt_unknown', content: { text: '这条没有 chat_type' } })
-  return group.bypassReason === 'group-chat-unsupported'
-    && group.target.kind === 'none'
-    && group.disposition.action === 'ignore'
-    && group.disposition.reason.startsWith('admission:')
-    && stored.status === 'rejected'
-    && stored.errorCode === 'group-chat-unsupported'
+  return plain.bypassReason === 'group-not-mentioned'
+    && plain.target.kind === 'none'
+    && plain.disposition.action === 'ignore'
+    && plain.disposition.reason.startsWith('admission:')
+    && storedPlain.status === 'rejected'
+    && storedPlain.errorCode === 'group-not-mentioned'
+    && mentioned.bypassReason === null
+    && mentioned.target.kind === 'orchestrator'
+    && storedMentioned.status !== 'rejected'
     && direct.bypassReason === null && direct.target.kind === 'orchestrator'
     && unknown.bypassReason === null && unknown.target.kind === 'orchestrator'
+})
+
+await check('S-BS: 群里被 @ 但不是 owner 仍然拒收（按「没配对」留审计）', async () => {
+  const gateStore = createGatewayStore(join(dir, 'admission-group-other.sqlite'))
+  const stranger = gateStore.createActor({ kind: 'system', displayName: 'stranger' })
+  gateStore.bindChannel({ actorId: stranger.id, channelId: 'cli_group_x', externalUserId: 'open_stranger' })
+  const admission = createAdmission({})
+  const refused = await ingestInbound({ store: gateStore, admission }, {
+    channelId: 'cli_group_x',
+    externalUserId: 'open_stranger',
+    msgId: 'evt_group_stranger',
+    content: { text: '@机器人 帮我改配置' },
+    chatId: 'chat_group_x',
+    chatType: 'group',
+    mentionedBot: true,
+  })
+  const stored = gateStore.getInbox(refused.inbox.id)
+  return refused.bypassReason === 'group-not-owner'
+    && refused.target.kind === 'none'
+    && refused.disposition.action === 'ignore'
+    && stored.status === 'rejected'
+    && stored.errorCode === 'group-not-owner'
 })
 
 await check('H2: admission env parsing is explicit and fails closed on typos', () => {

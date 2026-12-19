@@ -3,7 +3,8 @@
  *
  * 这里只做四件确定性的事，全部在内存里完成，不碰存储、不调模型：
  * - 渠道 allowlist（未配置 = 全部放行，保持向后兼容）
- * - 单聊范围（G1：非 `p2p` 的群聊/话题群整类拒收；渠道给不出 `chat_type` 时不拦）
+ * - 群聊准入（S-BS：非 `p2p` 只放行「@ 机器人 且 发送者是 owner」；渠道给不出
+ *   `chat_type` 时不拦）
  * - 每个主体的固定窗口限流（actor 或未配对的外部身份）
  * - 单条消息内容上限
  *
@@ -12,7 +13,10 @@
 
 export type AdmissionRejectCode =
   | 'channel-not-allowed'
+  /** 2026-12-18 G1 的历史码；群聊改由下面两个码分段拒绝，旧审计行仍可能是它。 */
   | 'group-chat-unsupported'
+  | 'group-not-mentioned'
+  | 'group-not-owner'
   | 'rate-limited'
   | 'content-too-large'
 
@@ -26,9 +30,13 @@ export interface AdmissionCheckInput {
   channelId: string
   /** actorId when paired, otherwise the channel identity; never empty. */
   subject: string
+  /** S-BS: 已配对主体的种类；未配对时缺省，群聊按「不是 owner」处理。 */
+  subjectKind?: 'owner' | 'system' | null
   content: unknown
   /** G1: channel chat type (`p2p` / `group`); `null`/absent = unknown → no gate. */
   chatType?: string | null
+  /** S-BS: 这条消息是否 @ 了机器人（`false`/缺省 = 不是给我们的话）。 */
+  mentionedBot?: boolean | null
   now?: Date
 }
 
@@ -138,14 +146,23 @@ export function createAdmission(policy: AdmissionPolicy, options: AdmissionOptio
         }
       }
 
-      // G1：当前只做单聊。群聊/话题群（`chat_type` 非空且非 `p2p`）整类拒收，
-      // 不做「被 @ 才响应」的判定；渠道给不出 `chat_type` 时保持旧行为，避免误伤。
+      // S-BS（docs/27 §六.6）：群聊只在「@ 机器人 且 发送者是 owner」时放行。
+      // 渠道给不出 `chat_type` 时保持旧行为，避免误伤其他渠道。
       const chatType = input.chatType ?? null
       if (chatType !== null && chatType !== 'p2p') {
-        return {
-          admit: false,
-          code: 'group-chat-unsupported',
-          reason: `chat_type "${chatType}" is out of scope: only p2p chats are supported`,
+        if (input.mentionedBot !== true) {
+          return {
+            admit: false,
+            code: 'group-not-mentioned',
+            reason: `chat_type "${chatType}": the bot only answers when @-mentioned`,
+          }
+        }
+        if (input.subjectKind !== 'owner') {
+          return {
+            admit: false,
+            code: 'group-not-owner',
+            reason: `chat_type "${chatType}": only the owner may trigger the bot in a group`,
+          }
         }
       }
 

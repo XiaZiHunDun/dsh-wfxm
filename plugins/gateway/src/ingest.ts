@@ -162,7 +162,10 @@ export type BypassReason =
   | 'unknown-command'
   | 'incident-report'
   | 'channel-not-allowed'
+  /** 2026-12-18 G1 的历史码，仍出现在旧审计行里。 */
   | 'group-chat-unsupported'
+  | 'group-not-mentioned'
+  | 'group-not-owner'
   | 'rate-limited'
   | 'content-too-large'
 
@@ -233,6 +236,8 @@ export interface IngestInboundInput {
   chatId?: string | null
   /** G1: channel chat type (`p2p` / `group`); absent = unknown, no gate. */
   chatType?: string | null
+  /** S-BS: 这条消息是否 @ 了机器人；群聊准入只认 `true`。 */
+  mentionedBot?: boolean | null
   topicId?: string | null
   rootMsgId?: string | null
   replyToMsgId?: string | null
@@ -750,11 +755,14 @@ export async function ingestInbound(
     if (stored.duplicate) return duplicateResult(store, stored.inbox)
 
     // H2: limit/flood control applies before a pairing code can be claimed.
+    // S-BS: 未配对的身份还不知道是不是 owner，群聊按「不是 owner」处理。
     const gate = deps.admission?.check({
       channelId: input.channelId,
       subject: input.externalUserId ?? 'anonymous',
+      subjectKind: null,
       content: input.content,
       chatType: input.chatType ?? null,
+      mentionedBot: input.mentionedBot ?? null,
       now,
     })
     if (gate !== undefined && !gate.admit) {
@@ -904,8 +912,10 @@ export async function ingestInbound(
   const gate = deps.admission?.check({
     channelId: input.channelId,
     subject: resolved.actor.id,
+    subjectKind: resolved.actor.kind,
     content: input.content,
     chatType: input.chatType ?? null,
+    mentionedBot: input.mentionedBot ?? null,
     now,
   })
   if (gate !== undefined && !gate.admit) {

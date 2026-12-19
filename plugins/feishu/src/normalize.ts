@@ -39,6 +39,8 @@ export interface NormalizedInbound {
   readonly chatId: string | null
   /** Feishu `chat_type` (`p2p` / `group`); `null` when the wire omits it. */
   readonly chatType: string | null
+  /** S-BS: 这条消息是否 @ 了机器人（群聊准入只认 `true`）。 */
+  readonly mentionedBot: boolean
   /** Feishu `thread_id` (topic group); maps to ① `topicId`. */
   readonly topicId: string | null
   readonly rootMsgId: string | null
@@ -67,6 +69,11 @@ export interface NormalizedInbound {
 export interface NormalizeOptions {
   /** Fallback when the envelope carries no `app_id` (single-bot setups). */
   readonly defaultChannelId?: string
+  /**
+   * S-BS: 机器人自己的 `open_id`。用来判断群聊消息是否 @ 了机器人；
+   * 未配置时一律按「没 @」处理（群聊拒绝是 fail-closed，不会误放行）。
+   */
+  readonly botOpenId?: string | null
   readonly now?: () => Date
 }
 
@@ -334,6 +341,17 @@ function describeStructured(messageType: string, record: LooseRecord | null): st
 }
 
 /**
+ * S-BS：`mentions[].id.open_id` 与配置的机器人 open_id 比对。
+ * 没配 `botOpenId` 时返回 `false` —— 群聊按「没 @」拒绝，不会误放行。
+ */
+function mentionsBot(message: LooseRecord, botOpenId: string | null): boolean {
+  if (botOpenId === null) return false
+  const mentions = message.mentions
+  if (!Array.isArray(mentions)) return false
+  return mentions.some((item) => asRecord(asRecord(item)?.id)?.open_id === botOpenId)
+}
+
+/**
  * Normalize one `im.message.receive_v1` event. Returns `null` when the event
  * is malformed or bot-authored — the caller logs metadata, never content.
  */
@@ -357,8 +375,9 @@ export function normalizeFeishuMessageEvent(
   const channelId = asText(header.app_id) ?? options?.defaultChannelId ?? null
   const externalMsgId = asText(message?.message_id)
   const chatId = asText(message?.chat_id)
-  // G1（收窄）：只认单聊；群聊由 ① 准入整类拒收（不解析 `mentions`）。
+  // S-BS：`chat_type` 交给 ① 准入（群聊只放行「@ 机器人 且 限 owner」）。
   const chatType = asText(message?.chat_type)
+  const mentionedBot = mentionsBot(message, asText(options?.botOpenId))
   const messageType = asText(message?.message_type)
   if (
     msgId === null || channelId === null || externalUserId === null
@@ -422,6 +441,7 @@ export function normalizeFeishuMessageEvent(
     externalUserId,
     chatId,
     chatType,
+    mentionedBot,
     topicId: asText(message.thread_id),
     rootMsgId: asText(message.root_id),
     replyToMsgId: asText(message.parent_id),
@@ -564,6 +584,7 @@ export function normalizeFeishuSystemEvent(
     chatId,
     // System events carry no chat type: ① never gates them.
     chatType: null,
+    mentionedBot: false,
     topicId: null,
     rootMsgId: null,
     replyToMsgId: null,

@@ -1153,6 +1153,8 @@ async function main() {
           appId: credentials.appId,
           appSecret: credentials.appSecret,
           ...credentials.domain === null ? {} : { domain: credentials.domain },
+          // S-BS: 群聊只在 @ 机器人 且发送者是 owner 时放行；判断 @ 需要 bot 的 open_id。
+          botOpenId: credentials.botOpenId,
           onMessage,
           onCardAction,
           // Slice AS (A8): images/files/voice land under the data directory and
@@ -1830,6 +1832,7 @@ async function main() {
       content: message.content,
       chatId: message.chatId,
       chatType: message.chatType,
+      mentionedBot: message.mentionedBot,
       topicId: message.topicId,
       rootMsgId: message.rootMsgId,
       replyToMsgId: message.replyToMsgId,

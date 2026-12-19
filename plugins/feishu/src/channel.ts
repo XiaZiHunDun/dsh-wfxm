@@ -89,6 +89,11 @@ export interface FeishuChannelOptions {
   readonly appId: string
   readonly appSecret: string
   readonly domain?: string
+  /**
+   * S-BS: 机器人自己的 `open_id`（凭据文件里的 `botOpenId`），用于判断群聊
+   * 消息是否 @ 了机器人。缺省时群消息一律按「没 @」处理（fail-closed）。
+   */
+  readonly botOpenId?: string | null
   /** Host sink: ① `ingestInbound`. Throwing inside is caught and logged. */
   readonly onMessage: (message: NormalizedInbound) => void | Promise<void>
   /**
@@ -142,6 +147,7 @@ export function createFeishuChannel(options: FeishuChannelOptions): FeishuChanne
   const handleEvent = async (event: unknown): Promise<void> => {
     const normalized = normalizeFeishuMessageEvent(event, {
       defaultChannelId: options.appId,
+      ...(options.botOpenId === undefined ? {} : { botOpenId: options.botOpenId }),
       ...(options.now === undefined ? {} : { now: options.now }),
     })
     if (normalized === null) {

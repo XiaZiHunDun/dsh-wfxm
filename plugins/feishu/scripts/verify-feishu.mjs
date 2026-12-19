@@ -149,6 +149,29 @@ await check('G1: chat_type is normalized; group chats are out of scope downstrea
     && unknown !== null && unknown.chatType === null
 })
 
+await check('S-BS: mentions are matched against the bot open_id (fail-closed without it)', () => {
+  const withMention = makeTextEvent({
+    message: {
+      chat_type: 'group',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: 'wfxm' }],
+    },
+  })
+  const otherMention = makeTextEvent({
+    message: {
+      chat_type: 'group',
+      mentions: [{ key: '@_user_1', id: { open_id: 'ou_human' }, name: '张三' }],
+    },
+  })
+  const hit = normalizeFeishuMessageEvent(withMention, { botOpenId: 'ou_bot' })
+  const miss = normalizeFeishuMessageEvent(otherMention, { botOpenId: 'ou_bot' })
+  const noConfig = normalizeFeishuMessageEvent(withMention)
+  const direct = normalizeFeishuMessageEvent(makeTextEvent(), { botOpenId: 'ou_bot' })
+  return hit !== null && hit.mentionedBot === true
+    && miss !== null && miss.mentionedBot === false
+    && noConfig !== null && noConfig.mentionedBot === false
+    && direct !== null && direct.mentionedBot === false
+})
+
 // -- segmentation -----------------------------------------------------------------
 
 await check('short text is one segment; long text splits at newline within the limit', () => {
