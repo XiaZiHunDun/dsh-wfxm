@@ -13,16 +13,21 @@
 /** 新请求的开头：中文习惯里的祈使句或「另起一件事」。 */
 const NEW_REQUEST_HEAD = /^\s*(?:帮我|帮忙|麻烦|请|给我|再|另外|还有|顺便|换个|重新|新任务)/
 /** 正文里显式另起任务。 */
-const NEW_REQUEST_ANY = /(?:新任务|另一个任务|另一件事|换个任务|重新开一个|开一个新)/
+const NEW_REQUEST_ANY = /(?:新任务|另一个任务|另一件事|换个任务|重新开一个|开一个新|另起|单独|重开|与上一条无关|和上一条无关)/
 /** 一封「回答」很少超过这个长度；超长正文更像在描述一件新事情。 */
 export const MAX_SUPPLEMENT_CHARS = 200
 
 export function isSupplementForLiveInput(text: string, status: string): boolean {
-  // running / queued：任务下一轮会带走 inbox 里的输入，这是 single-live 的设计。
-  if (status !== 'waiting_input') return true
+  // running / paused：任务下一轮会带走 inbox 里的输入，这是 single-live 的设计。
+  // queued 与 waiting_input 不同：它们不会马上消费输入，把一件无关的新事并进去
+  // 只会静默改写意图（2026-12-21 实测：说「另起一件互不相关的事」仍被并入）。
+  if (status !== 'waiting_input' && status !== 'queued') return true
   const trimmed = text.trim()
   if (trimmed === '') return true
+  // 显式「另起 / 新任务 / 与上一条无关」在任何一种未开始状态下都不算补充。
   if (NEW_REQUEST_ANY.test(trimmed)) return false
+  // 排队中：弱开头（再/请/帮我）仍视为补充——「再查一下内存」就是补充。
+  if (status === 'queued') return true
   if (NEW_REQUEST_HEAD.test(trimmed)) return false
   return trimmed.length <= MAX_SUPPLEMENT_CHARS
 }

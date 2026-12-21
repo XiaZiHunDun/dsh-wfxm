@@ -280,11 +280,15 @@ export function createRuleForeground(options: RuleForegroundOptions): Foreground
       // 永久吞掉（2026-12-11 实测）。只有读起来像补充的消息才锚定到它。
       if (!isSupplementForLiveInput(trimmed, live.status)) {
         const ref = live.id.slice(0, 8)
+        // 排队中的任务还没开始，说「等你补充」会误导；文案按状态分开。
+        const queued = live.status === 'queued'
         return {
           action: 'reply',
-          text: `任务 ${ref} 正在等你的补充，这条消息没有并进去。先回答它，或发「停止 ${ref}」再发新任务。`,
+          text: queued
+            ? `任务 ${ref} 还在排队，这条消息没有并进去。先发「停止 ${ref}」再发新任务。`
+            : `任务 ${ref} 正在等你的补充，这条消息没有并进去。先回答它，或发「停止 ${ref}」再发新任务。`,
           threadId: thread.id,
-          note: 'waiting-input-not-supplement',
+          note: queued ? 'queued-not-supplement' : 'waiting-input-not-supplement',
         }
       }
       const input = tasks.enqueueInput({ taskId: live.id, inboxId: result.inbox.id })

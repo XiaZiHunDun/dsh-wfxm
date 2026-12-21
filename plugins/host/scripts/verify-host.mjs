@@ -1929,6 +1929,25 @@ await check('15 §9.6: 等输入的任务不再吞掉无关新请求，先提示
     && !outbound.some((text) => typeof text === 'string' && text.includes('已按补充指令重新开始'))
 })
 
+await check('15 §9.6: 排队中的任务不吞「另起一件互不相关的事」', async () => {
+  const { host } = makeHost()
+  await pair(host)
+  const first = await say(host, '把报告写到指定目录')
+  const taskId = first.result.foreground.taskId
+  const before = host.stores.tasks.getTask(taskId)
+  const second = await say(host, '另起一件互不相关的事：统计一下磁盘占用')
+  const after = host.stores.tasks.getTask(taskId)
+  const inputs = host.stores.tasks.pendingInputs(taskId)
+  const outbound = host.stores.gateway.listOutbox().map((item) => item.payload.text)
+  host.close()
+  return before.status === 'queued'
+    && second.result.foreground.action === 'reply'
+    && second.result.foreground.note === 'queued-not-supplement'
+    && after.intent === '把报告写到指定目录'
+    && inputs.length === 0
+    && outbound.some((text) => typeof text === 'string' && text.includes('还在排队'))
+})
+
 // ---- Slice AS：长回执外溢与执行产物出站 ------------------------------------------------
 const spillDir = join(dir, 'outbox-files')
 

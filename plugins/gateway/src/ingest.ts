@@ -1700,8 +1700,11 @@ export async function ingestInbound(
     // 下一轮消费 inbox。把一条无关的新请求锚进去，就等于把它静默吞掉——owner
     // 以为派了新任务。只有读起来像补充的消息才锚定；其余落回前台，由前台回一句
     // 「先回答它，或发「停止 X」」。
-    const supplement = !(live && followUp.status === 'waiting_input' && deps.supplementCheck != null)
-      || deps.supplementCheck(textOf(input.content) ?? '', 'waiting_input')
+    const supplementStatus = live && (followUp.status === 'waiting_input' || followUp.status === 'queued')
+      ? followUp.status
+      : null
+    const supplement = supplementStatus === null || deps.supplementCheck == null
+      || deps.supplementCheck(textOf(input.content) ?? '', supplementStatus)
 
     if (supplement && (live || wakeable)) {
       let relay: TaskRelayReport

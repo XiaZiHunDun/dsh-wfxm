@@ -8,6 +8,9 @@
  *
  *   node scripts/dev-web.mjs                 # stub executor (fast, no model)
  *   DSH_WFXM_DEV_EXECUTOR=dsh node ...       # real dsh headless executor
+ *   DSH_WFXM_EXECUTOR_TIMEOUT_MS=600000      # 执行器超时（默认与生产一致 600s）
+ *   DSH_WFXM_DEV_IDLE_MS=2000                # 常驻 drain 间隔；0 关闭
+ *   DSH_WFXM_SPILL_CHARS=600                 # 长回执落盘阈值；0 关闭
  *   DSH_WFXM_FOREGROUND=orchestrator ...     # model-backed front desk (real dsh turn)
  *   DSH_WFXM_DECIDE_RUNNER=sdk|headless ...  # resident runtime (default) or one cold turn per message
  *   DSH_WFXM_DEV_RESET=1 ...                 # start from an empty DB
@@ -65,7 +68,12 @@ const stubExecutor = (task) => {
 }
 
 const executor = mode === 'dsh'
-  ? createDshExecutor({ defaultWorkdir: workspace, timeoutMs: 180_000 })
+  ? createDshExecutor({
+    defaultWorkdir: workspace,
+    // 与生产一致：`DSH_WFXM_EXECUTOR_TIMEOUT_MS` 默认 600s。这里曾硬编码 180s，
+    // 大仓探索会被误判成卡死（docs/16 §12.260 P4）。
+    timeoutMs: Number(process.env.DSH_WFXM_EXECUTOR_TIMEOUT_MS ?? 600_000),
+  })
   : stubExecutor
 
 const grants = createGrantStore(join(root, 'grants.sqlite'))
@@ -119,6 +127,14 @@ const host = createWfxmHost({
         },
       },
   logger: { warn: (message) => console.warn(`[host] ${message}`) },
+  // 与生产同口径：长回执落盘为附件，而不是被截成「完整内容见详情」
+  // （docs/16 §12.260 P3）。0 关闭。
+  spill: Number(process.env.DSH_WFXM_SPILL_CHARS ?? 600) === 0
+    ? 'off'
+    : {
+        dir: join(root, 'outbox-files'),
+        thresholdChars: Number(process.env.DSH_WFXM_SPILL_CHARS ?? 600),
+      },
 })
 
 function ensureBound() {
@@ -182,10 +198,15 @@ async function send(text, replyToMsgId) {
   const workers = []
   const workStarted = turn.foreground?.action === 'task-created' || turn.result.wake?.woken === true
   if (workStarted) {
-    for (let i = 0; i < 5; i += 1) {
-      const report = await host.runWorkerOnce()
-      workers.push(report)
-      if (report.skipped === 'idle') break
+    draining = true
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const report = await host.runWorkerOnce()
+        workers.push(report)
+        if (report.skipped === 'idle') break
+      }
+    } finally {
+      draining = false
     }
   }
   for (let i = 0; i < 10; i += 1) {
@@ -219,6 +240,42 @@ async function send(text, replyToMsgId) {
       projectId: task.projectId,
     })),
   }
+}
+
+/** 一个 tick：把排队任务跑掉并把出站发完；与 `send()` 互斥，避免双重领取。 */
+let draining = false
+async function drainIdle() {
+  if (draining) return { workers: [], sent: 0 }
+  draining = true
+  const workers = []
+  let sent = 0
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const report = await host.runWorkerOnce()
+      workers.push(report)
+      if (report.skipped === 'idle') break
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const pumped = await host.pump()
+      const count = pumped.dispatch?.sent ?? 0
+      sent += count
+      if (count === 0) break
+    }
+  } catch (error) {
+    console.warn(`[dev] idle drain failed: ${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    draining = false
+  }
+  return { workers, sent }
+}
+
+// 常驻 drain：生产有 worker 循环，dev harness 之前只在收到消息时跑一轮，
+// 于是超时回 queued 的任务永远不出队（docs/16 §12.260 P5）。0 关闭。
+const idleMs = Number(process.env.DSH_WFXM_DEV_IDLE_MS ?? 2_000)
+if (Number.isFinite(idleMs) && idleMs > 0) {
+  setInterval(() => {
+    void drainIdle()
+  }, idleMs).unref()
 }
 
 const PAGE = `<!doctype html>
