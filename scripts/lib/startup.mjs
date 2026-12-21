@@ -13,6 +13,7 @@
 
 import {
   closeSync,
+  existsSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -75,6 +76,24 @@ export const REQUIRED_MODULES = Object.freeze([
   'createDshExecutor',
   'createDecisionRunner',
   'createResourceProbe',
+])
+
+/**
+ * 能力 bundle：任务子进程（`dsh --profile headless`）必须全部挂上（docs/23 §5.2）。
+ * 单一来源：doctor 的剖面检查与 install-profiles 的接线清单都从这里取。
+ */
+export const TASK_PROFILE = 'headless'
+export const TASK_PROFILE_BUNDLES = Object.freeze([
+  'governance',
+  'svcops',
+  'mail',
+  'im',
+  'knowledge',
+  'media',
+  'calendar',
+  'home',
+  'finance',
+  'health',
 ])
 
 function fail(step, stepName, message) {
@@ -472,4 +491,37 @@ export function assertZeroToolAsset(assetPath) {
     fail(4, 'profile', `tools left enabled in ${assetPath}: ${offenders.join(', ')}`)
   }
   return toolBlocks.length
+}
+
+/**
+ * Step 4（装配面）：dsh 在 peer 不匹配时会**静默跳过整个 bundle**，被跳过的插件
+ * 连自己的「三件套」注册自检都不会跑，表现为"工具消失但进程正常"。这里从宿主侧
+ * 核对任务剖面的 bundle 清单：声明了就必须在，缺一拒绝启动。
+ *
+ * 剖面尚未初始化（没有 package.json，或没有 `dsh.profile.bundles` 数组）说明这台
+ * 机器还没被 `dsh` 初始化过，返回 0 交给 doctor 报 WARN，不在开发机上阻断启动。
+ */
+export function assertTaskProfileBundles(dshHome, options = {}) {
+  const profile = options.profile ?? TASK_PROFILE
+  const required = options.required ?? TASK_PROFILE_BUNDLES
+  const pkgPath = join(resolve(dshHome), 'profiles', profile, 'package.json')
+  if (!existsSync(pkgPath)) return 0
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  } catch (error) {
+    fail(4, 'profile', `cannot parse ${pkgPath}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const bundles = pkg?.dsh?.profile?.bundles
+  if (!Array.isArray(bundles)) return 0
+  const missing = required.filter((name) => !bundles.includes(`@dsh-wfxm/${name}`))
+  if (missing.length > 0) {
+    fail(
+      4,
+      'profile',
+      `任务剖面 ${profile} 缺少能力 bundle：${missing.map((name) => `@dsh-wfxm/${name}`).join(', ')}`
+        + `；修复：node scripts/install-profiles.mjs --fix --dsh-home ${resolve(dshHome)}`,
+    )
+  }
+  return required.length
 }

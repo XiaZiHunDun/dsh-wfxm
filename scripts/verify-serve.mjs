@@ -21,6 +21,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   StartupError,
   assertModules,
+  assertTaskProfileBundles,
   assertZeroToolAsset,
   frontdeskSurfaces,
   parseServeConfig,
@@ -333,8 +334,28 @@ await check('零工具叠加被破坏即拒绝启动（步 4）', async () => {
   return `real=${checked} tool entries; broken refused`
 })
 
-// ---- 6. 端口探活（步 5） ------------------------------------------------------------
+await check('任务剖面缺能力 bundle 即拒绝启动（步 4）', async () => {
+  const home = tempDir('task-profile')
+  const profileDir = join(home, 'profiles', 'headless')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@dsh-wfxm/governance'] } },
+  }))
+  let error = null
+  try {
+    assertTaskProfileBundles(home)
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof StartupError, 'incomplete task profile accepted')
+  assert(error.step === 4 && error.stepName === 'profile', `step=${error.step}/${error.stepName}`)
+  assert(error.message.includes('@dsh-wfxm/calendar'), error.message)
+  // 尚未初始化的剖面（没有 package.json）不阻断开发机启动，交给 doctor 报 WARN。
+  assert(assertTaskProfileBundles(home, { profile: 'sdk' }) === 0, 'missing profile was not skipped')
+  return 'incomplete refused, uninitialized skipped'
+})
 
+// ---- 6. 端口探活（步 5） ------------------------------------------------------------
 await check('dsh 二进制不可执行即拒绝启动（步 5）', async () => {
   const dataDir = tempDir('ports')
   const run = runServe(['--check'], envFor(dataDir, { DSH_WFXM_DSH_BIN: '/nonexistent/dsh' }))

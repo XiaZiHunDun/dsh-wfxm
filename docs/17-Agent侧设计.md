@@ -592,7 +592,7 @@ bundle 内置 skills/                          内置（随版本发布）
 | [15](15-数据与契约.md) | `task_assertions.kind` 已含 13 种（v10 增 `mail_archived`，v22 增 `im_sent`）；**已同批补**：`decisions` 增 `rule_id` / `ruleset_version`；`spec_json` 的 DSL schema 进 zod 真源 |
 | [13](13-核心能力方案.md) | §3.1 的断言由"举例"变为**可落库的 DSL + 来源规则** |
 | [18](18-Super-agent对照与改进建议.md) | §十一 C 方案：本文新增 `orchestrator` preset（窄白名单）、`chat` 降为 Web 深度会话；AR25 v2 的工具面即本节 §二 |
-| [16](16-部署与运行.md) | 启动自检**第 4 步**已并入：工具注册三件套齐全（schema / 风险基线 / 端口），缺一拒绝启动 |
+| [16](16-部署与运行.md) | 启动自检**第 4 步**：前台零工具 overlay + 任务剖面能力 bundle 装配（缺一拒绝启动）；工具注册三件套由各插件在注册时自证（Slice CF），跨包覆盖由 `verify-approval-bridge` 守护 |
 
 ---
 

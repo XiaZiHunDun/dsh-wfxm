@@ -134,6 +134,25 @@ export function auditDbPath(): string {
 }
 
 /**
+ * 任务级审批下沉到工具级闸门的白名单：一次已批准的 R2/R3 任务，这些写工具只
+ * 消耗那一次审批，不再向子进程的审批服务重复要一次（headless 没有审批 UI）。
+ * `svc_*` 由前缀覆盖，不在此列。
+ *
+ * 风险表是唯一真源：`scripts/verify-tool-approvals.mjs` 断言"所有 R2/R3 工具
+ * 都必须在这里"，新增写工具漏登记即 CI 变红，而不是等到真机卡住才发现。
+ */
+export const APPROVED_WRITE_TOOLS: readonly string[] = Object.freeze([
+  'mail_archive',
+  'mail_draft',
+  'mail_send',
+  'calendar_create',
+  'calendar_update',
+  'calendar_shift',
+  'im_send',
+  'browser_act',
+])
+
+/**
  * Step 2a: subscribe the dsh session event feed and append audited events to
  * `audit_log` with the frozen hash chain. Opening the store is fail-closed: a
  * store that cannot be initialized prevents the plugin from mounting.
@@ -162,29 +181,19 @@ export function apply(ctx: ContextLike): void {
   // 直接返回 allowed-once；其余工具仍 fail-closed（delegate 到 unavailable）。
   const approvedLevel = process.env.DSH_WFXM_APPROVED_LEVEL
   if (process.env.DSH_WFXM_TASK_ID !== undefined && (approvedLevel === 'R2' || approvedLevel === 'R3')) {
-    // 已批准任务下沉到工具级闸门：服务写操作、邮件写入、日程写入与 IM 发送都只放行这一次。
-    const approvedWriteTools = new Set([
-      'mail_archive',
-      'mail_draft',
-      'mail_send',
-      'calendar_create',
-      'calendar_update',
-      'calendar_shift',
-      // S-AX: `im_send` 的任务层 R3 审批已由 owner 卡片完成；工具层再要一次
-      // 只会拿到 unavailable（2026-12-17 真机），消息发不出去。
-      'im_send',
-    ])
+    // 已批准任务下沉到工具级闸门：服务写操作、邮件写入、日程写入、IM 发送与
+    // 浏览器动作都只放行这一次；清单来自 APPROVED_WRITE_TOOLS（单一来源）。
     ctx.on(
       'approval/request',
       (request: { toolName?: unknown }, next: () => Promise<unknown>) => {
         const toolName = typeof request?.toolName === 'string' ? request.toolName : ''
-        if (!toolName.startsWith('svc_') && !approvedWriteTools.has(toolName)) return next()
+        if (!toolName.startsWith('svc_') && !APPROVED_WRITE_TOOLS.includes(toolName)) return next()
         ctx.logger?.info?.(`[governance] tool approval granted by approved ${approvedLevel} task: ${toolName}`)
         return 'allowed-once'
       },
       { global: true },
     )
-    ctx.logger?.info?.(`[governance] approved ${approvedLevel} task answers svc_*/mail_*/calendar_*/im_send tool gates`)
+    ctx.logger?.info?.(`[governance] approved ${approvedLevel} task answers ${APPROVED_WRITE_TOOLS.length} write tools + svc_* tool gates`)
   }
 
   // ③ 管理面（AR26）：只在 Web 渠道挂路由；模型工具面拿不到授予/撤销。

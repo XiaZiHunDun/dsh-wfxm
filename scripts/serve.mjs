@@ -21,6 +21,7 @@
  */
 
 import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join, resolve } from 'node:path'
 import { loadEnvFile } from './lib/env-file.mjs'
@@ -128,6 +129,7 @@ import {
   StartupError,
   acquireInstanceLock,
   assertModules,
+  assertTaskProfileBundles,
   assertZeroToolAsset,
   frontdeskSurfaces,
   parseServeConfig,
@@ -1069,7 +1071,14 @@ async function main() {
         assertZeroToolAsset(
           fileURLToPath(new URL('../plugins/orchestrator/assets/frontdesk.sdk.patch.yml', import.meta.url)),
         )
-        log('profile', 'zero-tool overlay verified')
+        // docs/23 §5.2：任务子进程的装配也在这里核对。dsh 静默跳过整包时，
+        // 插件自己的三件套自检不会运行，只有宿主侧清单能发现"工具消失"。
+        const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh')
+        const taskBundles = assertTaskProfileBundles(dshHome)
+        log('profile', {
+          zeroTools: 'verified',
+          taskProfile: taskBundles === 0 ? 'not initialized (skipped)' : `${taskBundles} bundles`,
+        })
       },
     },
     {

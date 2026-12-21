@@ -14,7 +14,7 @@ const dbPath = join(mkdtempSync(join(tmpdir(), 'wfxm-approval-bridge-')), 'bridg
 for (const suffix of ['', '-wal', '-shm']) rmSync(`${dbPath}${suffix}`, { force: true })
 process.env.DSH_WFXM_AUDIT_DB = dbPath
 
-const { apply } = await import('../lib/index.js')
+const { apply, APPROVED_WRITE_TOOLS } = await import('../lib/index.js')
 
 let pass = 0
 let fail = 0
@@ -86,6 +86,9 @@ check('calendar_shift is allowed once by the task-level approval', shift === 'al
 const im = await answer({ toolName: 'im_send', arguments: { chat_id: 'oc_x', text: 'hi' } }, passThrough)
 check('im_send is allowed once by the task-level approval (S-AX)', im === 'allowed-once' && delegated === 1, String(im))
 
+const browser = await answer({ toolName: 'browser_act', arguments: { action: 'click' } }, passThrough)
+check('browser_act is allowed once by the task-level approval', browser === 'allowed-once' && delegated === 1, String(browser))
+
 const readCalendar = await answer({ toolName: 'calendar_events', arguments: {} }, passThrough)
 check('calendar_events still falls through (read-only)', readCalendar === 'denied' && delegated === 2, String(readCalendar))
 
@@ -119,5 +122,38 @@ listeners = mount()
 check('approved level without a task id registers nothing', listeners.get('approval/request') === undefined)
 
 setEnv(undefined, undefined)
+
+// ---- 风险表 ↔ 白名单：每个 R2/R3 工具都必须被覆盖（docs/23 §5.2） -----------------
+// 风险基线是唯一真源；审批桥是它的下游清单。新增写工具忘了登记，这里就红。
+const riskMaps = {
+  mail: (await import('../../mail/lib/index.js')).MAIL_TOOL_RISK,
+  calendar: (await import('../../calendar/lib/index.js')).CALENDAR_TOOL_RISK,
+  svcops: (await import('../../svcops/lib/index.js')).SVC_TOOL_RISK,
+  browser: (await import('../../svcops/lib/index.js')).BROWSER_TOOL_RISK,
+  memory: (await import('../../knowledge/lib/index.js')).MEMORY_TOOL_RISK,
+  capability: (await import('../../knowledge/lib/index.js')).CAPABILITY_TOOL_RISK,
+  media: (await import('../../media/lib/index.js')).MEDIA_TOOL_RISK,
+  home: (await import('../../home/lib/index.js')).HOME_TOOL_RISK,
+  finance: (await import('../../finance/lib/index.js')).FINANCE_TOOL_RISK,
+  health: (await import('../../health/lib/index.js')).HEALTH_TOOL_RISK,
+  im: (await import('../../im/lib/index.js')).IM_TOOL_RISK,
+  tasks: (await import('../../tasks/lib/index.js')).TASK_TOOL_RISK,
+  gateway: (await import('../../gateway/lib/index.js')).GATEWAY_TOOL_RISK,
+}
+const writeTools = []
+for (const [pack, map] of Object.entries(riskMaps)) {
+  for (const [tool, risk] of Object.entries(map)) {
+    if (risk === 'R2' || risk === 'R3') writeTools.push({ pack, tool })
+  }
+}
+const uncovered = writeTools
+  .filter(({ tool }) => !tool.startsWith('svc_') && !APPROVED_WRITE_TOOLS.includes(tool))
+  .map(({ pack, tool }) => `${pack}:${tool}`)
+check('every R2/R3 tool is covered by the task-level approval bridge', uncovered.length === 0, uncovered.join(','))
+
+const declared = new Set(writeTools.map(({ tool }) => tool))
+const stale = APPROVED_WRITE_TOOLS.filter((tool) => !declared.has(tool))
+check('the bridge list has no stale entries', stale.length === 0, stale.join(','))
+
 console.log(`\napproval-bridge: ${pass} passed, ${fail} failed`)
 if (fail > 0) process.exit(1)

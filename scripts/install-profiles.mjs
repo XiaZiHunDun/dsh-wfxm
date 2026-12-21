@@ -18,11 +18,14 @@ import { fileURLToPath } from 'node:url'
 import { loadEnvFile } from './lib/env-file.mjs'
 import { resolveExecutable } from './lib/executable.mjs'
 import { applyCredentialsBlock } from './lib/profile-patch.mjs'
+import { TASK_PROFILE_BUNDLES } from './lib/startup.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const PROFILE_BUNDLES = {
-  headless: ['governance', 'svcops', 'mail', 'im', 'knowledge', 'media'],
+  // 任务子进程的能力面；清单的单一来源是 startup.mjs，serve 启动自检与 doctor
+  // 用的是同一份，避免"这里加了、那里没加"。
+  headless: [...TASK_PROFILE_BUNDLES],
   // The resident front desk is tool-less by default. media is only needed when
   // DSH_WFXM_FRONTDESK_MEDIA_TOOLS=1; wiring it does not enable those tools.
   sdk: ['media'],

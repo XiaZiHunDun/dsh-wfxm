@@ -51,9 +51,10 @@ import { probeFeishuBot } from './lib/feishu-probe.mjs'
 import { ensureWorkspaceLinks } from './lib/packages.mjs'
 import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
-import { parseServeConfig } from './lib/startup.mjs'
+import { parseServeConfig, TASK_PROFILE_BUNDLES } from './lib/startup.mjs'
 
-const CORE_BUNDLES = ['@dsh-wfxm/governance', '@dsh-wfxm/svcops', '@dsh-wfxm/mail', '@dsh-wfxm/im', '@dsh-wfxm/knowledge', '@dsh-wfxm/media']
+/** 任务剖面必须挂上的能力 bundle（全名形式，供 profile 检查直接比较）。 */
+const CORE_BUNDLES = TASK_PROFILE_BUNDLES.map((name) => `@dsh-wfxm/${name}`)
 
 function parseArgs(argv) {
   const options = {
