@@ -85,6 +85,14 @@ process.stdin.on('end', () => {
       process.stderr.write('Error: 429 Too Many Requests: rate limit reached\n')
       process.exit(1)
       break
+    case 'claim-push':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '已推送到 main，测试全绿。' })
+      break
+    case 'claim-push-evidence':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '已推送；git rev-parse origin/main -> 78465f30，测试全绿。' })
+      break
     case 'run-error':
       emit({
         type: 'status',

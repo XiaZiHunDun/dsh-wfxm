@@ -58,6 +58,18 @@ export type FailureKind =
   | 'step_budget_exceeded'
   | 'unknown'
 
+/**
+ * F7（docs/16 §12.265）：push / 部署 / 发布 这类「声明式副作用」必须附可核验证据。
+ * 任务自述“已推送”但实际没发生（沙箱无出口）时，回执不能再读成“已完成”而不提示。
+ */
+const SIDE_EFFECT_CLAIM = /(?:git\s+push|推送到|已推送|部署成功|已发布|deploy(?:ed)?\s+(?:to|ok))/i
+const SIDE_EFFECT_EVIDENCE = /(?:origin\/[A-Za-z0-9._-]+|git rev-parse|sha256[:：]?\s*[0-9a-f]{12,}|HTTP\s*20\d|release\s+v?\d)/i
+
+export function sideEffectEvidenceWarning(text: string): string | null {
+  if (!SIDE_EFFECT_CLAIM.test(text)) return null
+  return SIDE_EFFECT_EVIDENCE.test(text) ? null : '⚠ 声明了推送/部署等副作用但未附可核验证据（如 origin/<branch>、git rev-parse、HTTP 2xx），请核对实际结果'
+}
+
 /** Slice AS (A4): a file the task produced, staged inside its workspace. */
 export interface ExecAttachment {
   /** Absolute, real path (symlinks resolved) inside the attempt's cwd. */
@@ -1313,9 +1325,11 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           ? `\n附件忽略：${parsed.ignored.join('；')}`
           : ''
         const usage = usageOf()
+        // F7：副作用声明缺证据时，把警告写进摘要，别让“已完成”盖过“其实没发生”。
+        const warning = sideEffectEvidenceWarning(`${body}${notes}`)
         resolve({
           status: 'succeeded',
-          summary: truncate(`${body}${notes}`, maxSummary),
+          summary: truncate(`${body}${notes}${warning === null ? '' : `\n${warning}`}`, maxSummary),
           evidenceLocator,
           // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
           toolCalls: toolSeq,

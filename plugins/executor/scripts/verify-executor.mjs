@@ -898,6 +898,17 @@ await check('非零退出把真实退出码写进失败原因，而不是 unknow
   return failed !== undefined && failed.payload.reason === 'unknown: exit-3'
 })
 
+const claimedPush = makeTask({ intent: '把改动推送到远端' })
+const claimedPushReport = await makeWorker({ STUB_MODE: 'claim-push' }).runOnce()
+await check('F7: 声明推送却无证据时，摘要必须带警告', () => claimedPushReport.outcome === 'succeeded'
+  && (store.listReceipts(claimedPush.id)[0]?.summary ?? '').includes('未附可核验证据'))
+
+const evidencedPush = makeTask({ intent: '把改动推送到远端并给出证据' })
+const evidencedPushReport = await makeWorker({ STUB_MODE: 'claim-push-evidence' }).runOnce()
+await check('F7: 带 origin/rev-parse 证据时不告警', () => evidencedPushReport.outcome === 'succeeded'
+  && !(store.listReceipts(evidencedPush.id)[0]?.summary ?? '').includes('未附可核验证据')
+  && store.getTask(evidencedPush.id).status === 'succeeded')
+
 const limited = makeTask({ intent: 'hit the rate limit', maxAttempts: 2 })
 const limitedWorker = makeWorker({ STUB_MODE: 'rate-limit' })
 const firstTry = await limitedWorker.runOnce()
