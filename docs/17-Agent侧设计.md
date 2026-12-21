@@ -234,6 +234,13 @@
 > parameters / risk 基线，且名字全局唯一。设计名与注册名（如 `memory_search` → `mem_recall`、
 > `fs_read` → `read`）以运行清单为准，对账时按能力列匹配。
 >
+> **运行期基线（docs/25 L4-D2，2026-12-21）**：本仓工具的 `*_TOOL_RISK` 由
+> `node scripts/sync-tool-risk.mjs` 汇总成 `plugins/governance/src/policy/plugin-tools.ts`；
+> dsh 内置工具（`bash` / `write` / `read_image` / `terminal_*` / `schedule_*` 等）的基线写在
+> `plugins/governance/src/policy/builtin-tools.ts`。治理层的 `evaluate()` 用这两张表执行
+> 「R0 只允许 R0 基线工具」，未登记的名字在 R0 拒绝、其它场景记 `unclassified-tool` 审计。
+> 新增内置工具或本仓工具时要同步对应表（后者跑生成脚本，门禁会查）。
+>
 > **`task_control` 的"取消"是 R2**：中断别人的工作可逆但影响他人在跑的进度；不做 R3，因为它随时可重跑。
 > **`task_rollback` 是 R1 且必须显式触发**：只还原**本任务写过的文件**（有界、局部、可逆），绝不自动执行；
 > 独立工具而非塞进 `task_control`，因为风险基线按工具声明，混入会把 `stop`/`pause` 一起抬风险。
