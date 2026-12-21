@@ -1271,11 +1271,15 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         if (code !== 0) {
           closeCheckpoint('aborted')
           const detail = tail(stderrText)
-          const kind = classifyText(detail) ?? 'unknown'
+          const classified = classifyText(detail)
+          const kind = classified ?? 'unknown'
+          // 真实退出码必须进 errorCode：`unknown` 单独一个词等于没给原因
+          // （docs/16 §12.264 实测：回执能说“已完成”，失败原因却是 unknown）。
+          const exitCode = signal === null ? `exit-${code}` : `signal-${signal}`
           fail(
             kind,
             `dsh exited ${signal === null ? `code ${code}` : `signal ${signal}`}: ${detail || '(no stderr)'}`,
-            lastRunCode ?? 'exit-code',
+            classified === null ? exitCode : lastRunCode ?? exitCode,
           )
           return
         }

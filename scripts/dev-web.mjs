@@ -177,7 +177,12 @@ function json(response, status, body) {
 
 function render(item) {
   if (item.topic === 'say') return String(item.payload?.text ?? '')
-  if (item.topic === 'task.receipt') return `任务回执：${String(item.payload?.summary ?? '')}`
+  // 回执要用宿主组合好的文案（含「任务 X 失败」这类终态词），直接贴 summary 会
+  // 出现「终态 failed，正文却写已完成」的矛盾（docs/16 §12.263 F6）。
+  if (item.topic === 'task.receipt') {
+    const text = typeof item.payload?.text === 'string' ? item.payload.text : ''
+    return text !== '' ? text : `任务回执：${String(item.payload?.summary ?? '')}`
+  }
   return `${item.topic}: ${JSON.stringify(item.payload)}`
 }
 

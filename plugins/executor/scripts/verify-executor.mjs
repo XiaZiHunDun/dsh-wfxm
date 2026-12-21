@@ -893,6 +893,11 @@ await check('a failed attempt aborts its checkpoint', () => {
   return checkpoints.length === 1 && checkpoints[0].status === 'aborted'
 })
 
+await check('非零退出把真实退出码写进失败原因，而不是 unknown', () => {
+  const failed = store.listEvents(boom.id).find((event) => event.type === 'task.failed')
+  return failed !== undefined && failed.payload.reason === 'unknown: exit-3'
+})
+
 const limited = makeTask({ intent: 'hit the rate limit', maxAttempts: 2 })
 const limitedWorker = makeWorker({ STUB_MODE: 'rate-limit' })
 const firstTry = await limitedWorker.runOnce()

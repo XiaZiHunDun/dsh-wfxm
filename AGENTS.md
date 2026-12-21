@@ -103,3 +103,5 @@
 
 > 具体命令（Node 24、tsc 入口、`unset LD_LIBRARY_PATH`）、逐片交付清单与验证顺序见
 > [`.agents/skills/slice-delivery/SKILL.md`](.agents/skills/slice-delivery/SKILL.md)（按需加载，不常驻提示）。
+> 需要「对话指挥」dsh-wfxm 真改某个仓库来做验证时，按
+> [`.agents/skills/dialog-verify/SKILL.md`](.agents/skills/dialog-verify/SKILL.md) 起 harness、发指令、独立复核。

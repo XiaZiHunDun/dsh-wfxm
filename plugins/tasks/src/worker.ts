@@ -870,7 +870,12 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
       summary: outcome.summary,
       reason: retryable
         ? `${outcome.failure}: attempts exhausted (${task.attempt}/${task.maxAttempts})`
-        : outcome.failure,
+        // 分类不出来时把真实退出码带上，否则 `unknown` 无法定位（docs/16 §12.264）。
+        : outcome.failure === 'unknown'
+          && typeof outcome.errorCode === 'string'
+          && outcome.errorCode !== ''
+          ? `unknown: ${outcome.errorCode}`
+          : outcome.failure,
     })
     // Slice AV: terminal failure is the half-application signal; startup
     // recovery decides whether to roll this task's writes back.
