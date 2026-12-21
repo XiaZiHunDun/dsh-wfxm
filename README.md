@@ -22,7 +22,12 @@
 | 模型 | 任意 dsh 支持的 provider/model（见下文「模型与供应商支持」）；预检不验证模型调用 |
 | 可选能力 | svcops 的 systemd/Docker 查询、浏览器、LSP、邮件、日历、RAG 等需各自额外配置，不是基础部署前提 |
 
-Linux ARM64、Debian、macOS 与其他 Node 版本尚未形成完整支持结论。
+**已验证环境**（2026-12-21，随 `v2026.12.21-4`）：Linux x86_64 + Node `24.11.0` + pnpm `11.28.5` +
+dsh `0.2.1-rc.2`；源码安装、Release runtime 安装（空 HOME）、`-3`→`-4` 升级演练、飞书长连接、
+任务执行与回执均真机通过（证据见 [docs/16 §12.256](docs/16-部署与运行.md)）。
+
+**未验证**：Linux ARM64、Debian 系衍生发行版、macOS、Windows、Node 22/25、dsh 其他版本、
+非 x86_64 的 Release 包。这些平台**没有支持结论**，报错不代表本仓承诺的路径。
 
 ## 快速开始：一条命令
 
