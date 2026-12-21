@@ -353,6 +353,9 @@ export function taskOutcomeLabel(outcome: string | null | undefined): string | n
     case 'ready': return '已完成'
     case 'failed': return '失败'
     case 'dropped': return '已取消'
+    // docs/23 §4.11: a parked task is not over — "blocked" must not read as
+    // "已结束", or a budget pause looks like a terminal outcome.
+    case 'blocked': return '已暂停'
     default: return null
   }
 }

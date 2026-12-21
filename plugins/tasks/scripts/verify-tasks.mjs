@@ -134,6 +134,27 @@ await check('front desk submit stores the owner wording beside the rewritten int
     && (submitted.note ?? '').startsWith('risk-escalated:')
 })
 
+await check('front desk cancel aborts the live attempt before it flips the row', () => {
+  // docs/23 FR-T92: a stop must free the worker, not just rewrite the status.
+  const cancelStore = createTaskStore(join(dir, 'frontdesk-cancel.sqlite'))
+  try {
+    const task = cancelStore.createTask({ intent: 'stop me mid-run', riskLevel: 'R1' })
+    cancelStore.claimTask({ owner: 'worker-A', leaseMs: 60_000, taskId: task.id })
+    const aborted = []
+    const port = createFrontDeskTaskPort(cancelStore, {
+      onCancel: (taskId) => aborted.push(taskId),
+    })
+    port.cancel({ taskId: task.id, reason: 'cancelled by owner' })
+    const after = cancelStore.getTask(task.id)
+    return aborted.length === 1
+      && aborted[0] === task.id
+      && after.status === 'cancelled'
+      && after.leaseOwner === null
+  } finally {
+    cancelStore.close()
+  }
+})
+
 const fixturePath = join(dir, 'nginx.conf')
 writeFileSync(fixturePath, 'server { listen 80; }\n')
 const fixtureSha = createHash('sha256').update(readFileSync(fixturePath)).digest('hex')
@@ -2644,11 +2665,15 @@ await check('CC worker: budget_exceeded parks in paused, writes no receipt, and 
     const report = await worker.runOnce()
     const after = budgetStore.getTask(task.id)
     const paused = budgetStore.listEvents(task.id).find((event) => event.type === 'task.paused')
+    const receipts = budgetStore.listReceipts(task.id)
     const resumed = budgetStore.resumeTask(task.id)
     return report.skipped === 'paused'
       && report.failure === 'budget_exceeded'
       && after.status === 'paused'
-      && budgetStore.listReceipts(task.id).length === 0
+      // 2026-12-19：暂停不是终态，但必须让 owner 知道「停了、怎么续」。
+      && receipts.length === 1
+      && receipts[0].outcome === 'blocked'
+      && receipts[0].evidenceRefs?.includes('reason:budget_exhausted') === true
       && paused?.payload?.reason === 'budget_exhausted'
       && resumed.status === 'queued'
   } finally {

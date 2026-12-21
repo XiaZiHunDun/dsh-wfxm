@@ -552,8 +552,14 @@ export interface WfxmHostOptions {
    * Build the foreground from the host's own stores. Needed by front desks that
    * read ⑤ (e.g. the orchestrator's live-task context) — the stores only exist
    * inside this factory, so a pre-built handler could not reach them.
+   * `cancelRunning` is the same late-bound worker handle the structured control
+   * path uses, so a front desk can abort an attempt when the owner says "停".
    */
-  foregroundFactory?: ((stores: { gateway: GatewayStore; tasks: TaskStore }) => ForegroundHandler) | null
+  foregroundFactory?: ((stores: {
+    gateway: GatewayStore
+    tasks: TaskStore
+    cancelRunning: (taskId: string) => boolean
+  }) => ForegroundHandler) | null
   /**
    * Slice AS: deterministic desk commands (reminder cancel/list/create, ...)
    * must not be relayed into a live task as a supplement. Host-composed from the
@@ -944,7 +950,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   })
 
   const foreground = options.foreground
-    ?? options.foregroundFactory?.({ gateway, tasks })
+    ?? options.foregroundFactory?.({ gateway, tasks, cancelRunning: (taskId) => worker.cancel(taskId) })
     ?? createRuleForeground({ tasks })
 
   // Slice AS: spill to `<dir>/receipt-<id>.md`, redacted before it hits disk

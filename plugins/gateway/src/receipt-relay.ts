@@ -130,6 +130,8 @@ function outcomeLabel(outcome: string | null | undefined): string | null {
     case 'ready': return '已完成'
     case 'failed': return '失败'
     case 'dropped': return '已取消'
+    // A parked task is resumable; the header must not claim it ended.
+    case 'blocked': return '已暂停'
     default: return null
   }
 }

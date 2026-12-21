@@ -568,11 +568,26 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
     }
 
     // Slice CC (T-D3): a budget kill is not a failure the owner must read.
-    // Park the task in `paused` and write no receipt; it resumes when the
-    // daily gate reopens (next local day or a raised budget).
+    // Park the task in `paused`, not `failed`, and tell the owner where it went:
+    // a paused row is never claimed again, so without this receipt the task just
+    // disappears from the conversation (2026-12-21 复核：预算耗尽无回执、无通知).
     if (outcome.status === 'failed' && outcome.failure === 'budget_exceeded') {
       try {
         store.transition(task.id, { to: 'paused', reason: 'budget_exhausted' })
+        // `blocked` is the frozen vocabulary word for "parked, here is how to
+        // unblock it" (docs/23 §4.11); it is not a terminal verdict.
+        try {
+          const ref = task.taskRef ?? task.id.slice(0, 8)
+          store.writeReceipt({
+            taskId: task.id,
+            outcome: 'blocked',
+            round: task.round,
+            summary: `${outcome.summary}\n预算已用尽，任务已暂停；回复「继续 ${ref}」可续跑（会从头开始）。`,
+            evidenceRefs: ['reason:budget_exhausted'],
+          })
+        } catch (error) {
+          options.onError?.(error)
+        }
         finishAttemptTracking(task, {
           outcome: 'cancelled',
           failureKind: 'budget_exceeded',

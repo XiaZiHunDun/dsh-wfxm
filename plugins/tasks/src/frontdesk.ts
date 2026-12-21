@@ -16,6 +16,9 @@
  * submits, cancels and queues. A missing port is a visible capability gap
  * (`task-submit-unavailable` / `task-cancel-unavailable` /
  * `task-queue-unavailable`), never a silent duplicate.
+ *
+ * `cancel` is more than a status write: it aborts the live attempt through the
+ * injected `onCancel` hook, so the worker slot is actually freed.
  */
 
 import type { RiskLevel, TaskMode, TaskPriority } from './model.js'
@@ -79,12 +82,29 @@ export interface TaskPort {
   queueInput(input: TaskQueueInput): TaskQueueResult
 }
 
+export interface FrontDeskTaskPortOptions {
+  /**
+   * Abort the live attempt **before** the row is flipped to `cancelled`.
+   *
+   * `transition` alone only rewrites the status: the child keeps running, and
+   * with the single resident worker it keeps the only execution slot occupied
+   * while the owner has already been told "stopped" (2026-12-21 复核：自然语言
+   * 「停掉」不中止子进程，后续任务全部排队). The structured `stop` command has
+   * always done this (`TaskControlPort` → `cancelRunning`); this hook gives the
+   * front desk the same behaviour through its own port.
+   */
+  onCancel?: (taskId: string) => void
+}
+
 /**
  * Equivalent of the old `foreground.createTask`: risk plan → `createTask` →
  * assertions → `bindThread`, in that order (the worker must not see the task
  * before its criteria and owner slot exist).
  */
-export function createFrontDeskTaskPort(tasks: TaskStore): TaskPort {
+export function createFrontDeskTaskPort(
+  tasks: TaskStore,
+  options: FrontDeskTaskPortOptions = {},
+): TaskPort {
   return {
     submit(input: TaskSubmitInput): TaskSubmitResult {
       // The model never raises risk; this deterministic layer may (17 §7.1),
@@ -114,6 +134,9 @@ export function createFrontDeskTaskPort(tasks: TaskStore): TaskPort {
         : { taskId: task.id, note: `risk-escalated:${plan.reasons.join(',')}` }
     },
     cancel(input: TaskCancelInput): void {
+      // Kill the attempt first: a cancelled row whose child still runs is a
+      // stop that only looks like one (and blocks the next task on this worker).
+      options.onCancel?.(input.taskId)
       tasks.transition(input.taskId, {
         to: 'cancelled',
         summary: input.reason ?? 'cancelled by owner',

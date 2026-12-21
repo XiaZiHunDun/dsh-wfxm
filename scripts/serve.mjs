@@ -790,7 +790,7 @@ async function main() {
               },
             },
           },
-          foregroundFactory: ({ tasks }) => {
+          foregroundFactory: ({ tasks, cancelRunning }) => {
             if (config.foreground === 'rule') return createRuleForeground({ tasks })
             // Slice BV: the resident runtime may mount the task tools. Only the
             // sdk path supports it; headless stays the tool-less escape hatch.
@@ -924,7 +924,9 @@ async function main() {
               writeToolsEnabled: frontdeskWriteTools,
               mediaToolsEnabled: frontdeskMediaTools,
               // Slice CB (P0-2) / S-D: every task write goes through this port.
-              taskPort: createFrontDeskTaskPort(tasks),
+              // `onCancel` 必须接上：只改状态不中止子进程，「停掉」就只是看起来停了，
+              // 而且单 worker 会被旧子进程占着，后续任务一直排队。
+              taskPort: createFrontDeskTaskPort(tasks, { onCancel: cancelRunning }),
               ...(mailTodos === null ? {} : { mailTodos }),
               // Slice BP (J4): 「看看日程」直接读本机日程库，不跑模型、不建任务。
               calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),
