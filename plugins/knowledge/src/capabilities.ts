@@ -409,11 +409,13 @@ function discoverMcp(root: string, explicit: string | null | undefined): Capabil
   let parsed: Record<string, unknown>
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-  } catch {
-    return []
+  } catch (error) {
+    return [mcpConfigError(root, path, error)]
   }
   const servers = parsed.mcpServers
-  if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) return []
+  if (typeof servers !== 'object' || servers === null || Array.isArray(servers)) {
+    return [mcpConfigError(root, path, new Error('mcpServers must be an object'))]
+  }
   const checksum = sha256File(path)
   const ref = relative(root, path) || path
   const out: CapabilityInput[] = []
@@ -432,6 +434,26 @@ function discoverMcp(root: string, explicit: string | null | undefined): Capabil
     })
   }
   return out
+}
+
+/**
+ * docs/25 L4-D5: an unreadable or malformed MCP config must not look the same
+ * as "this project has no MCP servers". The failure becomes one `mcp:config`
+ * row with `status: error` and `detail.error`, so `capability_list` shows it
+ * and the sync stays read-only instead of throwing.
+ */
+function mcpConfigError(root: string, path: string, error: unknown): CapabilityInput {
+  const message = error instanceof Error ? error.message : String(error)
+  const ref = (relative(root, path) || path).replace(/\s+/g, '_').slice(0, 512)
+  return {
+    type: 'mcp',
+    name: 'config',
+    scope: 'project',
+    source: { kind: 'filesystem', ref },
+    status: 'error',
+    health: { ok: false, detail: message.slice(0, 500) },
+    detail: { error: message, config: ref },
+  }
 }
 
 export function sha256File(path: string): string {

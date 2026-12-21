@@ -194,6 +194,31 @@ await check('discovery reads skills, dsh bundles, MCP servers and the tool face'
   return byId.get('tool:demo_tool').detail.risk === 'R0'
 })
 
+await check('a malformed MCP config becomes an error row instead of an empty inventory', () => {
+  const mcpOnly = (config) => discoverCapabilities({ root: tree, tools: [], mcpConfig: config })
+    .filter((item) => item.type === 'mcp')
+  const brokenJson = join(tree, 'config', 'mcp-broken.json')
+  write(brokenJson, '{"mcpServers": {"fs": ')
+  const parseFail = mcpOnly(brokenJson)
+  if (parseFail.length !== 1) return false
+  const [row] = parseFail
+  if (row.status !== 'error') return false
+  if (typeof row.detail.error !== 'string' || row.detail.error === '') return false
+  if (row.health.ok !== false || row.health.detail === null) return false
+  // The row must still be a valid manifest, otherwise the sync would throw.
+  const normalized = normalizeCapability(row)
+  if (normalized.status !== 'error' || normalized.detail.error !== row.detail.error) return false
+
+  const brokenShape = join(tree, 'config', 'mcp-shape.json')
+  write(brokenShape, JSON.stringify({ mcpServers: [] }))
+  const shapeFail = mcpOnly(brokenShape)
+  // A missing config keeps meaning "no MCP servers configured".
+  const absent = mcpOnly(join(tree, 'config', 'mcp-absent.json'))
+  return shapeFail.length === 1
+    && shapeFail[0].detail.error.includes('mcpServers')
+    && absent.length === 0
+})
+
 await check('sync is idempotent and marks a removed source unavailable', () => {
   const syncDb = join(root, 'sync.sqlite')
   const syncStore = createMemoryStore(syncDb)
