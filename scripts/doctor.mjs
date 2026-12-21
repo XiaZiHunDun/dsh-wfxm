@@ -216,6 +216,43 @@ function resolveCommand(bin, env) {
   return null
 }
 
+/**
+ * L4-D4（docs/23 §4.18）：`config/policy.yaml` 是工具闸门、审批与审计的唯一开关。
+ * 缺件时 governance 插件只打一条 warn 就整体关闭（fail-open），所以部署检查必须
+ * 把"没有策略文件"当缺件（FAIL），而不是等真机发现 R2 任务不再要审批。
+ */
+function checkPolicy(report, env, root) {
+  const path = env.DSH_WFXM_POLICY ?? join(root, 'config', 'policy.yaml')
+  if (!existsSync(path)) {
+    report.add(
+      'policy',
+      'FAIL',
+      `找不到治理策略文件：${path}（缺件时工具闸门、审批与审计整体关闭）`,
+      '从源码 checkout 或发布包恢复 config/policy.yaml，或用 DSH_WFXM_POLICY 指向有效文件。',
+    )
+    return
+  }
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    report.add(
+      'policy',
+      'FAIL',
+      `治理策略文件不可读：${path}（${error instanceof Error ? error.message : String(error)}）`,
+      '检查文件属主与权限；读不到策略时治理层同样会整体关闭。',
+    )
+    return
+  }
+  if (text.trim() === '') {
+    report.add('policy', 'FAIL', `治理策略文件是空文件：${path}`, '恢复策略内容，或重跑 `dsh-wfxm setup`。')
+    return
+  }
+  // 只读顶层 version 作标识；完整 schema 校验留在 governance 自身（malformed 即拒绝挂载）。
+  const version = /^version:\s*(\S+)\s*$/m.exec(text)?.[1] ?? null
+  report.add('policy', 'PASS', `${path}${version === null ? '' : ` (version ${version})`}`)
+}
+
 function checkDsh(report, env) {
   const bin = env.DSH_WFXM_DSH_BIN?.trim() || 'dsh'
   const resolved = resolveCommand(bin, env)
@@ -780,6 +817,7 @@ async function main() {
   checkSourceTree(report, root)
   checkWorkspace(report, root, options.fix)
   checkBuild(report, root)
+  checkPolicy(report, env, root)
   const dsh = checkDsh(report, env)
   const release = checkRelease(report, root, dsh.version)
   let config

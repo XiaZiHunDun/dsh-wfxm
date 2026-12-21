@@ -428,15 +428,31 @@ export type ForegroundHandler = (
 
 /**
  * Statuses that accept more input instead of starting a new task (#9).
- * `paused` is deliberately absent: a rejected approval leaves the task paused,
- * there is no resume entry yet, so keeping it "live" made every later message
- * attach to a task that can never run again (2026-11-13 实测，线程被永久占住).
+ *
+ * `paused` is here since T-D11, but only for pauses that can be resumed: the
+ * predicate in `liveTasksOn` asks ⑤ why the task is parked. A rejected
+ * approval (or a global halt) stays out, because attaching to it made every
+ * later message disappear into a task that must not run again
+ * (2026-11-13 实测，线程被永久占住).
  */
 export const DEFAULT_LIVE_STATUSES: readonly string[] = [
   'queued',
   'running',
   'waiting_input',
   'waiting_approval',
+  'paused',
+]
+
+/**
+ * T-D11: `paused` reasons that may absorb the owner's next message. A budget
+ * stop, a watchdog stall and an explicit owner pause all leave the task
+ * runnable (`steerTask` re-queues it); `approval-rejected` and `halt:global`
+ * are decisions not to run, so a new message must not revive them.
+ */
+export const RESUMABLE_PAUSE_REASONS: readonly string[] = [
+  'budget_exhausted',
+  'watchdog:stalled',
+  'control:pause',
 ]
 
 /** Shown when the channel sends something the front desk cannot act on. */
@@ -807,6 +823,10 @@ function liveTasksOn(
       if (seen.has(binding.taskId)) continue
       const task = tasks.getTask(binding.taskId)
       if (task === null || !liveStatuses.includes(task.status)) continue
+      // T-D11: a paused task only takes input when its pause reason says it can
+      // run again. No port or no reason = "unknown", which stays out.
+      if (task.status === 'paused'
+        && !RESUMABLE_PAUSE_REASONS.includes(tasks.pauseReason?.(task.id) ?? '')) continue
       // A task freezes its project at submit (docs/11 §5.3.1). A turn resolved to
       // another project is new work, not a supplement (docs/27 P-09/P-12); an
       // unknown project on either side keeps the old attach behaviour.

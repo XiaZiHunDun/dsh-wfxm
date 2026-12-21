@@ -930,6 +930,50 @@ await check('a paused (rejected) task does not absorb later messages', async () 
     && created.status === 'queued'
 })
 
+await check('a resumable paused task absorbs the next message (T-D11)', async () => {
+  const { host } = makeHost({ decide: async () => '{"action":"answer","text":"不该走到这里"}' })
+  await pair(host)
+  for (const [index, reason] of ['budget_exhausted', 'watchdog:stalled', 'control:pause'].entries()) {
+    const rootMsgId = `m_paused_ok_${index}`
+    const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId })
+    const parked = host.stores.tasks.createTask({
+      intent: '清理过期日志',
+      riskLevel: 'R0',
+      originMsgId: rootMsgId,
+    })
+    host.stores.tasks.bindThread({
+      taskId: parked.id,
+      threadId: thread.id,
+      relation: 'default_owner',
+      anchorMsgId: rootMsgId,
+    })
+    host.stores.tasks.claimTask({ owner: 'verify', leaseMs: 60_000, taskId: parked.id })
+    host.stores.tasks.transition(parked.id, { to: 'paused', reason })
+    assert.equal(host.stores.tasks.pauseReason(parked.id), reason)
+
+    const foreground = createOrchestratorForeground({
+      tasks: host.stores.tasks,
+      decide: async () => '{"action":"accept","intent":"补一句继续跑","risk":"R0"}',
+      taskPort: createFrontDeskTaskPort(host.stores.tasks),
+    })
+    const outcome = await foreground({
+      result: {
+        target: { kind: 'orchestrator' },
+        duplicate: false,
+        thread,
+        project: null,
+        inbox: { id: `inbox_paused_ok_${index}`, msgId: `${rootMsgId}_2` },
+      },
+      text: '补一句继续跑',
+    })
+    if (outcome.action !== 'input-queued' || outcome.taskId !== parked.id) return false
+    const taskCount = host.stores.tasks.listTasks().length
+    if (taskCount !== index + 1) return false
+  }
+  host.close()
+  return true
+})
+
 await check('a named managed unit is answered from ⑦ without a decision run', async () => {
   let decided = 0
   let asked = null

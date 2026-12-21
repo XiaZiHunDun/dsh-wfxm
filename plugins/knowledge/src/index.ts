@@ -136,7 +136,7 @@ export {
   registerMemoryTools,
 } from './tools.js'
 export type { MemoryToolsDeps } from './tools.js'
-export { CAPABILITY_TOOL_RISK, registerCapabilityTools } from './capability-tools.js'
+export { CAPABILITY_TOOL_PORTS, CAPABILITY_TOOL_RISK, registerCapabilityTools } from './capability-tools.js'
 export type { CapabilityToolsDeps } from './capability-tools.js'
 export {
   CapabilityInstallError,

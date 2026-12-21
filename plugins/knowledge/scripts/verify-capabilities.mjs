@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  CAPABILITY_TOOL_PORTS,
   CAPABILITY_TOOL_RISK,
   CapabilityError,
   createMemoryStore,
@@ -282,6 +283,27 @@ await check('all three tools register, read, render and keep their risk baseline
   const missing = await inspect.execute({ id: 'skill:nope' }, {})
   if (missing.found !== false) return false
   return inspect.output.render({ id: 'skill:nope' }, missing)[0].text.includes('capability not found')
+})
+
+await check('a missing store port refuses registration instead of failing at call time', () => {
+  const partial = new Proxy(store, {
+    get(target, property, receiver) {
+      if (property === 'listCapabilityAudit') return undefined
+      return Reflect.get(target, property, receiver)
+    },
+  })
+  assert.throws(
+    () => registerCapabilityTools({ tools: { register() {} } }, { store: partial }),
+    /capability_inspect is missing port\(s\): store\.listCapabilityAudit/,
+  )
+  // 端口声明必须覆盖每个工具：新增工具漏写声明会在注册期被拒（而不是靠人记）。
+  for (const name of Object.keys(CAPABILITY_TOOL_RISK)) {
+    assert.ok(
+      Array.isArray(CAPABILITY_TOOL_PORTS[name]) && CAPABILITY_TOOL_PORTS[name].length > 0,
+      `${name} has no port declaration`,
+    )
+  }
+  return true
 })
 
 store.close()

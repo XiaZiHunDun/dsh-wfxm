@@ -46,6 +46,11 @@ export interface DeskReadPort {
   listTaskThreads(filter: { threadId: string; liveOnly?: boolean }): DeskTaskBinding[]
   getTask(taskId: string): DeskTaskView | null
   listReceipts(taskId: string): DeskReceiptView[]
+  /**
+   * T-D11: 任务最后一次进 `paused` 的原因（⑤ 的 `task.paused` 事件）。有端口时
+   * 管家据此判断这次暂停还能不能续跑；没有端口按「原因未知」处理（不放行）。
+   */
+  pauseReason?(taskId: string): string | null
 }
 
 /** ⑥ 的记忆召回端口（docs/23 §3.5 `MemoryPort` 的只读子集）。 */

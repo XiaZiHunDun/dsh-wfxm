@@ -22,6 +22,23 @@ export const CAPABILITY_TOOL_RISK = {
   capability_propose_install: 'R1',
 } as const satisfies Record<string, 'R0' | 'R1'>
 
+/**
+ * 注册三件套的第三件（docs/23 §4.18 L4-D1）：每个工具执行路径上必需的 store
+ * 端口。缺端口时旧实现要到模型真的调用工具才炸出 `TypeError`，现在在注册期就
+ * 拒绝挂载，与「工具缺 schema / 缺 risk 基线」同一口径。
+ */
+export const CAPABILITY_TOOL_PORTS = {
+  capability_list: ['capabilityCounts', 'listCapabilities'],
+  capability_inspect: ['getCapability', 'listCapabilityAudit'],
+  capability_propose_install: [
+    'insertCapabilityProposal',
+    'appendCapabilityAudit',
+    'expireCapabilityProposals',
+    'getCapabilityProposal',
+    'resolveCapabilityProposal',
+  ],
+} as const satisfies Record<keyof typeof CAPABILITY_TOOL_RISK, readonly (keyof MemoryStore)[]>
+
 interface Logger {
   info?(...args: unknown[]): void
   warn?(...args: unknown[]): void
@@ -169,6 +186,19 @@ export function registerCapabilityTools(ctx: ContextLike, deps: CapabilityToolsD
     }
     if ((CAPABILITY_TOOL_RISK as Record<string, string | undefined>)[tool.name] === undefined) {
       throw new Error(`knowledge: tool ${tool.name} has no risk baseline`)
+    }
+    const ports = (CAPABILITY_TOOL_PORTS as Record<string, readonly string[] | undefined>)[tool.name]
+    if (ports === undefined || ports.length === 0) {
+      throw new Error(`knowledge: tool ${tool.name} has no port declaration`)
+    }
+    // 端口自检：装配期就报出缺哪几个 store 方法，而不是让模型第一次调用时
+    // 收到 `store.x is not a function`（该错误还会被当成执行失败重试）。
+    const available = deps.store as unknown as Record<string, unknown>
+    const missing = ports.filter((port) => typeof available[port] !== 'function')
+    if (missing.length > 0) {
+      throw new Error(
+        `knowledge: tool ${tool.name} is missing port(s): ${missing.map((port) => `store.${port}`).join(', ')}`,
+      )
     }
     registry.register(tool)
   }

@@ -349,6 +349,12 @@ export interface TaskStore {
   listEvents(taskId: string, limit?: number): TaskEvent[]
   /** Latest event by seq; `null` before the first append (Slice R stall check). */
   latestEvent(taskId: string): TaskEvent | null
+  /**
+   * T-D11: why the task last entered `paused` — the `reason` on its newest
+   * `task.paused` event. `null` when no pause event carries one, so the caller
+   * can tell "paused for an operational reason" from "no evidence".
+   */
+  pauseReason(taskId: string): string | null
   writeReceipt(input: {
     taskId: string
     outcome: ReceiptOutcome
@@ -1258,6 +1264,11 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
   )
   const latestEventStmt = db.prepare(
     'SELECT * FROM task_events WHERE task_id = ? ORDER BY seq DESC LIMIT 1',
+  )
+  const latestPauseStmt = db.prepare(
+    `SELECT payload_json FROM task_events
+     WHERE task_id = ? AND type = 'task.paused'
+     ORDER BY seq DESC LIMIT 1`,
   )
 
   const insertAssertion = db.prepare(`
@@ -2503,6 +2514,15 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     latestEvent(taskId) {
       const row = latestEventStmt.get(taskId) as EventRow | undefined
       return row === undefined ? null : toEvent(row)
+    },
+
+    pauseReason(taskId) {
+      const row = latestPauseStmt.get(taskId) as { payload_json: string | null } | undefined
+      if (row === undefined) return null
+      const payload = parseJson(row.payload_json)
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null
+      const reason = (payload as JsonObject).reason
+      return typeof reason === 'string' && reason !== '' ? reason : null
     },
 
     writeReceipt,

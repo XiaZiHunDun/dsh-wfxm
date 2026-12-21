@@ -85,10 +85,12 @@ function runDoctor(args, env = {}) {
 
 function fixtureRoot(label) {
   const dir = temp(label)
-  for (const path of ['scripts', 'plugins/host/lib', 'plugins/gateway/lib', 'plugins/tasks/lib',
+  for (const path of ['scripts', 'config', 'plugins/host/lib', 'plugins/gateway/lib', 'plugins/tasks/lib',
     'plugins/feishu/lib', 'plugins/orchestrator/lib']) {
     mkdirSync(join(dir, path), { recursive: true })
   }
+  // L4-D4: 一个健康部署必须有治理策略文件，否则 doctor 会（正确地）报 FAIL。
+  writeFileSync(join(dir, 'config', 'policy.yaml'), 'version: 1\n')
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'fixture' }))
   writeFileSync(join(dir, 'scripts', 'serve.mjs'), '')
   writeFileSync(join(dir, 'scripts', 'build.mjs'), '')
@@ -195,6 +197,34 @@ try {
     assert(report.checks.find((item) => item.id === 'vision')?.level === 'optional', 'vision is optional')
     assert(report.checks.find((item) => item.id === 'vision')?.status === 'SKIP', 'missing vision is a skip')
     equal(report.exitCode, 0, 'report exit code')
+  })
+
+  check('governance policy: missing file is FAIL and present file is PASS (L4-D4)', () => {
+    const rootFixture = fixtureRoot('doctor-policy')
+    const home = temp('doctor-policy-home')
+    const env = {
+      HOME: home,
+      DSH_HOME: join(home, '.dsh'),
+      DSH_WFXM_DATA_DIR: join(temp('doctor-policy-data'), 'data'),
+      DSH_WFXM_CHANNEL: 'loopback',
+      DSH_WFXM_FOREGROUND: 'rule',
+      DSH_WFXM_DSH_BIN: dshStub,
+      DSH_WFXM_DOCTOR_SKIP_PROFILE_FIX: '1',
+      PATH: `${dirname(dshStub)}:${process.env.PATH ?? ''}`,
+    }
+    const present = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(present.status, 0, `policy present doctor; ${present.stdout}`)
+    const passedReport = JSON.parse(present.stdout)
+    const passedCheck = passedReport.checks.find((item) => item.id === 'policy')
+    assert(passedCheck?.status === 'PASS', 'policy passes when the file exists')
+    assert(passedCheck.level === 'required', 'policy is a required check')
+
+    rmSync(join(rootFixture, 'config', 'policy.yaml'))
+    const missing = runDoctor(['--root', rootFixture, '--json', '--skip-startup-check'], env)
+    equal(missing.status, 1, `policy missing doctor; ${missing.stdout}`)
+    const failedCheck = JSON.parse(missing.stdout).checks.find((item) => item.id === 'policy')
+    assert(failedCheck?.status === 'FAIL', 'policy fails when the file is missing')
+    assert(failedCheck.remediation.includes('policy.yaml'), 'remediation names the policy file')
   })
 
   check('doctor --fix creates private data directories and then passes', () => {
