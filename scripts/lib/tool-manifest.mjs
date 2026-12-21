@@ -37,6 +37,39 @@ export function parseRiskMaps(text) {
 }
 
 /**
+ * Render the governance-side inventory (`plugins/governance/src/policy/plugin-tools.ts`).
+ * One owner for the text so `scripts/sync-tool-risk.mjs` (write) and
+ * `scripts/verify-tool-manifest.mjs` (gate) can never disagree.
+ */
+export function renderPluginToolRisk(risks) {
+  const byName = new Map()
+  for (const entry of risks) {
+    const seen = byName.get(entry.tool)
+    if (seen !== undefined && seen !== entry.risk) {
+      throw new Error(`tool ${entry.tool} has conflicting risk baselines: ${seen} vs ${entry.risk}`)
+    }
+    byName.set(entry.tool, entry.risk)
+  }
+  const lines = [...byName.keys()]
+    .sort((a, b) => a.localeCompare(b))
+    .map((tool) => `  ${tool}: '${byName.get(tool)}',`)
+  return `/**
+ * 本仓插件工具的风险基线（生成文件，勿手改）。
+ *
+ * 来源：各包 \`*_TOOL_RISK\`，由 \`scripts/lib/tool-manifest.mjs\` 扫描。
+ * 重新生成：\`node scripts/sync-tool-risk.mjs\`
+ * 一致性：\`scripts/verify-tool-manifest.mjs\` 内容不同即 FAIL。
+ *
+ * 与 \`builtin-tools.ts\` 合起来，治理层对每个工具都能给出代码级基线；
+ * 两份都没有的名字（如运行时挂载的 MCP 工具）才落到「未登记」。
+ */
+export const PLUGIN_TOOL_RISK: Readonly<Record<string, 'R0' | 'R1' | 'R2' | 'R3'>> = Object.freeze({
+${lines.join('\n')}
+})
+`
+}
+
+/**
  * @returns {{ tools: Array<{plugin, file, name, hasDescription, hasParameters, risk}>, risks: Array<{plugin, file, map, tool, risk}> }}
  */
 export function scanToolManifest(root) {

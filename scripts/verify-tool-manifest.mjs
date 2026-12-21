@@ -7,9 +7,10 @@
  * point at a tool that does not exist. Running this in CI keeps docs/17 §4.1
  * reconcilable via `node scripts/tools.mjs`.
  */
-import { dirname, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { scanToolManifest } from './lib/tool-manifest.mjs'
+import { renderPluginToolRisk, scanToolManifest } from './lib/tool-manifest.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const { tools, risks } = scanToolManifest(root)
@@ -64,6 +65,15 @@ check('every literal-named tool has a risk baseline', () => {
   return missing.length === 0
 })
 check('every risk map is well-formed', () => risks.every((entry) => /^(R[0-3])$/.test(entry.risk)))
+check('the generated governance risk inventory is up to date', () => {
+  // L4-D2：治理层用这份生成表回答「这个工具的基线是什么」，内容过期就等于
+  // 运行期基线与设计面脱节。修法：`node scripts/sync-tool-risk.mjs`。
+  const target = join(root, 'plugins', 'governance', 'src', 'policy', 'plugin-tools.ts')
+  const expected = renderPluginToolRisk(risks)
+  const actual = existsSync(target) ? readFileSync(target, 'utf8') : ''
+  if (actual !== expected) console.log('      stale: run node scripts/sync-tool-risk.mjs')
+  return actual === expected
+})
 check('the domain plugins still expose a tool face', () => {
   const required = ['gateway', 'knowledge', 'tasks', 'calendar', 'finance', 'health', 'home', 'mail', 'svcops']
   const present = new Set(named.map((tool) => tool.plugin))

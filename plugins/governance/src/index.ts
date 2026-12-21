@@ -32,8 +32,10 @@ export const name = 'dsh-wfxm-governance'
 export { createApprovalStore } from './approval/store.js'
 export { loadPolicy, parseNetworkMode, policyPath } from './policy/config.js'
 export type { CapabilityPolicy, Policy, ProjectToolPolicy } from './policy/config.js'
-export { evaluate } from './policy/rules.js'
+export { evaluate, toolRisk } from './policy/rules.js'
 export type { PolicyVerdict } from './policy/rules.js'
+export { BUILTIN_TOOL_RISK, type ToolRisk } from './policy/builtin-tools.js'
+export { PLUGIN_TOOL_RISK } from './policy/plugin-tools.js'
 export { analyzeCommand, evaluateNetwork, isAllowlisted, isPrivateHost } from './policy/network.js'
 export type {
   CommandNetworkAnalysis,
@@ -266,6 +268,8 @@ export function apply(ctx: ContextLike): void {
     ctx.effect?.(() => () => snapshots.close())
   }
 
+  // L4-D2: 一个名字只提醒一次，避免未登记的 MCP 工具把日志刷满。
+  const unclassifiedWarned = new Set<string>()
   ctx.on('tools/pre-execute', async (exec: ToolCallLike, next: () => Promise<unknown>) => {
     // E3: the executor stamps the task's project; sessions without one are
     // unaffected (chat / web keep the pre-E3 behaviour).
@@ -285,6 +289,13 @@ export function apply(ctx: ContextLike): void {
       verdict: result.verdict,
       reason: result.reason,
     })
+    // 未登记的工具默认放行，但必须留下可检索的痕迹（AR13：不静默降级）。
+    if (result.rule === 'unclassified-tool' && !unclassifiedWarned.has(exec.name)) {
+      unclassifiedWarned.add(exec.name)
+      ctx.logger?.warn?.(
+        `[governance] unclassified tool ${exec.name}: no code-level risk baseline; allowed by default (L4-D2)`,
+      )
+    }
     if (result.verdict !== 'allow') {
       return { kind: 'deny', reason: result.reason ?? result.rule }
     }

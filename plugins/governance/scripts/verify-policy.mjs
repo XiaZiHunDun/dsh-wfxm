@@ -110,6 +110,16 @@ const r0Cases = [
   { name: 'bash', args: { command: 'df -h 2>&1 >/dev/null' }, expect: 'allow' },
   { name: 'bash', args: { command: 'df -h &>/dev/null' }, expect: 'allow' },
   { name: 'read', args: { path: join(repoRoot, 'README.md') }, expect: 'allow' },
+  // L4-D2：R1 内置工具在 R0 里必须拒绝（此前终端/调度/子代理控制在 R0 畅通）。
+  { name: 'terminal_send', args: { terminalId: 't1', input: 'rm -rf /tmp/x' }, expect: 'deny' },
+  { name: 'schedule_create', args: { prompt: 'x', cron: '0 * * * *' }, expect: 'deny' },
+  { name: 'job_kill', args: { jobId: 'j1' }, expect: 'deny' },
+  // 插件工具的基线同样来自风险表（task_control R1）。
+  { name: 'task_control', args: { taskId: 'x', action: 'cancel' }, expect: 'deny' },
+  // R0 内仍可用的只读/会话内工具，以及未登记工具（按「只读承诺」拒绝）。
+  { name: 'todo_write', args: { todos: [] }, expect: 'allow' },
+  { name: 'read_image', args: { path: join(repoRoot, 'README.md') }, expect: 'allow' },
+  { name: 'mystery_tool', args: {}, expect: 'deny' },
 ]
 for (const [index, item] of r0Cases.entries()) {
   let nextCalled = false
@@ -131,7 +141,28 @@ for (const [index, item] of r0Cases.entries()) {
 }
 delete process.env.DSH_WFXM_RISK_LEVEL
 
+// L4-D2：非 R0 场景下未登记工具仍然放行，但规则名必须是 `unclassified-tool`，
+// 让审计能区分「已登记、无额外闸门」与「治理层不认识」。
+let unclassifiedNext = false
+await pre(
+  { callId: 'call-unclassified', name: 'mystery_tool', arguments: {} },
+  async () => {
+    unclassifiedNext = true
+    return { kind: 'allow' }
+  },
+)
+
 const db = new DatabaseConstructor(dbPath, { readonly: true })
+const unclassified = db.prepare(
+  'SELECT verdict, rule_id FROM decisions WHERE correlation_id = ?',
+).get('call-unclassified')
+const unclassifiedOk = unclassifiedNext
+  && unclassified?.verdict === 'allow'
+  && unclassified?.rule_id === 'unclassified-tool'
+console.log(`${unclassifiedOk ? 'PASS' : 'FAIL'} unclassified tool -> ${JSON.stringify(unclassified)}`)
+if (unclassifiedOk) pass += 1
+else fail += 1
+
 const rows = db.prepare('SELECT verdict, rule_id, COUNT(*) AS n FROM decisions GROUP BY verdict, rule_id ORDER BY verdict, rule_id').all()
 const total = db.prepare('SELECT COUNT(*) AS n FROM decisions').get().n
 db.close()

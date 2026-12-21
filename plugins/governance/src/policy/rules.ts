@@ -1,6 +1,14 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute, resolve, sep } from 'node:path'
 import type { Policy } from './config.js'
+import {
+  BUILTIN_READ_TOOLS,
+  BUILTIN_SHELL_TOOLS,
+  BUILTIN_WRITE_TOOLS,
+  builtinToolRisk,
+  type ToolRisk,
+} from './builtin-tools.js'
+import { PLUGIN_TOOL_RISK } from './plugin-tools.js'
 
 export interface PolicyVerdict {
   verdict: 'allow' | 'deny'
@@ -8,13 +16,23 @@ export interface PolicyVerdict {
   reason?: string
 }
 
-const WRITE_TOOLS = new Set(['write', 'edit', 'str_replace_editor'])
+// L4-D2: 三个集合由内置工具风险表派生，表与集合不再各写一套。
+const WRITE_TOOLS = BUILTIN_WRITE_TOOLS
 // docs/25 G-2: reading is not only `read`; image reads and search tools also
 // take a path and can reach outside the workspace when given an absolute one.
-const READ_TOOLS = new Set(['read', 'read_image', 'glob', 'grep'])
-const SHELL_TOOLS = new Set(['bash', 'pwsh'])
+const READ_TOOLS = BUILTIN_READ_TOOLS
+const SHELL_TOOLS = BUILTIN_SHELL_TOOLS
 /** Tools a missing sandbox must refuse to run (docs/25 G-3). */
-const SANDBOX_GATED_TOOLS = new Set(['write', 'edit', 'str_replace_editor', 'bash', 'pwsh'])
+const SANDBOX_GATED_TOOLS = new Set([...BUILTIN_WRITE_TOOLS, ...BUILTIN_SHELL_TOOLS])
+
+/**
+ * L4-D2：内置工具 + 本仓插件工具的合并基线。两份表都没有的名字（运行时挂载的
+ * MCP 工具、新版本 dsh 新增的内置工具）返回 `null`，由调用方决定放行并留审计，
+ * 还是按 R0 的「只读」承诺拒绝。
+ */
+export function toolRisk(toolName: string): ToolRisk | null {
+  return builtinToolRisk(toolName) ?? PLUGIN_TOOL_RISK[toolName] ?? null
+}
 
 /**
  * docs/25 G-4: `R0` is the front desk's "纯只读查询" level, but until now that
@@ -87,10 +105,18 @@ function matchesTool(pattern: string, toolName: string): boolean {
 }
 
 /**
- * Evaluate one tool call. Unknown tools are allowed unless the session carries
- * a project id with an E3 allowlist: gating is deliberately narrow (R0 read-only
- * + project allowlist + path boundary + shell denylist) rather than a full
- * allowlist, so adding a host tool does not require touching the policy.
+ * Evaluate one tool call. Gating stays narrow (R0 read-only + project allowlist
+ * + path boundary + shell denylist) rather than a full allowlist, so adding a
+ * host tool does not require touching the policy.
+ *
+ * L4-D2 adds the missing piece: every built-in and in-repo plugin tool now has
+ * a code-level baseline (`builtin-tools.ts` / generated `plugin-tools.ts`), and
+ *
+ * - an `R0` task may only call tools whose baseline is `R0` (read-only shell
+ *   commands stay usable); a name with no baseline is refused too, because the
+ *   caller promised "no side effects";
+ * - outside `R0`, a name with no baseline is still allowed but recorded as
+ *   `unclassified-tool` instead of an anonymous `default`, so ops can see it.
  */
 export function evaluate(
   policy: Policy,
@@ -121,6 +147,24 @@ export function evaluate(
           verdict: 'deny',
           rule: 'risk-r0-write',
           reason: 'R0 任务只读：shell 命令包含写文件/目录操作；需要写入请以 R1 重新派发',
+        }
+      }
+    } else {
+      // L4-D2: 终端、调度、子代理控制等 R1 内置工具此前在 R0 里畅通；
+      // 未登记的名字（MCP 等）也不能靠「不认识的工具默认放行」绕过只读承诺。
+      const baseline = toolRisk(toolName)
+      if (baseline === null) {
+        return {
+          verdict: 'deny',
+          rule: 'risk-r0-unknown',
+          reason: `R0 任务只读：${toolName} 没有代码级风险基线（未登记的内置/外部工具），默认拒绝`,
+        }
+      }
+      if (baseline !== 'R0') {
+        return {
+          verdict: 'deny',
+          rule: 'risk-r0-tool',
+          reason: `R0 任务只读：${toolName} 的风险基线为 ${baseline}；需要副作用请以 R1 重新派发`,
         }
       }
     }
@@ -183,5 +227,14 @@ export function evaluate(
     }
   }
 
+  // L4-D2: 没有基线的名字不再借 `default` 混过去——放行照旧，但规则名让审计能
+  // 区分「已登记、无额外闸门」与「治理层不认识」。
+  if (toolRisk(toolName) === null) {
+    return {
+      verdict: 'allow',
+      rule: 'unclassified-tool',
+      reason: `工具 ${toolName} 没有代码级风险基线（未登记的内置/外部工具），按默认放行并留审计`,
+    }
+  }
   return { verdict: 'allow', rule: 'default' }
 }
