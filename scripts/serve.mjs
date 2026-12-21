@@ -998,9 +998,11 @@ async function main() {
               logger: { warn: (message) => log('front:warn', message) },
               // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
               // `frontdesk_context`，`usage-report` 据此做「节省 vs 注入」对账。
+              // `stores` 里没有 gateway（网关 store 归宿主所有），拿 `stores.gateway`
+              // 会每轮抛 "reading 'recordFrontDeskContext'"，注入体积一行都不落。
               recordContext: (record) => {
                 try {
-                  stores.gateway.recordFrontDeskContext({
+                  host.stores.gateway.recordFrontDeskContext({
                     triggerId: record.turnId,
                     promptVersion: record.promptVersion,
                     totalChars: record.chars.total,

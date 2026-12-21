@@ -1496,8 +1496,12 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     const cost = usage.costUsd === null || !Number.isFinite(usage.costUsd) ? null : Math.max(0, usage.costUsd)
     addTaskUsage.run(input, output, cost, taskId)
     // Slice CC (M8): the same attempt feeds the day rollup (local calendar day).
+    // The day table keeps `cost_usd NOT NULL` (013) because it backs the budget
+    // view, not billing: an unpriced model contributes 0 here while the task row
+    // keeps NULL. Passing NULL used to abort the insert (task_usage_daily.cost_usd
+    // NOT NULL), so the whole day row — tokens included — was lost.
     const when = at ?? new Date()
-    addDailyUsage.run(localDay(when), input, output, cost, when.toISOString())
+    addDailyUsage.run(localDay(when), input, output, cost ?? 0, when.toISOString())
   }
 
   const dailyUsage = (day: string): TaskUsage => {

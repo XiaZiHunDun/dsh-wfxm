@@ -288,6 +288,17 @@ await check('CC daily usage rolls up per local day (M8)', () => {
     && empty.costUsd === 0
 })
 
+await check('an unpriced model still writes the daily rollup (cost rows, tokens kept)', () => {
+  const task = store.createTask({ intent: 'unpriced model', riskLevel: 'R1' })
+  // costUsd === null = "no catalog price", not free; the task row keeps NULL.
+  store.recordUsage(task.id, { inputTokens: 40, outputTokens: 10, costUsd: null }, new Date(2026, 2, 13, 9, 0, 0))
+  const day = store.dailyUsage('2026-03-13')
+  return day.inputTokens === 40
+    && day.outputTokens === 10
+    && day.costUsd === 0
+    && store.getTask(task.id)?.costUsd === null
+})
+
 await check('a v1 database upgrades in place to v3 without rebuilding old tables', () => {
   const upgradeDb = join(dir, 'upgrade.sqlite')
   const first = createTaskStore(upgradeDb)
