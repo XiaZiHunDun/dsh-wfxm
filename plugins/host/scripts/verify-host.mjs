@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { createApprovalStore, createGrantStore } from '@dsh-wfxm/governance'
 import { createChangeStore } from '@dsh-wfxm/changes'
 import { createReminderStore } from '@dsh-wfxm/reminder'
-import { createTaskStore, prepareAssertions } from '@dsh-wfxm/tasks'
+import { createTaskStore, createFrontDeskTaskPort, prepareAssertions } from '@dsh-wfxm/tasks'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = join(here, '..')
@@ -795,6 +795,43 @@ await check('control cancel aborts the running attempt before transitioning', ()
     && seen[1] === 'status:running'
     && result.status === 'cancelled'
     && row.status === 'cancelled'
+})
+
+// T-F1 回归固化（2026-12-21）：宿主交给前台的 `cancelRunning` 必须真能中止 attempt。
+// 前台侧只有 `TaskPort.cancel`；如果工厂没把 worker 句柄接进端口，行会停在 cancelled
+// 而子进程照跑（单 worker 下后续任务全排队）。这里用一个只在 abort 时才 resolve 的
+// 执行器：若中止没发生，runWorkerOnce 会一直挂着，用例超时失败。
+await check('front-desk port cancel aborts the attempt through the factory handle', async () => {
+  let aborted = false
+  let started = () => {}
+  const startedP = new Promise((resolve) => { started = resolve })
+  const executor = (task, hooks) => new Promise((resolve) => {
+    started()
+    hooks.signal.addEventListener('abort', () => {
+      aborted = true
+      resolve({ status: 'cancelled', summary: 'aborted by owner' })
+    }, { once: true })
+  })
+  let port = null
+  const { host } = makeHost({
+    executor,
+    options: {
+      foregroundFactory: ({ tasks, cancelRunning }) => {
+        port = createFrontDeskTaskPort(tasks, { onCancel: cancelRunning })
+        return async () => ({ action: 'none', reason: 'not-used' })
+      },
+    },
+  })
+  const task = host.stores.tasks.createTask({ intent: '跑一个很久的任务', riskLevel: 'R1' })
+  let settled = false
+  const run = host.runWorkerOnce().then(() => { settled = true })
+  await startedP
+  const before = host.stores.tasks.getTask(task.id)?.status
+  port.cancel({ taskId: task.id, reason: 'cancelled by owner' })
+  await Promise.race([run, new Promise((resolve) => setTimeout(resolve, 1_000))])
+  const after = host.stores.tasks.getTask(task.id)
+  host.close()
+  return before === 'running' && aborted && settled && after.status === 'cancelled'
 })
 
 await check('rollback without a checkpoint port fails loudly instead of pretending', async () => {
