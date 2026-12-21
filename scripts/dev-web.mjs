@@ -81,7 +81,7 @@ const host = createWfxmHost({
   ...process.env.DSH_WFXM_FOREGROUND !== 'orchestrator'
     ? {}
     : {
-        foregroundFactory: ({ tasks }) => {
+        foregroundFactory: ({ tasks, cancelRunning }) => {
           // One resident decision runtime, warmed before the first message so
           // the profile mount is not charged to the user's first request.
           const runner = createDecisionRunner({
@@ -99,7 +99,8 @@ const host = createWfxmHost({
             tasks,
             decide: runner,
             // Slice CB / S-D: task writes go through the deterministic port.
-            taskPort: createFrontDeskTaskPort(tasks),
+            // `onCancel` 同生产 serve：停止要真的中止子进程，否则本机回归也验不出来。
+            taskPort: createFrontDeskTaskPort(tasks, { onCancel: cancelRunning }),
             // Read-only questions (磁盘/内存/负载/任务进度/unit/端口/日志) answer in milliseconds.
             probe: createResourceProbe({ runner: spawnRunner }),
             checks: {
