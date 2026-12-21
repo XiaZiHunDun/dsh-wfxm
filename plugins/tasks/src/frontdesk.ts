@@ -88,10 +88,11 @@ export interface FrontDeskTaskPortOptions {
    *
    * `transition` alone only rewrites the status: the child keeps running, and
    * with the single resident worker it keeps the only execution slot occupied
-   * while the owner has already been told "stopped" (2026-12-21 复核：自然语言
-   * 「停掉」不中止子进程，后续任务全部排队). The structured `stop` command has
-   * always done this (`TaskControlPort` → `cancelRunning`); this hook gives the
-   * front desk the same behaviour through its own port.
+   * while the owner has already been told "stopped". The everyday phrasings
+   * (停掉 / 停止 / 停下) never get here — ① turns them into control commands
+   * that already abort. This hook covers the remaining path: a model `stop`
+   * decision reaching the front desk directly, and it makes the port itself
+   * safe to call from any future caller.
    */
   onCancel?: (taskId: string) => void
 }
