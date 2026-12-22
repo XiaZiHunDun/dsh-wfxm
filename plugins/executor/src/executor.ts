@@ -70,6 +70,18 @@ export function sideEffectEvidenceWarning(text: string): string | null {
   return SIDE_EFFECT_EVIDENCE.test(text) ? null : '⚠ 声明了推送/部署等副作用但未附可核验证据（如 origin/<branch>、git rev-parse、HTTP 2xx），请核对实际结果'
 }
 
+/**
+ * F8（docs/16 §12.268）：执行器自述失败但进程正常退出时，任务仍是 `succeeded`。
+ * 命中“明确没做成”的信号就提示——只认强信号，避免把「0 failed」「no matching test」误判成失败。
+ */
+const GOAL_MISS = /(?:cannot modify|no such file|ENOENT|无法修改|无法创建|无法写入|找不到(?:该)?文件|测试失败|tests? failed)/i
+
+export function goalMissWarning(text: string): string | null {
+  const hit = GOAL_MISS.exec(text)
+  if (hit === null) return null
+  return `⚠ 执行器报告目标未达成（命中「${hit[0]}」），任务仍记为成功，请核对是否真的做成了`
+}
+
 /** Slice AS (A4): a file the task produced, staged inside its workspace. */
 export interface ExecAttachment {
   /** Absolute, real path (symlinks resolved) inside the attempt's cwd. */
@@ -1326,10 +1338,18 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           : ''
         const usage = usageOf()
         // F7：副作用声明缺证据时，把警告写进摘要，别让“已完成”盖过“其实没发生”。
-        const warning = sideEffectEvidenceWarning(`${body}${notes}`)
+        // F8：执行器自己报了“没做成”（文件不存在/无法修改/找不到）时同样要提示，
+        // 否则进程正常退出就把“跑完了”读成“做完了”。
+        const warnings = [
+          sideEffectEvidenceWarning(`${body}${notes}`),
+          goalMissWarning(`${body}${notes}`),
+        ].filter((item): item is string => item !== null)
         resolve({
           status: 'succeeded',
-          summary: truncate(`${body}${notes}${warning === null ? '' : `\n${warning}`}`, maxSummary),
+          summary: truncate(
+            `${body}${notes}${warnings.length === 0 ? '' : `\n${warnings.join('\n')}`}`,
+            maxSummary,
+          ),
           evidenceLocator,
           // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
           toolCalls: toolSeq,

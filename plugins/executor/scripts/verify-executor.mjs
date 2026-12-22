@@ -909,6 +909,16 @@ await check('F7: 带 origin/rev-parse 证据时不告警', () => evidencedPushRe
   && !(store.listReceipts(evidencedPush.id)[0]?.summary ?? '').includes('未附可核验证据')
   && store.getTask(evidencedPush.id).status === 'succeeded')
 
+const missedGoal = makeTask({ intent: '改文件并跑测试' })
+const missedGoalReport = await makeWorker({ STUB_MODE: 'goal-miss' }).runOnce()
+await check('F8: 执行器自述没做成时，摘要带未达成提示', () => missedGoalReport.outcome === 'succeeded'
+  && (store.listReceipts(missedGoal.id)[0]?.summary ?? '').includes('目标未达成'))
+
+const cleanPass = makeTask({ intent: '跑测试并报告' })
+const cleanPassReport = await makeWorker({ STUB_MODE: 'clean-pass' }).runOnce()
+await check('F8: 正常通过（0 failed）不误报', () => cleanPassReport.outcome === 'succeeded'
+  && !(store.listReceipts(cleanPass.id)[0]?.summary ?? '').includes('目标未达成'))
+
 const limited = makeTask({ intent: 'hit the rate limit', maxAttempts: 2 })
 const limitedWorker = makeWorker({ STUB_MODE: 'rate-limit' })
 const firstTry = await limitedWorker.runOnce()
