@@ -427,6 +427,32 @@ function evidenceFactOf(input: TaskResultInput): string | null {
     : null
 }
 
+/**
+ * docs/16 §12.275（F12）：只有人能打开的东西才值得当「详情」指过去。
+ *
+ * `dsh-session:session-…` / `reason:control:cancel` 这类内部引用既不是文件也不是
+ * 链接，贴成「完整内容见详情：…」等于给用户一个打不开的指针（还把同一串重复了一遍）。
+ */
+function openableDetailOf(input: TaskResultInput): string | null {
+  const ref = evidenceRefsOf(input).find((item) => /^(?:file:|https?:\/\/|\/)/i.test(item))
+  return ref ?? null
+}
+
+/**
+ * docs/16 §12.275（F11）：终态说「已完成」，正文却在说失败——这种自相矛盾必须当场标出来，
+ * 而不是让用户自己发现（2026-12-22 实测：「任务已完成。… 退出码：1」）。
+ * 先抹掉「0 failed」「137 passed」这类正常计数，再找强失败信号。
+ */
+const CONTRADICTION = /(?:退出码[：:\s]*[1-9]\d*|exit\s+code[：:\s]*[1-9]\d*|exited\s+(?:with\s+)?[1-9]\d*|无法(?:修改|创建|写入)|找不到(?:该)?文件|命令失败|command\s+failed|(?:^|[^0-9a-z])failed(?:[^0-9a-z]|$))/i
+
+function contradictsSuccess(summary: string): boolean {
+  if (summary === '') return false
+  const cleaned = summary
+    .replace(/\b\d+\s+passed\b/gi, '')
+    .replace(/(?:^|[^0-9])0\s+failed/gi, '')
+  return CONTRADICTION.test(cleaned)
+}
+
 export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   const ref = input.taskRef ?? input.taskId.slice(0, 8)
   const summary = typeof input.summary === 'string' ? input.summary.trim() : ''
@@ -469,15 +495,20 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
 
   const { first, rest } = summaryParts(summary)
   const head = `任务 ${ref} ${taskOutcomeLabel(input.outcome) ?? taskStatusLabel(input.status)}。`
+  // F11: 「已完成」+ 正文里的失败信号 = 自相矛盾，标题不动，但要立刻提醒复核。
+  const contradiction = (input.outcome === 'ready' || input.outcome == null)
+    && (input.status === 'succeeded' || input.status == null)
+    && contradictsSuccess(summary)
   const facts = [
+    ...(contradiction ? ['⚠ 正文含失败信号，请复核后再当完成'] : []),
     ...(evidence === null ? [] : [evidence]),
     ...rest,
   ].slice(0, 3)
-  const detailRef = evidenceRefsOf(input)[0] ?? null
+  const detailRef = openableDetailOf(input)
   return {
     kind: 'task_result',
     // docs/16 §12.270: a non-success must not arrive looking like a success.
-    urgency: input.outcome === 'needs_review' ? 'attention' : 'info',
+    urgency: input.outcome === 'needs_review' || contradiction ? 'attention' : 'info',
     title: first === '' ? head : `${head}${first}`,
     ...(facts.length === 0 ? {} : { facts }),
     ...(detailRef === null ? {} : { detailRef }),

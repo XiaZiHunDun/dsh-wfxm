@@ -3530,6 +3530,62 @@ await check('needs_review reads as 待复核 (attention), never 已完成', () =
     && text.includes('证据：未提供（结论待复核）')
 })
 
+// docs/16 §12.275（F11/F12）：自相矛盾要当场标出来；打不开的引用不能当「详情」。
+await check('F11: 「已完成」正文带非零退出码时加复核提示，但标题保持终态', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_contra',
+    taskRef: 'CT-1',
+    outcome: 'ready',
+    status: 'succeeded',
+    summary: '运行命令：node --test missing.test.ts\n退出码：1\nstderr 原样：',
+    evidenceRefs: ['dsh-session:session-abc'],
+  })
+  const text = composeOutbound(draft).text
+  return draft.title.startsWith('任务 CT-1 已完成')
+    && draft.urgency === 'attention'
+    && text.includes('正文含失败信号')
+})
+
+await check('F11: 正常通过计数（137 passed, 0 failed）不误报', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_clean',
+    taskRef: 'CT-2',
+    outcome: 'ready',
+    status: 'succeeded',
+    summary: '137 passed, 0 failed',
+  })
+  const text = composeOutbound(draft).text
+  return draft.urgency === 'info'
+    && !text.includes('正文含失败信号')
+})
+
+await check('F12: dsh-session 这类内部引用不再当详情，也不再重复一遍', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_ev',
+    taskRef: 'EV-1',
+    outcome: 'ready',
+    status: 'succeeded',
+    summary: '已完成，未执行 git push。\n证据：dsh-session:session-abc',
+    evidenceRefs: ['dsh-session:session-abc'],
+  })
+  const text = composeOutbound(draft).text
+  const lines = text.split('\n').filter((line) => line.includes('dsh-session:session-abc'))
+  return lines.length === 1 && !text.includes('完整内容见详情')
+})
+
+await check('F12: 可打开的文件路径仍作为详情', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_ev_file',
+    taskRef: 'EV-2',
+    outcome: 'ready',
+    status: 'succeeded',
+    summary: '回执已落盘。',
+    evidenceRefs: ['/tmp/outbox-files/receipt-1.md'],
+  })
+  const text = composeOutbound(draft).text
+  return text.includes('/tmp/outbox-files/receipt-1.md')
+})
+
 await check('taskResultDraft keeps a dotted version in one piece', () => {
   const draft = taskResultDraft({
     taskId: 'task_cc_version',
