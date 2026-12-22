@@ -101,6 +101,21 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: '测试全部通过：175 passed, 0 failed。' })
       break
+    // docs/16 §12.274（F10）：跑测试失败但「跑完了」，旧信号表不认退出码。
+    case 'command-fail-text':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '运行命令：node --test missing.test.ts\n退出码：1\nstderr：Cannot find module' })
+      break
+    case 'command-fail-zero':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '运行命令：node --test ok.test.ts\n退出码：0\n137 passed, 0 failed' })
+      break
+    case 'tool-failure':
+      emit({ type: 'tool_call', id: 'tool-1', tool: 'bash', input: { command: 'node --test missing.test.ts' } })
+      emit({ type: 'tool_result', id: 'tool-1', tool: 'bash', ok: false, durationMs: 12 })
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '命令已经执行完毕。' })
+      break
     case 'run-error':
       emit({
         type: 'status',

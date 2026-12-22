@@ -73,8 +73,12 @@ export function sideEffectEvidenceWarning(text: string): string | null {
 /**
  * F8（docs/16 §12.268 / §12.270）：执行器自述失败但进程正常退出时，任务曾仍记为 `succeeded`。
  * 命中“明确没做成”的信号就不再算成功——只认强信号，避免把「0 failed」「no matching test」误判。
+ *
+ * docs/16 §12.274（F10）：跑测试/校验这类**不写文件**的任务失败时，模型常把退出码照抄进摘要
+ * （「退出码：1」「exit code 1」），旧信号表一个都不认，于是照样判成功。退出码必须是强信号，
+ * 且只认非零——`退出码：0`、`0 failed`、`137 passed` 都不能命中。
  */
-const GOAL_MISS = /(?:cannot modify|no such file|ENOENT|无法修改|无法创建|无法写入|找不到(?:该)?文件|测试失败|tests? failed)/i
+const GOAL_MISS = /(?:cannot modify|no such file|ENOENT|无法修改|无法创建|无法写入|找不到(?:该)?文件|测试失败|tests? failed|退出码[：:\s]*[1-9]\d*|exit\s+code[：:\s]*[1-9]\d*|exited\s+(?:with\s+)?[1-9]\d*|非零退出|命令失败|command\s+failed)/i
 
 export function goalMissWarning(text: string): string | null {
   const hit = GOAL_MISS.exec(text)
@@ -670,6 +674,10 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     let currentStep: { seq: number; span: string } | null = null
     let lastToolSpan: string | null = null
     let lastRunCode: string | null = null
+    // docs/16 §12.274（F10）：命令级失败是终态判据的一半。模型可以「跑完了」却失败，
+    // 所以把 ok=false 的工具调用单独记下来，不靠摘要自述。
+    let failedToolResults = 0
+    let lastFailedTool: string | null = null
 
     const note = (event: Record<string, unknown>): void => {
       if (!traced) return
@@ -1128,6 +1136,10 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
           const step = currentStep ?? { seq: Math.max(stepSeq, 1), span: attemptSpan }
+          if (event.ok === false) {
+            failedToolResults += 1
+            lastFailedTool = toolName
+          }
           note({
             event: 'tool.result',
             level: 'debug',
@@ -1346,9 +1358,16 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         // F8：执行器自己报了“没做成”（文件不存在/无法修改/找不到）时不算成功——
         // 进程正常退出只说明“跑完了”，不说明“做完了”（docs/16 §12.270）。
         const goalMiss = goalMissWarning(`${body}${notes}`)
+        // F10：命令失败与「自述没做成」是两条独立信号——模型可以既不复述退出码、
+        // 又把任务说成完成；ok=false 的工具调用必须自己说话。
+        const toolFailure = failedToolResults === 0
+          ? null
+          : `⚠ 本次尝试有 ${failedToolResults} 个工具调用以失败结束`
+            + `${lastFailedTool === null ? '' : `（如 ${lastFailedTool}）`}，命令失败不算完成，已转待复核`
         const warnings = [
           sideEffectEvidenceWarning(`${body}${notes}`),
           goalMiss,
+          toolFailure,
         ].filter((item): item is string => item !== null)
         resolve({
           status: 'succeeded',
@@ -1359,7 +1378,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           evidenceLocator,
           // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
           toolCalls: toolSeq,
-          ...(goalMiss === null ? {} : { needsReview: true }),
+          ...(goalMiss === null && toolFailure === null ? {} : { needsReview: true }),
           ...(usage === undefined ? {} : { usage }),
           ...parsed === null || parsed.attachments.length === 0
             ? {}

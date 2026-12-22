@@ -923,6 +923,31 @@ await check('F8: 正常通过（0 failed）不误报，仍是 succeeded', () => 
   && store.listReceipts(cleanPass.id)[0]?.outcome === 'ready'
   && !(store.listReceipts(cleanPass.id)[0]?.summary ?? '').includes('目标未达成'))
 
+// docs/16 §12.274（F10）：不写文件的任务失败时，终态判定只看「进程退出了」。
+// 退出码照抄进摘要（「退出码：1」）必须算未达成；`退出码：0` 不能被误判。
+const commandFailText = makeTask({ intent: '跑一个不存在的测试' })
+const commandFailTextReport = await makeWorker({ STUB_MODE: 'command-fail-text' }).runOnce()
+await check('F10: 摘要里的非零退出码算未达成，转 needs_review', () =>
+  commandFailTextReport.outcome === 'needs-review'
+  && store.getTask(commandFailText.id).status === 'needs_review'
+  && (store.listReceipts(commandFailText.id)[0]?.summary ?? '').includes('目标未达成'))
+
+const commandFailZero = makeTask({ intent: '跑通过的测试' })
+const commandFailZeroReport = await makeWorker({ STUB_MODE: 'command-fail-zero' }).runOnce()
+await check('F10: 退出码 0 与 0 failed 不误报，仍是 succeeded', () =>
+  commandFailZeroReport.outcome === 'succeeded'
+  && store.getTask(commandFailZero.id).status === 'succeeded'
+  && !(store.listReceipts(commandFailZero.id)[0]?.summary ?? '').includes('目标未达成')
+  && !(store.listReceipts(commandFailZero.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
+
+// 模型可以既不复述退出码、又把任务说成完成：ok=false 的工具结果必须自己说话。
+const toolFailure = makeTask({ intent: '跑测试并报告结果' })
+const toolFailureReport = await makeWorker({ STUB_MODE: 'tool-failure' }).runOnce()
+await check('F10: ok=false 的工具调用也算未达成，不靠摘要自述', () =>
+  toolFailureReport.outcome === 'needs-review'
+  && store.getTask(toolFailure.id).status === 'needs_review'
+  && (store.listReceipts(toolFailure.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
+
 const limited = makeTask({ intent: 'hit the rate limit', maxAttempts: 2 })
 const limitedWorker = makeWorker({ STUB_MODE: 'rate-limit' })
 const firstTry = await limitedWorker.runOnce()
