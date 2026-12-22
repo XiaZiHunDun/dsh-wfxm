@@ -71,15 +71,15 @@ export function sideEffectEvidenceWarning(text: string): string | null {
 }
 
 /**
- * F8（docs/16 §12.268）：执行器自述失败但进程正常退出时，任务仍是 `succeeded`。
- * 命中“明确没做成”的信号就提示——只认强信号，避免把「0 failed」「no matching test」误判成失败。
+ * F8（docs/16 §12.268 / §12.270）：执行器自述失败但进程正常退出时，任务曾仍记为 `succeeded`。
+ * 命中“明确没做成”的信号就不再算成功——只认强信号，避免把「0 failed」「no matching test」误判。
  */
 const GOAL_MISS = /(?:cannot modify|no such file|ENOENT|无法修改|无法创建|无法写入|找不到(?:该)?文件|测试失败|tests? failed)/i
 
 export function goalMissWarning(text: string): string | null {
   const hit = GOAL_MISS.exec(text)
   if (hit === null) return null
-  return `⚠ 执行器报告目标未达成（命中「${hit[0]}」），任务仍记为成功，请核对是否真的做成了`
+  return `⚠ 执行器报告目标未达成（命中「${hit[0]}」），本次不算成功，已转待复核`
 }
 
 /** Slice AS (A4): a file the task produced, staged inside its workspace. */
@@ -112,6 +112,11 @@ export interface ExecSuccess {
   evidenceLocator?: string | null
   /** 13 §3.1: tool calls made by this attempt; 0 means the model only talked. */
   toolCalls?: number
+  /**
+   * docs/16 §12.270: the attempt settled but a goal-miss signal says the intent
+   * was not met. The worker routes this to `needs_review`, not `succeeded`.
+   */
+  needsReview?: boolean
   /** Produced by `[[ATTACH]] <path>` lines; never outside the workspace. */
   attachments?: ExecAttachment[]
   usage?: ExecutorUsage
@@ -1338,11 +1343,12 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           : ''
         const usage = usageOf()
         // F7：副作用声明缺证据时，把警告写进摘要，别让“已完成”盖过“其实没发生”。
-        // F8：执行器自己报了“没做成”（文件不存在/无法修改/找不到）时同样要提示，
-        // 否则进程正常退出就把“跑完了”读成“做完了”。
+        // F8：执行器自己报了“没做成”（文件不存在/无法修改/找不到）时不算成功——
+        // 进程正常退出只说明“跑完了”，不说明“做完了”（docs/16 §12.270）。
+        const goalMiss = goalMissWarning(`${body}${notes}`)
         const warnings = [
           sideEffectEvidenceWarning(`${body}${notes}`),
-          goalMissWarning(`${body}${notes}`),
+          goalMiss,
         ].filter((item): item is string => item !== null)
         resolve({
           status: 'succeeded',
@@ -1353,6 +1359,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           evidenceLocator,
           // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
           toolCalls: toolSeq,
+          ...(goalMiss === null ? {} : { needsReview: true }),
           ...(usage === undefined ? {} : { usage }),
           ...parsed === null || parsed.attachments.length === 0
             ? {}

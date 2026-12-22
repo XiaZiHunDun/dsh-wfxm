@@ -70,7 +70,7 @@ await check('v15: tasks.expert migrates, persists and defaults to null', () => {
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 22)
+  assert.equal(row.version, 23)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -108,7 +108,7 @@ await check('v20: tasks.source_text persists the owner wording and defaults to n
     riskLevel: 'R1',
   })
   const plain = store.createTask({ intent: '看日志', riskLevel: 'R1' })
-  return row.version === 22
+  return row.version === 23
     && columns.includes('source_text')
     && task.sourceText === sourceWording
     && store.getTask(task.id).sourceText === sourceWording
@@ -225,7 +225,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 22
+    && version.version === 23
     && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text', 'scope_json', 'mode']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
@@ -368,7 +368,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 22
+    && version.version === 23
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null
@@ -769,6 +769,33 @@ await check('a second receipt for the same task gets the next seq (round is no l
     && first !== undefined
     && first.seq === 1
     && second.outcome === 'dropped'
+})
+
+// ---- docs/16 §12.270: needs_review is terminal and is NOT success -------------
+
+await check('needs_review: running → needs_review settles with a non-ready receipt', () => {
+  const task = store.createTask({ intent: '改文件并跑测试', riskLevel: 'R1' })
+  startTask(task.id)
+  const settled = store.transition(task.id, {
+    to: 'needs_review',
+    summary: '执行器报告目标未达成（命中「cannot modify」），本次不算成功，已转待复核',
+  })
+  const receipts = store.listReceipts(task.id)
+  let outEdgeRefused = false
+  try {
+    store.transition(task.id, { to: 'succeeded', summary: 'retroactively done' })
+  } catch (error) {
+    outEdgeRefused = error instanceof Error && /needs_review is terminal/.test(error.message)
+  }
+  const events = store.listEvents(task.id).map((event) => event.type)
+  return settled.status === 'needs_review'
+    && settled.finishedAt !== null
+    && receipts.length === 1
+    && receipts[0].outcome === 'needs_review'
+    && receipts[0].summary.includes('不算成功')
+    && events.includes('task.needs_review')
+    && !events.includes('task.paused')
+    && outEdgeRefused
 })
 
 // ---- thread subscriptions (TaskSubscriptionApi, 15 §9.6) --------------------
@@ -3337,6 +3364,21 @@ await check('complete gates on the Verifier and succeeds only when it passes', a
     && receipts.length === 1
     && receipts[0].summary === 'nginx config confirmed'
     && events.includes('task.completed')
+})
+
+const reviewNeeded = (await submit(R2({ intent: '断言通过但执行器说没做成' }))).task
+startTask(reviewNeeded.id)
+
+await check('completeTask({needsReview}) keeps the evidence but settles as needs_review', async () => {
+  const value = await completeTask(store, reviewNeeded.id, {
+    summary: '目标未达成（cannot modify），转待复核',
+    needsReview: true,
+  })
+  const receipts = store.listReceipts(reviewNeeded.id)
+  return value.verification.overall === 'pass'
+    && value.task.status === 'needs_review'
+    && receipts.length === 1
+    && receipts[0].outcome === 'needs_review'
 })
 
 const failing = (await submit(R2({

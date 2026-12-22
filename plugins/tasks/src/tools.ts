@@ -489,7 +489,7 @@ export function registerTaskTools(ctx: ContextLike, deps: TaskToolsDeps): void {
       taskId: { type: 'string', description: 'Exact task id.' },
       status: {
         type: 'string',
-        enum: ['queued', 'running', 'waiting_approval', 'waiting_input', 'paused', 'succeeded', 'failed', 'cancelled'],
+        enum: ['queued', 'running', 'waiting_approval', 'waiting_input', 'paused', 'succeeded', 'needs_review', 'failed', 'cancelled'],
         description: 'Status filter for listing.',
       },
       projectId: { type: 'string', description: 'Project filter for listing.' },

@@ -128,6 +128,8 @@ export const RECEIPT_TOPIC = 'task.receipt'
 function outcomeLabel(outcome: string | null | undefined): string | null {
   switch (outcome) {
     case 'ready': return '已完成'
+    // docs/16 §12.270: settled but the intent was not met — never "已完成".
+    case 'needs_review': return '待复核'
     case 'failed': return '失败'
     case 'dropped': return '已取消'
     // A parked task is resumable; the header must not claim it ended.
@@ -139,6 +141,7 @@ function outcomeLabel(outcome: string | null | undefined): string | null {
 function statusLabel(status: string | null | undefined): string {
   switch (status) {
     case 'succeeded': return '已完成'
+    case 'needs_review': return '待复核'
     case 'failed': return '失败'
     case 'cancelled': return '已取消'
     default: return '已结束'
@@ -166,7 +169,9 @@ function evidenceRefsOf(receipt: TaskReceipt): string[] {
 function evidenceLine(receipt: TaskReceipt): string | null {
   const refs = evidenceRefsOf(receipt)
   if (refs.length > 0) return `证据：${refs.join('；')}`
-  return receipt.outcome === 'ready' ? '证据：未提供（结论待复核）' : null
+  return receipt.outcome === 'ready' || receipt.outcome === 'needs_review'
+    ? '证据：未提供（结论待复核）'
+    : null
 }
 
 function receiptHead(receipt: TaskReceipt): string {

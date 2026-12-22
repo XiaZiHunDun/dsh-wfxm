@@ -112,6 +112,8 @@ const STATUS_LABELS: Record<string, string> = {
   waiting_input: '等待补充',
   paused: '已暂停',
   succeeded: '已完成',
+  /** docs/16 §12.270: settled, but the goal was not met — not a success. */
+  needs_review: '待复核',
   failed: '失败',
   cancelled: '已取消',
 }

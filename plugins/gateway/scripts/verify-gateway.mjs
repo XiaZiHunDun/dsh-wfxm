@@ -3513,6 +3513,23 @@ await check('CC presentation: taskResultDraft uses outcome for the title', () =>
     && legacy.title.includes('任务 CC-LEGACY 已取消')
 })
 
+// ---- docs/16 §12.270: needs_review must not read as success ------------------
+
+await check('needs_review reads as 待复核 (attention), never 已完成', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_nr',
+    taskRef: 'NR-1',
+    outcome: 'needs_review',
+    status: 'needs_review',
+    summary: '执行器报告目标未达成（命中「cannot modify」）',
+  })
+  const text = composeOutbound(draft).text
+  return draft.title.includes('任务 NR-1 待复核')
+    && !draft.title.includes('已完成')
+    && draft.urgency === 'attention'
+    && text.includes('证据：未提供（结论待复核）')
+})
+
 await check('taskResultDraft keeps a dotted version in one piece', () => {
   const draft = taskResultDraft({
     taskId: 'task_cc_version',

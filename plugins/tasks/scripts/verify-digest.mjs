@@ -92,6 +92,15 @@ check('failed and cancelled finished tasks are counted separately', () => {
   assert.equal(digest.total, 2)
 })
 
+check('a needs_review task counts as 待复核, not 完成 (docs/16 §12.270)', () => {
+  const review = task({ status: 'needs_review', finishedAt: new Date(TO.getTime() - 3_600_000).toISOString() })
+  const digest = summarizeTaskDigest([review], { from: FROM, to: TO })
+  assert.equal(digest.counts.needsReview, 1)
+  assert.equal(digest.counts.succeeded, 0)
+  assert.equal(digest.text.split('\n')[0], '任务日报 11-11：待复核 1')
+  assert.equal(digest.lines[0], `· ref${seq} · 待复核 · 任务 ${seq}`)
+})
+
 check('the header lists non-zero buckets in a stable order', () => {
   const ok = task({ status: 'succeeded', finishedAt: new Date(TO.getTime() - 3_600_000).toISOString() })
   const bad = task({ status: 'failed', finishedAt: new Date(TO.getTime() - 2 * 3_600_000).toISOString() })

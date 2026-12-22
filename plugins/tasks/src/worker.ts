@@ -62,6 +62,11 @@ export interface ExecSuccess {
    * this undefined; the worker only refuses the *proven* zero case (13 §3.1).
    */
   toolCalls?: number
+  /**
+   * docs/16 §12.270: the executor settled but reported the intent was not met.
+   * The task becomes terminal `needs_review` instead of `succeeded`.
+   */
+  needsReview?: boolean
   attachments?: ExecAttachment[]
   usage?: ExecUsage
 }
@@ -143,7 +148,11 @@ export type WorkerSkipReason
 
 export interface TaskRunReport {
   taskId: string | null
-  outcome: 'succeeded' | 'failed' | 'retried' | 'skipped' | 'needs-input'
+  /**
+   * docs/16 §12.270: `needs-review` means the attempt settled with its work kept
+   * but a goal-miss signal says the intent was not met — not a success.
+   */
+  outcome: 'succeeded' | 'needs-review' | 'failed' | 'retried' | 'skipped' | 'needs-input'
   failure: FailureKind | null
   skipped: WorkerSkipReason | null
   attempt: number | null
@@ -407,7 +416,7 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
     summary?: string
     usage?: ExecUsage
     /** Terminal task status; omitted for retries and pre-execution skips. */
-    terminalStatus?: 'succeeded' | 'failed' | 'waiting_input' | 'cancelled' | 'paused'
+    terminalStatus?: 'succeeded' | 'needs_review' | 'failed' | 'waiting_input' | 'cancelled' | 'paused'
   }): void {
     const open = openAttempts.get(task.id)
     if (open === undefined) return
@@ -716,12 +725,16 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
           attempt: task.attempt,
           status: 'running',
         }, options.onError)
+        let settledStatus: 'succeeded' | 'needs_review' = 'succeeded'
         try {
-          await completeTask(store, task.id, {
+          const completed = await completeTask(store, task.id, {
             ...verify ?? {},
             summary: outcome.summary,
             ...outcome.evidenceLocator === undefined ? {} : { evidenceLocator: outcome.evidenceLocator },
+            // docs/16 §12.270: a goal-miss signal keeps the work but refuses `succeeded`.
+            ...outcome.needsReview === true ? { needsReview: true } : {},
           })
+          if (completed.task.status === 'needs_review') settledStatus = 'needs_review'
         } catch (error) {
           noteTelemetry(telemetry, {
             event: 'verify.failed',
@@ -754,6 +767,7 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
           attempt: task.attempt,
           status: 'succeeded',
           durationMs: Math.max(0, now().getTime() - verifyStartedAt.getTime()),
+          ...settledStatus === 'needs_review' ? { attrs: { needsReview: 'true' } } : {},
         }, options.onError)
         // Slice AS: the Verifier's verdict is what gates delivery, so artifacts
         // are reported only after `completeTask` succeeded.
@@ -765,16 +779,18 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
           }
         }
         // Slice AV: the change is accepted (kept), never auto-rolled back.
+        // docs/16 §12.270: kept even when the terminal is `needs_review` — the
+        // work exists, only the success claim is withheld.
         noteChange('keep', task, outcome.summary.slice(0, 500))
         finishAttemptTracking(task, {
           outcome: 'succeeded',
           summary: outcome.summary,
           usage: outcome.usage,
-          terminalStatus: 'succeeded',
+          terminalStatus: settledStatus,
         })
         return {
           taskId: task.id,
-          outcome: 'succeeded',
+          outcome: settledStatus === 'needs_review' ? 'needs-review' : 'succeeded',
           failure: null,
           skipped: null,
           attempt: task.attempt,

@@ -337,6 +337,8 @@ const PHASE_LABELS: Readonly<Record<string, string>> = {
 export function taskStatusLabel(status: string | null | undefined): string {
   switch (status) {
     case 'succeeded': return '已完成'
+    // docs/16 §12.270: settled, but the intent was not met — never "已完成".
+    case 'needs_review': return '待复核'
     case 'failed': return '失败'
     case 'cancelled': return '已取消'
     default: return '已结束'
@@ -351,6 +353,9 @@ export function taskStatusLabel(status: string | null | undefined): string {
 export function taskOutcomeLabel(outcome: string | null | undefined): string | null {
   switch (outcome) {
     case 'ready': return '已完成'
+    // docs/16 §12.270: the work is kept but the goal was missed; the owner
+    // must look before this can be called done.
+    case 'needs_review': return '待复核'
     case 'failed': return '失败'
     case 'dropped': return '已取消'
     // docs/23 §4.11: a parked task is not over — "blocked" must not read as
@@ -417,7 +422,9 @@ function evidenceRefsOf(input: TaskResultInput): string[] {
 function evidenceFactOf(input: TaskResultInput): string | null {
   const refs = evidenceRefsOf(input)
   if (refs.length > 0) return `证据：${refs.join('；')}`
-  return input.outcome === 'ready' ? '证据：未提供（结论待复核）' : null
+  return input.outcome === 'ready' || input.outcome === 'needs_review'
+    ? '证据：未提供（结论待复核）'
+    : null
 }
 
 export function taskResultDraft(input: TaskResultInput): OutboundDraft {
@@ -469,7 +476,8 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   const detailRef = evidenceRefsOf(input)[0] ?? null
   return {
     kind: 'task_result',
-    urgency: 'info',
+    // docs/16 §12.270: a non-success must not arrive looking like a success.
+    urgency: input.outcome === 'needs_review' ? 'attention' : 'info',
     title: first === '' ? head : `${head}${first}`,
     ...(facts.length === 0 ? {} : { facts }),
     ...(detailRef === null ? {} : { detailRef }),

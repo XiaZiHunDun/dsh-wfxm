@@ -77,6 +77,13 @@ export interface VerifyContext {
   browserContains?: (input: { url: string; selector: string; expect: string }) => Promise<boolean | null>
   /** Adapter hook for `git_diff_matches`; defaults to a read-only `git diff`. */
   gitChangedPaths?: (input: { cwd: string; ref: string; paths: string[]; timeoutMs: number }) => Promise<string[]>
+  /**
+   * docs/16 §12.270: the executor saw a signal that the intent was not met
+   * (tests failed, file could not be written, …). Assertions may all pass and
+   * the attempt may still be honest work, so this does not fail the verifier —
+   * it routes the terminal to `needs_review` instead of `succeeded`.
+   */
+  needsReview?: boolean
   now?: () => Date
 }
 
@@ -566,8 +573,10 @@ export async function completeTask(
     ?? (verification.overall === 'no-assertions'
       ? 'task completed without assertions (R0/R1)'
       : `task completed; ${verification.counts.pass} assertion(s) passed`)
+  // docs/16 §12.270: assertions passing is necessary, not sufficient. A goal-miss
+  // signal keeps the work and the evidence but refuses to call it success.
   const completed = store.transition(taskId, {
-    to: 'succeeded',
+    to: context.needsReview === true ? 'needs_review' : 'succeeded',
     summary,
     evidenceLocator: context.evidenceLocator ?? null,
   })

@@ -22,6 +22,8 @@ export interface TaskDigestWindow {
 
 export interface TaskDigestCounts {
   succeeded: number
+  /** docs/16 §12.270: settled but the goal was not met — not a success. */
+  needsReview: number
   failed: number
   cancelled: number
   paused: number
@@ -47,12 +49,13 @@ export interface TaskDigest {
   text: string
 }
 
-const FINISHED: ReadonlySet<TaskStatus> = new Set(['succeeded', 'failed', 'cancelled'])
+const FINISHED: ReadonlySet<TaskStatus> = new Set(['succeeded', 'needs_review', 'failed', 'cancelled'])
 const MAX_INTENT = 40
 
 function emptyCounts(): TaskDigestCounts {
   return {
     succeeded: 0,
+    needsReview: 0,
     failed: 0,
     cancelled: 0,
     paused: 0,
@@ -72,6 +75,7 @@ function inWindow(value: string | null, from: Date, to: Date): boolean {
 function label(status: TaskStatus): string {
   switch (status) {
     case 'succeeded': return '已完成'
+    case 'needs_review': return '待复核'
     case 'failed': return '失败'
     case 'cancelled': return '已取消'
     case 'paused': return '已暂停'
@@ -130,6 +134,7 @@ export function summarizeTaskDigest(
       if (!inWindow(task.finishedAt, window.from, window.to)) continue
       finished.push(task)
       if (task.status === 'succeeded') counts.succeeded += 1
+      else if (task.status === 'needs_review') counts.needsReview += 1
       else if (task.status === 'failed') counts.failed += 1
       else counts.cancelled += 1
     } else {
@@ -150,6 +155,7 @@ export function summarizeTaskDigest(
 
   const parts: string[] = []
   if (counts.succeeded > 0) parts.push(`完成 ${counts.succeeded}`)
+  if (counts.needsReview > 0) parts.push(`待复核 ${counts.needsReview}`)
   if (counts.failed > 0) parts.push(`失败 ${counts.failed}`)
   if (counts.cancelled > 0) parts.push(`取消 ${counts.cancelled}`)
   if (counts.paused > 0) parts.push(`暂停 ${counts.paused}`)

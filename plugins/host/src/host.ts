@@ -221,6 +221,8 @@ const STATUS_TEXT: Record<string, string> = {
   waiting_approval: '等待审批',
   paused: '已暂停',
   succeeded: '已完成',
+  // docs/16 §12.270: settled with the goal missed; the owner still has to look.
+  needs_review: '待复核',
   failed: '失败',
   cancelled: '已取消',
 }
@@ -288,6 +290,7 @@ function statusHint(status: string | null | undefined, ref: string): string {
     case 'queued': return `回复「停止 ${ref}」可取消。`
     case 'failed': return '如需重试，请补充要求后重新发送。'
     case 'succeeded': return '任务已完成；回复本条消息可继续追问。'
+    case 'needs_review': return '任务未达成目标，已转待复核；请确认改动是否可用。'
     default: return ''
   }
 }
@@ -1673,7 +1676,12 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       const cutoff = at.getTime() - 60 * 60_000
       const recent = all.filter((task) => {
         if (task.finishedAt === null) return false
-        if (task.status !== 'failed' && task.status !== 'succeeded' && task.status !== 'cancelled') {
+        if (
+          task.status !== 'failed'
+          && task.status !== 'succeeded'
+          && task.status !== 'needs_review'
+          && task.status !== 'cancelled'
+        ) {
           return false
         }
         const finished = Date.parse(task.finishedAt)

@@ -15,6 +15,9 @@ export type TaskStatus =
   | 'waiting_input'
   | 'paused'
   | 'succeeded'
+  // F8（docs/16 §12.270）：进程正常退出但执行器自述“没做成”。它不是失败（可能部分完成，
+  // 也不该重试），更不能算成功，所以单列一个终态等 owner 复核。
+  | 'needs_review'
   | 'failed'
   | 'cancelled'
 
@@ -36,6 +39,11 @@ export type ReceiptOutcome =
   | 'waiting_input'
   | 'waiting_approval'
   | 'ready'
+  /**
+   * Slice (docs/16 §12.270): the attempt finished but a goal-miss signal says
+   * the intent was not met. The task is terminal, yet this is NOT success.
+   */
+  | 'needs_review'
   | 'blocked'
   | 'failed'
   | 'dropped'
@@ -101,6 +109,8 @@ export type TaskEventType =
   | 'task.merge'
   | 'task.receipt'
   | 'task.completed'
+  /** docs/16 §12.270: settled with the work kept, but not a success. */
+  | 'task.needs_review'
   | 'task.failed'
   | 'task.cancelled'
 
@@ -296,11 +306,17 @@ export const TASK_STATUSES: readonly TaskStatus[] = [
   'waiting_input',
   'paused',
   'succeeded',
+  'needs_review',
   'failed',
   'cancelled',
 ]
 
-export const TERMINAL_STATUSES: readonly TaskStatus[] = ['succeeded', 'failed', 'cancelled']
+export const TERMINAL_STATUSES: readonly TaskStatus[] = [
+  'succeeded',
+  'needs_review',
+  'failed',
+  'cancelled',
+]
 
 export const RISK_LEVELS: readonly RiskLevel[] = ['R0', 'R1', 'R2', 'R3']
 
@@ -311,6 +327,7 @@ export const RECEIPT_OUTCOMES: readonly ReceiptOutcome[] = [
   'waiting_input',
   'waiting_approval',
   'ready',
+  'needs_review',
   'blocked',
   'failed',
   'dropped',
@@ -348,7 +365,7 @@ export const ALLOWED_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   queued: ['running', 'cancelled'],
   // `running → queued` is the retry edge (13 §3.3): only transient port errors
   // may re-queue, and only while `attempt < max_attempts`.
-  running: ['queued', 'waiting_approval', 'waiting_input', 'paused', 'succeeded', 'failed', 'cancelled'],
+  running: ['queued', 'waiting_approval', 'waiting_input', 'paused', 'succeeded', 'needs_review', 'failed', 'cancelled'],
   waiting_approval: ['running', 'paused', 'failed', 'cancelled'],
   // `waiting_input → queued` is the owner's answer edge (Slice AR): only
   // `steerTask` may take it, so the worker can re-claim after a supplement.
@@ -357,6 +374,7 @@ export const ALLOWED_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   // a watchdog-paused task so the worker can claim it from the top.
   paused: ['running', 'queued', 'failed', 'cancelled'],
   succeeded: [],
+  needs_review: [],
   failed: [],
   cancelled: [],
 }
@@ -415,6 +433,7 @@ export function eventTypeFor(from: TaskStatus, to: TaskStatus): TaskEventType {
   if (to === 'running') return from === 'queued' ? 'task.started' : 'task.resumed'
   if (to === 'queued') return 'task.retried'
   if (to === 'succeeded') return 'task.completed'
+  if (to === 'needs_review') return 'task.needs_review'
   if (to === 'failed') return 'task.failed'
   if (to === 'cancelled') return 'task.cancelled'
   if (to === 'waiting_approval') return 'task.waiting_approval'

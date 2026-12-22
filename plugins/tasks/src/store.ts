@@ -1208,7 +1208,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
   `)
   const auditTerminalWithoutReceipt = db.prepare(`
     SELECT t.id, t.status FROM tasks t
-     WHERE t.status IN ('succeeded','failed','cancelled')
+     WHERE t.status IN ('succeeded','needs_review','failed','cancelled')
        AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.task_id = t.id)
      LIMIT ?
   `)
@@ -1877,7 +1877,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       if (terminal) {
         const outcome: ReceiptOutcome = input.to === 'succeeded'
           ? 'ready'
-          : input.to === 'cancelled' ? 'dropped' : 'failed'
+          : input.to === 'needs_review'
+            ? 'needs_review'
+            : input.to === 'cancelled' ? 'dropped' : 'failed'
         // Slice CD (P1-3): the receipt carries the locators the verdict rests on.
         // Passing assertions and the executor's locator are evidence; failure and
         // cancellation add the reason code so a replay can explain the outcome.
