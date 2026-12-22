@@ -12,9 +12,19 @@
  *   3. --stop-after-backup keeps the old "backup + checklist" behaviour
  *   4. default --apply runs doctor → start → health against the target
  *   5. a target that cannot start rolls back to the old directory/service
+ *   6. flat Release layout: `current` 在健康检查后原子切到目标，失败时不动
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -276,6 +286,41 @@ try {
     const status = runService(['status', '--env-file', f.envFile], { HOME: f.dir })
     equal(status.status, 0, `status: ${status.stdout}${status.stderr}`)
     stopFixtureService(f)
+  })
+  check('flat layout: current 软链在健康检查后切到目标，回滚时保持不动', () => {
+    const f = fixture('current-link')
+    initDatabase(f)
+    startOldService(f)
+    mkdirSync(join(f.dir, 'old-release'), { recursive: true })
+    symlinkSync('old-release', join(f.dir, 'current'))
+    const ok = run([
+      '--apply', '--yes', '--ack-external-data',
+      '--env-file', f.envFile, '--target-dir', f.targetDir, '--json',
+    ], { HOME: f.dir })
+    equal(ok.status, 0, `apply: ${ok.stdout}\n${ok.stderr}`)
+    const report = JSON.parse(ok.stdout)
+    assert(report.checks.some((item) => item.id === 'current-link' && item.status === 'WARN'),
+      'preflight warns before the switch')
+    assert(report.steps.some((item) => item.name === 'current-link' && item.status === 'PASS'),
+      'current-link step ran')
+    equal(realpathSync(join(f.dir, 'current')), realpathSync(f.targetDir), 'current points at the target')
+    assert(report.runbook.some((line) => line.startsWith('current=') && line.includes('target')),
+      'runbook records the switched link')
+    stopFixtureService(f)
+
+    const bad = fixture('current-link-rollback', { failTargetStart: true })
+    initDatabase(bad)
+    startOldService(bad)
+    mkdirSync(join(bad.dir, 'old-release'), { recursive: true })
+    symlinkSync('old-release', join(bad.dir, 'current'))
+    const failedRun = run([
+      '--apply', '--yes', '--ack-external-data',
+      '--env-file', bad.envFile, '--target-dir', bad.targetDir, '--json',
+    ], { HOME: bad.dir })
+    equal(failedRun.status, 1, 'target failure still fails')
+    equal(realpathSync(join(bad.dir, 'current')), realpathSync(join(bad.dir, 'old-release')),
+      'current is untouched when the upgrade rolls back')
+    stopFixtureService(bad)
   })
 } finally {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true })

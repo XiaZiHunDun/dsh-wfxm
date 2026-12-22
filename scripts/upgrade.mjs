@@ -19,12 +19,17 @@
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadEnvFile } from './lib/env-file.mjs'
@@ -81,6 +86,12 @@ const backupDir = resolve(option('backup-dir', defaultBackupDir({
   release: isReleaseCheckout(root), repoRoot: root, env,
 })))
 const targetDir = option('target-dir', null) ? resolve(option('target-dir')) : null
+/**
+ * docs/16 §12.280（F19）：扁平与嵌套 Release 布局都用 `current` 软链当「当前版本」，
+ * 而 cron（@reboot / 巡检 / 备份）都以 `realpath current` 解析脚本路径。升级只把
+ * 服务起到新目录却不切软链，机器一重启就回到旧代码——所以这里要把软链一并认出来。
+ */
+const currentLink = targetDir === null ? null : currentLinkOf(targetDir)
 const apply = has('apply')
 const yes = has('yes')
 const json = has('json')
@@ -113,6 +124,33 @@ function describeRelease(info) {
 }
 function processAlive(pid) {
   try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
+}
+
+/**
+ * `current` 软链可能在版本目录的上一层（扁平：`app/dsh-wfxm-<v>`）或上两层
+ * （嵌套：`<prefix>/releases/<v>`）。只认「确实是指向目录的符号链接」，
+ * 普通文件或不存在的路径都返回 null，交回给调用方按「无布局」处理。
+ */
+function currentLinkOf(dir) {
+  for (const candidate of [dirname(dir), dirname(dirname(dir))]) {
+    const link = join(candidate, 'current')
+    try {
+      if (lstatSync(link).isSymbolicLink()) return link
+    } catch { /* 这一层没有 current */ }
+  }
+  return null
+}
+function linkTargetOf(link) {
+  try { return realpathSync(link) } catch { return null }
+}
+/** 同目录建临时链接再 rename 覆盖：`current` 不会出现「半切换」的中间态。 */
+function switchCurrentLink(link, target) {
+  const name = basename(target)
+  const tmp = `${link}.tmp-${process.pid}`
+  try { unlinkSync(tmp) } catch { /* 上次残留 */ }
+  symlinkSync(name, tmp)
+  renameSync(tmp, link)
+  return `${link} -> ${name}`
 }
 
 const currentRelease = releaseInfo(root)
@@ -315,6 +353,17 @@ if (targetDir === null) {
   }
 }
 
+if (targetDir !== null && currentLink !== null) {
+  // F19: 预检就把「current 现在指向谁」摊开，避免升级后「运行新代码、软链指旧版本」的漂移。
+  const pointsTo = linkTargetOf(currentLink)
+  const matches = pointsTo !== null && resolve(pointsTo) === resolve(targetDir)
+  add('current-link', matches ? 'PASS' : 'WARN',
+    `${currentLink} -> ${pointsTo ?? '（打不开）'}`,
+    matches
+      ? null
+      : `--apply 在健康检查通过后会把它原子切到 ${basename(targetDir)}；手工升级请自行 ln -sfn ${basename(targetDir)} ${currentLink}。`)
+}
+
 if (!existsSync(backupDir)) {
   add('backup-dir', 'WARN', backupDir, '--apply 会创建该目录；确认所在磁盘有足够空间并设置私有权限。')
 } else {
@@ -464,11 +513,29 @@ if (!apply) {
       await step('doctor', () => doctorFix(targetDir))
       await step('start', () => startService(targetDir, supervisedBefore))
       await step('health', () => waitForHealth(switchAt))
+      // F19: 健康检查通过后才切 `current`，失败也不动软链；切换本身失败只记 WARN，
+      // 绝不因此把已经健康的新实例停掉（回滚代价远大于软链没切）。
+      let switchedLink = null
+      if (currentLink !== null) {
+        try {
+          switchedLink = switchCurrentLink(currentLink, targetDir)
+          steps.push({ name: 'current-link', status: 'PASS', detail: switchedLink })
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          steps.push({ name: 'current-link', status: 'WARN', detail })
+          result.currentLinkHint = `手工执行：ln -sfn ${basename(targetDir)} ${currentLink}`
+        }
+      }
       result.stage = 'running'
       result.runbook = [
         `backup=${backupReport?.archive ?? 'unknown'}`,
         `old code=${root}`,
         `running code=${targetDir}`,
+        ...(currentLink === null
+          ? []
+          : [switchedLink === null
+            ? `current=${currentLink}（未切换：${result.currentLinkHint ?? '见 current-link 步骤'}）`
+            : `current=${switchedLink}`]),
         `verify: node ${join(targetDir, 'scripts', 'service.mjs')} status${envFile === null ? '' : ` --env-file ${envFile}`}`,
         'rollback: stop the new service and start the old directory; if the target migrated the DB, restore the backup first',
         'update cron/systemd paths that still point at the old directory',
