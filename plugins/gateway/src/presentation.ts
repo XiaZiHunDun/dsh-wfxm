@@ -169,22 +169,32 @@ function clipBlock(value: string, limit: number): { text: string; truncated: boo
   return { text: `${cut.trimEnd()}…`, truncated: true }
 }
 
+/**
+ * docs/16 §12.279（F18）：每条事实还有 `factChars` 上限，中英混排下 80 字只够
+ * 40 个汉字——被切掉的半句既读不懂，又不会让 `meta.truncated` 变真，于是宿主
+ * 不知道该给它一个附件。所以裁剪本身必须回报 `clipped`。
+ */
 function normalizeFacts(
   facts: readonly string[] | undefined,
   budget: OutboundBudget,
   title: string,
-): string[] {
-  if (facts === undefined || budget.maxFacts <= 0 || budget.factChars <= 0) return []
+): { facts: string[]; clipped: boolean } {
+  if (facts === undefined || budget.maxFacts <= 0 || budget.factChars <= 0) {
+    return { facts: [], clipped: false }
+  }
   const seen = new Set<string>()
   const kept: string[] = []
+  let clipped = false
   for (const fact of facts) {
     const flat = plainText(fact)
     if (flat === '' || flat === title || seen.has(flat)) continue
     seen.add(flat)
-    kept.push(clip(flat, budget.factChars))
+    const shown = clip(flat, budget.factChars)
+    if (shown !== flat) clipped = true
+    kept.push(shown)
     if (kept.length >= budget.maxFacts) break
   }
-  return kept
+  return { facts: kept, clipped }
 }
 
 function joinedLength(lines: readonly string[]): number {
@@ -227,11 +237,13 @@ function cardFor(
 export function composeOutbound(draft: OutboundDraft): Presentation {
   const budget = OUTBOUND_BUDGETS[draft.kind] ?? OUTBOUND_BUDGETS.answer
   const title = plainText(draft.title) || FALLBACK_TITLES[draft.kind] || FALLBACK_TITLES.answer
-  const facts = normalizeFacts(draft.facts, budget, title)
+  const normalized = normalizeFacts(draft.facts, budget, title)
+  const facts = normalized.facts
   const detail = draft.detailRef === undefined ? '' : plainText(draft.detailRef)
   const lines: string[] = [title, ...facts]
 
-  let truncated = false
+  // F18: 事实被裁剪也是内容损失，必须让调用方看到 `truncated`。
+  let truncated = normalized.clipped
   if (detail !== '' && joinedLength([...lines, `详情：${detail}`]) <= budget.chars) {
     lines.push(`详情：${detail}`)
   }
@@ -374,6 +386,16 @@ export function shortTrace(traceId: string | null | undefined): string | null {
   return `tr_${traceId.replace(/-/g, '').slice(0, 8)}`
 }
 
+/**
+ * docs/16 §12.279（F17）：summary 首句常常又把终态说一遍（「已完成：」），直接拼到
+ * 标题后面就成了「任务 X 已完成。已完成：」。摘掉重复的状态词，剩下的内容仍进标题；
+ * 摘空了就只用标题本身。
+ */
+function stripRedundantStatus(sentence: string, label: string): string {
+  if (sentence === '' || !sentence.startsWith(label)) return sentence
+  return sentence.slice(label.length).replace(/^[\s：:，,、。.；;\-—]+/, '').trim()
+}
+
 function firstSentence(text: string): string {
   const trimmed = text.trim()
   // ASCII terminators only end a sentence before whitespace/end-of-text, so a
@@ -499,7 +521,10 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
   }
 
   const { first, rest } = summaryParts(summary)
-  const head = `任务 ${ref} ${taskOutcomeLabel(input.outcome) ?? taskStatusLabel(input.status)}。`
+  const label = taskOutcomeLabel(input.outcome) ?? taskStatusLabel(input.status)
+  const head = `任务 ${ref} ${label}。`
+  // F17: 「已完成。已完成：」这种重复不许出现在第一行。
+  const conclusion = stripRedundantStatus(first, label)
   // F11: 「已完成」+ 正文里的失败信号 = 自相矛盾，标题不动，但要立刻提醒复核。
   const contradiction = (input.outcome === 'ready' || input.outcome == null)
     && (input.status === 'succeeded' || input.status == null)
@@ -514,7 +539,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
     kind: 'task_result',
     // docs/16 §12.270: a non-success must not arrive looking like a success.
     urgency: input.outcome === 'needs_review' || contradiction ? 'attention' : 'info',
-    title: first === '' ? head : `${head}${first}`,
+    title: conclusion === '' ? head : `${head}${conclusion}`,
     ...(facts.length === 0 ? {} : { facts }),
     ...(detailRef === null ? {} : { detailRef }),
     raw: input,

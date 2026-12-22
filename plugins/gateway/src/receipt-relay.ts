@@ -267,9 +267,16 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
   /**
    * A spill failure must not lose the receipt: falling back to inline text is
    * always deliverable, and the chat copy says the attachment is missing.
+   *
+   * docs/16 §12.279（F18）：正文被 `factChars` 逐条裁掉时长度很短，但内容已经丢了
+   * ——只按「摘要超长」判定会漏掉它，用户既读不到结论也点不开任何东西。所以只要
+   * 组合结果报告 `truncated` 且摘要本身还有可读内容，就同样落盘。
    */
-  const spillOf = (receipt: TaskReceipt): { path: string; name: string } | null => {
-    if (spill === null || spillThreshold <= 0 || receipt.summary.length <= spillThreshold) return null
+  const spillOf = (receipt: TaskReceipt, lossy: boolean): { path: string; name: string } | null => {
+    if (spill === null || spillThreshold <= 0) return null
+    const tooLong = receipt.summary.length > spillThreshold
+    const clipped = lossy && receipt.summary.length > SPILL_EXCERPT_CHARS
+    if (!tooLong && !clipped) return null
     try {
       return spill.write({ name: `receipt-${receipt.id}.md`, content: receipt.summary })
     } catch {
@@ -327,7 +334,15 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
           report.enqueued += 1
           continue
         }
-        const spilled = spillOf(receipt)
+        // Slice BT: compose first (deterministic), then enqueue; a retry reuses
+        // this payload byte-for-byte. Composition failure falls back to the
+        // legacy copy instead of blocking the receipt.
+        const presentation = options.presentation === false
+          ? null
+          : composeOutboundSafe(taskResultDraft(receipt), receiptText(receipt))
+        // F18: composition may have dropped content (clipped facts); the spill
+        // decision needs that verdict, so it comes after composition.
+        const spilled = spillOf(receipt, presentation !== null && presentation.meta.truncated)
         if (isFailedReceipt(receipt)) {
           try {
             options.onReceiptFailed?.(receipt)
@@ -338,12 +353,6 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
         const excerpt = receipt.summary.length <= SPILL_EXCERPT_CHARS
           ? receipt.summary
           : `${receipt.summary.slice(0, SPILL_EXCERPT_CHARS)}…`
-        // Slice BT: compose first (deterministic), then enqueue; a retry reuses
-        // this payload byte-for-byte. Composition failure falls back to the
-        // legacy copy instead of blocking the receipt.
-        const presentation = options.presentation === false
-          ? null
-          : composeOutboundSafe(taskResultDraft(receipt), receiptText(receipt))
         if (presentation !== null) options.onPresented?.(presentation.meta)
         store.enqueueOutbox({
           topic,

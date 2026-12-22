@@ -4673,6 +4673,97 @@ await check('an identical message in one thread inside the window is ignored', a
   }
 })
 
+// ---- docs/16 §12.279: F17 标题去重 + F18 截断必须有出口 ----------------------
+
+await check('F17: 标题不再把终态说两遍（「已完成。已完成：」）', () => {
+  const onlyStatus = taskResultDraft({
+    taskId: 'task_f17_a',
+    taskRef: 'F17A',
+    status: 'succeeded',
+    outcome: 'ready',
+    summary: '已完成：',
+  })
+  const withContent = taskResultDraft({
+    taskId: 'task_f17_b',
+    taskRef: 'F17B',
+    status: 'succeeded',
+    outcome: 'ready',
+    summary: '已完成：4 passed / 0 failed',
+  })
+  const a = composeOutbound(onlyStatus).text.split('\n')[0]
+  const b = composeOutbound(withContent).text.split('\n')[0]
+  return a === '任务 F17A 已完成。'
+    && b === '任务 F17B 已完成。4 passed / 0 failed'
+})
+
+await check('F18: 事实被裁剪时 meta.truncated 为真（内容损失必须可观测）', () => {
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title: '任务 F18 已完成。',
+    facts: [`${'detail '.repeat(20)}`],
+  })
+  const kept = composed.text.split('\n')[1]
+  return composed.meta.truncated === true
+    && kept.endsWith('…')
+    && composed.text.length <= OUTBOUND_BUDGETS.task_result.chars
+})
+
+await check('F18: 摘要不长但事实被裁时也落盘，回执留可打开的附件', () => {
+  const lossyDir = mkdtempSync(join(tmpdir(), 'lossy-'))
+  const lossyStore = createGatewayStore(join(lossyDir, 'lossy.sqlite'))
+  try {
+    const thread = lossyStore.resolveThread({
+      channelId: 'feishu',
+      chatId: 'chat_f18',
+      rootMsgId: 'root_f18',
+    })
+    const lossySummary = [
+      '已完成：',
+      'packages/core/src/salience.ts: add rankHitsBySalience(hits, options) with halfLifeDays, limit',
+      'packages/client/src/client.ts: recall ranks hits by salience when rankBy is salience',
+      'packages/store-text/src/sqlite-text-store.ts: touchAccess increments facts.accessCount',
+      'packages/store-text/src/in-memory-text-store.ts: same rule for the in-memory backend',
+    ].join('\n')
+    const calls = []
+    const relay = createReceiptRelay({
+      store: lossyStore,
+      receipts: {
+        pendingReceipts: () => [{
+          id: 'rc_lossy',
+          taskId: 't_lossy',
+          round: 1,
+          summary: lossySummary,
+          evidenceLocator: null,
+          threadId: thread.id,
+          createdAt: '2026-11-18T00:00:00.000Z',
+          outcome: 'ready',
+          status: 'succeeded',
+        }],
+        markReceiptDelivered: () => ({}),
+      },
+      spill: {
+        write({ name, content }) {
+          calls.push({ name, content })
+          return { path: join(lossyDir, name), name }
+        },
+      },
+      // 阈值远高于摘要长度：能落盘只可能是因为「内容被截断」。
+      spillThresholdChars: 600,
+    })
+    relay.pump()
+    const row = lossyStore.listOutbox().find((item) => item.payload.receiptId === 'rc_lossy')
+    return calls.length === 1
+      && calls[0].content === lossySummary
+      && row.payload.kind === 'file'
+      && row.payload.fileName === 'receipt-rc_lossy.md'
+      && row.payload.text.includes('见附件 receipt-rc_lossy.md')
+  } finally {
+    lossyStore.close()
+    rmSync(lossyDir, { recursive: true, force: true })
+  }
+})
+
 // ---- teardown ----------------------------------------------------------------
 
 store.close()
