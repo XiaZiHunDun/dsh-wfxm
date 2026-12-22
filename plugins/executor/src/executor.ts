@@ -810,14 +810,33 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           maxOutputChars: options.postWriteVerify?.maxOutputChars ?? DEFAULT_VERIFY_OUTPUT_CHARS,
         }
     const verifyEnabled = verifyOptions !== null && verifyOptions.enabled
+    // docs/16 §12.277（F9）：开工前的脏文件快照用于两条：写后验证判「这次改了哪些代码」
+    // 和回执的改动清单。清单必须来自 git，而不是模型提到的那几个文件——2026-12-22 实测：
+    // 实际改了 3 个文件，回执只报 1 个。非 git 工作区拿到 null，不编清单。
     let beforeChanges: ReadonlySet<string> | null = null
-    if (verifyEnabled) {
+    try {
+      beforeChanges = await snapshotWorkspaceChanges(cwd, DEFAULT_SNAPSHOT_TIMEOUT_MS)
+    } catch (error) {
+      options.onError?.(error)
+      beforeChanges = null
+    }
+
+    /** F9: 本次尝试新增的脏文件（git 对账，不采信模型自述）。 */
+    const withWorkspaceList = async (summary: string): Promise<string> => {
+      const before = beforeChanges
+      if (before === null) return summary
+      let after: ReadonlySet<string> | null = null
       try {
-        beforeChanges = await snapshotWorkspaceChanges(cwd, DEFAULT_SNAPSHOT_TIMEOUT_MS)
+        after = await snapshotWorkspaceChanges(cwd, DEFAULT_SNAPSHOT_TIMEOUT_MS)
       } catch (error) {
         options.onError?.(error)
-        beforeChanges = null
       }
+      if (after === null) return summary
+      const files = [...after].filter((path) => !before.has(path)).sort()
+      if (files.length === 0) return summary
+      const shown = files.slice(0, 20).join('、')
+      const more = files.length > 20 ? ` 等 ${files.length} 个` : ''
+      return `${summary}\n改动文件（本次新增未提交）：${shown}${more}`
     }
 
     // One attempt = one checkpoint. Loud on begin: without the boundary the
@@ -1394,7 +1413,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     if (verifyOptions === null || !verifyOptions.enabled) {
       finish('succeeded')
       closeCheckpoint('committed')
-      return success
+      // F9: 没有写后验证也要对账改动文件。
+      return { ...success, summary: truncate(await withWorkspaceList(success.summary), maxSummary) }
     }
 
     // Detect this task's code edits. A non-git workspace has no trustworthy
@@ -1429,7 +1449,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     if (!shouldVerify) {
       finish('succeeded')
       closeCheckpoint('committed')
-      return success
+      // F9: 不需要写后验证，但改动清单仍要按 git 快照对账。
+      return { ...success, summary: truncate(await withWorkspaceList(success.summary), maxSummary) }
     }
 
     const verifySpan = `verify.post-write:${task.id}:${hooks.attempt}`
@@ -1517,7 +1538,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     finish('succeeded')
     return {
       ...success,
-      summary: truncate(`${success.summary}${noteText}`, maxSummary),
+      summary: truncate(await withWorkspaceList(`${success.summary}${noteText}`), maxSummary),
     }
   }
 }

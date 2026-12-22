@@ -948,6 +948,26 @@ await check('F10: ok=false 的工具调用也算未达成，不靠摘要自述',
   && store.getTask(toolFailure.id).status === 'needs_review'
   && (store.listReceipts(toolFailure.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
 
+// docs/16 §12.277（F9）：回执的「改动文件」必须来自 git 对账。
+await check('F9: 改动文件清单来自 git 快照，不是模型提到的那几个', async () => {
+  const repo = join(dir, 'repo-f9')
+  mkdirSync(repo, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: repo })
+  writeFileSync(join(repo, '.gitignore'), '')
+  execFileSync('git', ['add', '.'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.email=t@example.com', '-c', 'user.name=tester', 'commit', '-qm', 'init'], { cwd: repo })
+  const task = makeTask({ intent: '产出两个文件' })
+  const report = await makeWorker(
+    { STUB_MODE: 'attach', STUB_ATTACH: 'a.txt,b.txt' },
+    { defaultWorkdir: repo },
+  ).runOnce()
+  const summary = store.listReceipts(task.id)[0]?.summary ?? ''
+  return report.outcome === 'succeeded'
+    && summary.includes('改动文件（本次新增未提交）')
+    && summary.includes('a.txt')
+    && summary.includes('b.txt')
+})
+
 const limited = makeTask({ intent: 'hit the rate limit', maxAttempts: 2 })
 const limitedWorker = makeWorker({ STUB_MODE: 'rate-limit' })
 const firstTry = await limitedWorker.runOnce()
