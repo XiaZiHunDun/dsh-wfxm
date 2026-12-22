@@ -1537,6 +1537,24 @@ await check('SD: a retired action from the model degrades instead of guessing', 
     && tasks.length === 0
 })
 
+// docs/16 §12.276（F14）：超长消息只该有一种回答——明确字数与压缩建议。
+await check('F14: 超长消息在模型前台也给字数提示，不退化成「没能判断」', async () => {
+  const { host } = makeHost({
+    // 模型把原文照抄成 intent；parseDecision 因此判 intent-too-long。
+    decide: async () => JSON.stringify({ action: 'accept', intent: '整理日志'.repeat(200) }),
+  })
+  await pair(host)
+  const long = '整理日志并清理磁盘缓存，'.repeat(50)
+  const { result } = await say(host, long)
+  const tasks = host.stores.tasks.listTasks()
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.note === 'intent-too-long'
+    && String(result.foreground.text).includes('超过单个任务的')
+    && !String(result.foreground.text).includes('没能可靠地判断')
+    && tasks.length === 0
+})
+
 await check('SD: repeated failed decisions never accumulate tasks', async () => {
   let decided = 0
   const { host } = makeHost({

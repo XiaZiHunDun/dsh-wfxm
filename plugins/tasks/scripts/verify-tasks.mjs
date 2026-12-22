@@ -2096,6 +2096,31 @@ await check('F15: no rollback port means no claim about the workspace', async ()
   return receipts.length === 1 && receipts[0].summary === 'boom' && events.length === 0
 })
 
+// docs/16 §12.276（F16）：429 的原始 JSON 不该原样贴进群里。
+await check('F16: 限流报错换成人话，不把远端 JSON 贴给用户', async () => {
+  const store = createTaskStore(join(dir, 'rate-limit-ask.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: () => ({
+      status: 'failed',
+      summary: 'dsh run error RATE_LIMIT: 429 {"type":"error","error":{"type":"rate_limit_error","message":"已达到 Token Plan 用量上限"}}',
+      failure: 'transient',
+    }),
+  })
+  const task = store.createTask({ intent: '撞上额度上限', riskLevel: 'R1', maxAttempts: 1 })
+  await worker.runOnce()
+  const asked = store.listEvents(task.id).filter((event) => event.type === 'task.input_requested')
+  store.close()
+  const question = String(asked[0]?.payload.question ?? '')
+  return asked.length === 1
+    && question.includes('上游模型限流或额度不足')
+    && !question.includes('rate_limit_error')
+})
+
 await check('replying「继续」to a retry-exhausted task re-queues it with a fresh budget', async () => {
   const store = createTaskStore(join(dir, 'retry-ask-continue.sqlite'))
   const worker = createTaskWorker({

@@ -413,8 +413,13 @@ function evidenceRefsOf(input: TaskResultInput): string[] {
   const refs = Array.isArray(input.evidenceRefs)
     ? input.evidenceRefs.filter((ref) => typeof ref === 'string' && ref.trim() !== '')
     : []
-  if (refs.length > 0) return refs.slice(0, 5)
-  return typeof input.evidenceLocator === 'string' && input.evidenceLocator !== ''
+  // docs/16 §12.276（F13）：`reason:control:cancel` 是内部码，不是证据——它既不解释
+  // 发生了什么，也只是把 `tasks` 表里的一个字段抄进聊天。用户要的是「怎么结束的」。
+  const visible = refs.filter((ref) => !/^(?:reason|error):/i.test(ref))
+  if (visible.length > 0) return visible.slice(0, 5)
+  return typeof input.evidenceLocator === 'string'
+    && input.evidenceLocator !== ''
+    && !/^(?:reason|error):/i.test(input.evidenceLocator)
     ? [input.evidenceLocator]
     : []
 }

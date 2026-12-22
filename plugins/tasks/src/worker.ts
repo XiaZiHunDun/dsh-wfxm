@@ -293,9 +293,13 @@ const RETRY_ASK_QUESTION_CHARS = 500
  */
 function retryAskQuestion(task: Task, outcome: ExecFailure): string {
   const flattened = outcome.summary.replace(/\s+/g, ' ').trim()
-  const summary = flattened.length <= RETRY_ASK_SUMMARY_CHARS
-    ? flattened
-    : `${flattened.slice(0, RETRY_ASK_SUMMARY_CHARS)}…`
+  // docs/16 §12.276（F16）：限流/额度的报错正文是原始 JSON，贴进群里没人看得懂，
+  // 也不该把远端报文当成交付内容。识别出来就换一句人话。
+  const summary = /(?:429|rate[_ ]?limit|Token Plan|额度)/i.test(flattened)
+    ? '上游模型限流或额度不足（429），这次尝试没有真正跑完'
+    : flattened.length <= RETRY_ASK_SUMMARY_CHARS
+      ? flattened
+      : `${flattened.slice(0, RETRY_ASK_SUMMARY_CHARS)}…`
   const label = FAILURE_KIND_LABELS[outcome.failure] ?? outcome.failure
   const question = `工具调用连续失败（${label}，已尝试 ${task.attempt}/${task.maxAttempts} 次）：${summary}。`
     + '回复「继续」会再试一轮（重置重试预算）；回复「停止」结束任务。'

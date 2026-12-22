@@ -785,6 +785,26 @@ export function matchCalendarViewRequest(text: string): CalendarViewRequest | nu
   return { days: calendarDays(trimmed) }
 }
 
+/**
+ * docs/16 §12.276（F14）：超过单任务字数上限只有一种回答。
+ *
+ * 规则前台早就会说「超过 500 字上限，请压缩后重发」，但模型前台在决策解析被判
+ * `intent-too-long` 后走的是 `degrade()`，回一句「没能可靠地判断该怎么做」——
+ * 同一个约束两套话术，用户无从修正。
+ */
+function intentTooLongReply(
+  text: string,
+  threadId: string,
+  maxIntentChars: number,
+): ForegroundOutcome {
+  return {
+    action: 'reply',
+    text: `这条消息有 ${text.length} 字，超过单个任务的 ${maxIntentChars} 字上限；请压缩后重发，或拆成几条依次发送。`,
+    threadId,
+    note: 'intent-too-long',
+  }
+}
+
 /** 「现在有 2 个任务在进行：#a（整理日报）、#b（清理日志）。…」 */
 function ambiguousTaskReply(liveTasks: readonly LiveTask[]): string {
   const list = liveTasks
@@ -1775,12 +1795,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // 在 createTask 里抛错后被宿主只记日志、用户收不到任何回执（2026-11-27 实测）。
     const maxIntentChars = options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS
     if (live === null && promptText.length > maxIntentChars) {
-      return {
-        action: 'reply',
-        text: `这条消息有 ${promptText.length} 字，超过单个任务的 ${maxIntentChars} 字上限；请压缩后重发，或拆成几条依次发送。`,
-        threadId: thread.id,
-        note: 'intent-too-long',
-      }
+      return intentTooLongReply(promptText, thread.id, maxIntentChars)
     }
     const nowAt = clock()
     // Slice CA: 不再注入提醒/待办列表；这两类请求在 S1 已经答完。
@@ -1853,6 +1868,17 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           ...options.maxIntentChars === undefined ? {} : { maxIntentChars: options.maxIntentChars },
           queryTools,
         })
+      }
+      // F14: 字数超限是确定性约束，不该退化成「没听懂」。只在**用户原文**真的超限时
+      // 这么说——模型自己编了一个超长 intent 的场合，字数提示会变成假话。
+      if (!parsed.ok
+        && parsed.reason === 'intent-too-long'
+        && promptText.length > (options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS)) {
+        return intentTooLongReply(
+          promptText,
+          thread.id,
+          options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS,
+        )
       }
       if (!parsed.ok) return degrade(thread.id, parsed.reason, trimmedBlocks)
       decision = parsed.decision

@@ -3559,6 +3559,22 @@ await check('F11: 正常通过计数（137 passed, 0 failed）不误报', () => 
     && !text.includes('正文含失败信号')
 })
 
+// docs/16 §12.276（F13）：`reason:control:cancel` 是内部码，不是给用户看的证据。
+await check('F13: 取消回执不把 reason:control:cancel 当证据', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_cancel',
+    taskRef: 'CN-1',
+    outcome: 'dropped',
+    status: 'cancelled',
+    summary: '已按你的指令停止',
+    evidenceRefs: ['reason:control:cancel'],
+  })
+  const text = composeOutbound(draft).text
+  return !text.includes('reason:control:cancel')
+    && !text.includes('证据：')
+    && text.includes('已取消')
+})
+
 await check('F12: dsh-session 这类内部引用不再当详情，也不再重复一遍', () => {
   const draft = taskResultDraft({
     taskId: 'task_ev',
