@@ -72,6 +72,51 @@ export const NO_GRANT_REASON = 'no-grant-store'
 export const NO_APPROVAL_REASON = 'no-approval-store'
 export const ROLLBACK_REASON = 'rollback-unavailable'
 
+/**
+ * Undo the writes of the attempt that was just killed, and say what happened.
+ *
+ * docs/16 §12.273 (F15): a stopped task used to keep its half-applied edits with
+ * no mention in the receipt. The attempt's checkpoint is the newest `seq`
+ * created at/after it started — anything older belongs to a previous attempt and
+ * must not be undone. `null` means "no rollback port": stay silent.
+ */
+function rollbackAttempt(
+  tasks: TaskStore,
+  rollback: CheckpointRollbackPort | null,
+  taskId: string,
+): string | null {
+  if (rollback === null) return null
+  const task = tasks.getTask(taskId)
+  if (task === null) return null
+  let latest: { id: string; seq: number; createdAt: string } | null = null
+  for (const checkpoint of tasks.listCheckpoints(taskId)) {
+    if (latest === null || checkpoint.seq > latest.seq) latest = checkpoint
+  }
+  const quiet = '工作区：本次尝试没有捕获到文件写入。'
+  if (latest === null) return quiet
+  const startedAt = Date.parse(task.startedAt ?? '')
+  const created = Date.parse(latest.createdAt)
+  if (Number.isFinite(startedAt) && Number.isFinite(created) && created < startedAt) return quiet
+  try {
+    const restored = rollback.rollback({ taskId, checkpointId: latest.id })
+    try {
+      tasks.appendEvent(taskId, 'task.auto_rollback', {
+        checkpointId: latest.id,
+        attempt: task.attempt,
+        restored: restored.length,
+        trigger: 'control:cancel',
+      })
+    } catch {
+      // The audit row is best-effort; the restore already happened.
+    }
+    return restored.length === 0
+      ? '工作区：本次尝试没有改动文件。'
+      : `工作区：已回滚本次尝试写入的 ${restored.length} 个文件。`
+  } catch (error) {
+    return `工作区：回滚失败（${error instanceof Error ? error.message : String(error)}），请核对残留改动。`
+  }
+}
+
 export function createHostPorts(deps: HostPortDeps): HostPorts {
   const { tasks, grants = null, project = null, rollback = null, approvals = null } = deps
   const { cancelRunning } = deps
@@ -115,9 +160,19 @@ export function createHostPorts(deps: HostPortDeps): HostPorts {
       // Real stop: kill the live child before flipping the row. The transition
       // stays for idempotency (a non-running task still gets its receipt).
       if (cancelled) cancelRunning?.(input.taskId)
+      // docs/16 §12.273 (F15): 停止 = 撤销这次尝试已经写入的文件。回滚在
+      // transition 之前做，回执才能描述真正留下的工作区；没有回滚端口时保持
+      // 沉默（`null`），绝不假装工作区是干净的。
+      const workspaceNote = cancelled ? rollbackAttempt(tasks, rollback, input.taskId) : null
       const task = tasks.transition(input.taskId, {
         to,
-        ...cancelled ? { summary: '已按你的指令停止' } : {},
+        ...cancelled
+          ? {
+              summary: workspaceNote === null
+                ? '已按你的指令停止'
+                : `已按你的指令停止\n${workspaceNote}`,
+            }
+          : {},
         reason: `control:${input.action}`,
       })
       return { status: task.status }

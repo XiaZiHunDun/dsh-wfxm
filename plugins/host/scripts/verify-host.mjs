@@ -797,6 +797,37 @@ await check('control cancel aborts the running attempt before transitioning', ()
     && row.status === 'cancelled'
 })
 
+// docs/16 §12.273 (F15)：停止不只是翻状态——被杀掉的尝试写过的文件必须回滚，
+// 回执里要写清工作区留下了什么（2026-12-22 实测：停掉的任务把测试跑成了红的）。
+await check('F15: stopping a task rolls back the killed attempt and says so', () => {
+  const dbPath = join(dir, 'control-cancel-rollback.sqlite')
+  const tasks = createTaskStore(dbPath)
+  const task = tasks.createTask({ intent: '会留下半成品', riskLevel: 'R1' })
+  tasks.claimTask({ owner: 'worker-A', leaseMs: 60_000, now: new Date() })
+  const checkpoint = tasks.beginCheckpoint({ taskId: task.id, label: 'attempt-1' })
+  const calls = []
+  const ports = createHostPorts({
+    tasks,
+    now: () => new Date(),
+    cancelRunning: () => true,
+    rollback: {
+      rollback(input) {
+        calls.push(input)
+        return [{ path: 'test.ts', state: 'present' }]
+      },
+    },
+  })
+  ports.control.control({ taskId: task.id, action: 'cancel' })
+  const receipts = tasks.listReceipts(task.id)
+  const events = tasks.listEvents(task.id).filter((event) => event.type === 'task.auto_rollback')
+  tasks.close()
+  return calls.length === 1
+    && calls[0].checkpointId === checkpoint.id
+    && receipts.length === 1
+    && receipts[0].summary.includes('工作区：已回滚本次尝试写入的 1 个文件')
+    && events.length === 1
+})
+
 // T-F1 回归固化（2026-12-21）：宿主交给前台的 `cancelRunning` 必须真能中止 attempt。
 // 前台侧只有 `TaskPort.cancel`；如果工厂没把 worker 句柄接进端口，行会停在 cancelled
 // 而子进程照跑（单 worker 下后续任务全排队）。这里用一个只在 abort 时才 resolve 的

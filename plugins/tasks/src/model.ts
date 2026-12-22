@@ -102,6 +102,8 @@ export type TaskEventType =
   | 'task.snapshot'
   | 'task.checkpoint'
   | 'task.rollback'
+  /** docs/16 §12.273 (F15): a failed/stopped attempt undid its own writes. */
+  | 'task.auto_rollback'
   | 'task.woken'
   | 'task.steered'
   | 'task.verified'

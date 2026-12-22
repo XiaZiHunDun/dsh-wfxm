@@ -2015,6 +2015,87 @@ await check('S-AU: step-budget failure is terminal with a receipt, not retried',
     && asked.length === 0
 })
 
+// ---- docs/16 §12.273 (F15): 中断的尝试必须回滚自己的工作区并说明 ----------
+
+await check('F15: a failed attempt rolls back its own writes and says so in the receipt', async () => {
+  const store = createTaskStore(join(dir, 'auto-rollback.sqlite'))
+  const calls = []
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    rollback: {
+      rollback(input) {
+        calls.push(input)
+        return [{ path: 'a.ts', state: 'present' }, { path: 'b.ts', state: 'absent' }]
+      },
+    },
+    execute: (task) => {
+      store.beginCheckpoint({ taskId: task.id, label: 'attempt-1' })
+      return { status: 'failed', summary: 'dsh run error RATE_LIMIT: 429', failure: 'unknown' }
+    },
+  })
+  const task = store.createTask({ intent: 'rate limited', riskLevel: 'R1', maxAttempts: 1 })
+  const report = await worker.runOnce()
+  const events = store.listEvents(task.id).filter((event) => event.type === 'task.auto_rollback')
+  const receipts = store.listReceipts(task.id)
+  store.close()
+  return report.outcome === 'failed'
+    && calls.length === 1
+    && typeof calls[0].checkpointId === 'string'
+    && events.length === 1
+    && receipts.length === 1
+    && receipts[0].summary.includes('已回滚本次尝试写入的 2 个文件')
+})
+
+await check('F15: the retry-exhausted question also reports the workspace state', async () => {
+  const store = createTaskStore(join(dir, 'auto-rollback-ask.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    rollback: { rollback: () => [{ path: 'x.ts', state: 'present' }] },
+    execute: (task) => {
+      store.beginCheckpoint({ taskId: task.id, label: 'attempt-1' })
+      return { status: 'failed', summary: 'timeout after 600s', failure: 'transient' }
+    },
+  })
+  const task = store.createTask({ intent: 'slow', riskLevel: 'R1', maxAttempts: 1 })
+  await worker.runOnce()
+  const row = store.getTask(task.id)
+  const asked = store.listEvents(task.id)
+    .filter((event) => event.type === 'task.input_requested')
+  store.close()
+  return row.status === 'waiting_input'
+    && asked.length === 1
+    && String(asked[0].payload.question).includes('已回滚本次尝试写入的 1 个文件')
+})
+
+await check('F15: no rollback port means no claim about the workspace', async () => {
+  const store = createTaskStore(join(dir, 'auto-rollback-off.sqlite'))
+  const worker = createTaskWorker({
+    store,
+    owner: 'worker-A',
+    leaseMs: 1_000,
+    heartbeatMs: 60_000,
+    now: workerNow,
+    execute: (task) => {
+      store.beginCheckpoint({ taskId: task.id, label: 'attempt-1' })
+      return { status: 'failed', summary: 'boom', failure: 'permission_denied' }
+    },
+  })
+  const task = store.createTask({ intent: 'no port', riskLevel: 'R1', maxAttempts: 1 })
+  await worker.runOnce()
+  const receipts = store.listReceipts(task.id)
+  const events = store.listEvents(task.id).filter((event) => event.type === 'task.auto_rollback')
+  store.close()
+  return receipts.length === 1 && receipts[0].summary === 'boom' && events.length === 0
+})
+
 await check('replying「继续」to a retry-exhausted task re-queues it with a fresh budget', async () => {
   const store = createTaskStore(join(dir, 'retry-ask-continue.sqlite'))
   const worker = createTaskWorker({

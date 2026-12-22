@@ -1128,6 +1128,9 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     store: tasks,
     execute: options.executor,
     snapshot: options.snapshot ?? null,
+    // docs/16 §12.273 (F15): a failed attempt undoes its own writes, so a
+    // half-applied workspace never outlives the receipt that reports it.
+    rollback: options.rollback ?? null,
     changes: changes === null ? null : createTaskChangePort(changes),
     telemetry,
     now,

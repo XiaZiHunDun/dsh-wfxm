@@ -10,7 +10,8 @@
 import { runWithTaskContext } from './context.js'
 import { commitWorktreeChanges } from './isolation.js'
 import { TaskError } from './model.js'
-import type { Task, ThreadResult } from './model.js'
+import type { Task, TaskCheckpoint, ThreadResult } from './model.js'
+import type { CheckpointRollbackPort } from './rollback.js'
 import { DEFAULT_RESOURCE_TTL_SEC, declaredResources } from './resource-locks.js'
 import type { AcquireResourceLocksResult, TaskStore } from './store.js'
 import {
@@ -175,6 +176,12 @@ export interface TaskWorkerOptions {
    * an executor saying "succeeded" is not enough (13 §3.3).
    */
   verify?: VerifyContext
+  /**
+   * docs/16 §12.273 (F15): ⑦'s pre-image rollback. A failed/interrupted attempt
+   * must not keep its half-applied writes in the workspace. Absent means "no
+   * claim": the receipt stays silent instead of pretending the workspace is clean.
+   */
+  rollback?: CheckpointRollbackPort | null
   /** P6-1: structured trace + attempt rows; absent means no telemetry. */
   telemetry?: TaskTelemetryPort | null
   owner?: string
@@ -298,9 +305,7 @@ function retryAskQuestion(task: Task, outcome: ExecFailure): string {
 
 function idle(): TaskRunReport {
   return { taskId: null, outcome: 'skipped', failure: null, skipped: 'idle', attempt: null, wakeAt: null }
-}
-
-/** Slice CC (M8): the local calendar day the daily budget is scoped to. */
+}/** Slice CC (M8): the local calendar day the daily budget is scoped to. */
 function localDay(at: Date): string {
   const month = String(at.getMonth() + 1).padStart(2, '0')
   const day = String(at.getDate()).padStart(2, '0')
@@ -320,7 +325,7 @@ export interface TaskWorker {
 }
 
 export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
-  const { store, execute, snapshot = null, changes = null } = options
+  const { store, execute, snapshot = null, changes = null, rollback = null } = options
   const owner = options.owner ?? `worker-${Math.random().toString(36).slice(2, 10)}`
   const leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
@@ -483,6 +488,67 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
   }
 
   /**
+   * docs/16 §12.273 (F15): the checkpoint this attempt opened.
+   *
+   * The executor opens exactly one per attempt, so the newest `seq` is this
+   * attempt's boundary — but only if it was created after the attempt started.
+   * A checkpoint left over from an earlier attempt is never ours to undo.
+   */
+  function attemptCheckpoint(task: Task): TaskCheckpoint | null {
+    const startedAt = openAttempts.get(task.id)?.startedAt ?? null
+    let latest: TaskCheckpoint | null = null
+    for (const checkpoint of store.listCheckpoints(task.id)) {
+      if (latest === null || checkpoint.seq > latest.seq) latest = checkpoint
+    }
+    if (latest === null) return null
+    if (startedAt === null) return latest
+    const created = Date.parse(latest.createdAt)
+    return Number.isFinite(created) && created < startedAt ? null : latest
+  }
+
+  /**
+   * Undo this attempt's writes and describe the workspace in one line.
+   *
+   * F15: an interrupted attempt used to leave its half-applied edits behind while
+   * the receipt only said "需要补充信息" — the owner could not tell that the
+   * repository was left red. `null` means "no rollback port mounted", which must
+   * stay silent rather than claim a clean workspace.
+   */
+  function rollbackAttempt(task: Task): string | null {
+    if (rollback === null) return null
+    const checkpoint = attemptCheckpoint(task)
+    if (checkpoint === null) return '工作区：本次尝试没有捕获到文件写入。'
+    try {
+      const restored = rollback.rollback({ taskId: task.id, checkpointId: checkpoint.id })
+      try {
+        store.closeCheckpoint(checkpoint.id, 'aborted')
+      } catch (error) {
+        options.onError?.(error)
+      }
+      try {
+        store.appendEvent(task.id, 'task.auto_rollback', {
+          checkpointId: checkpoint.id,
+          attempt: task.attempt,
+          restored: restored.length,
+        })
+      } catch (error) {
+        options.onError?.(error)
+      }
+      return restored.length === 0
+        ? '工作区：本次尝试没有改动文件。'
+        : `工作区：已回滚本次尝试写入的 ${restored.length} 个文件。`
+    } catch (error) {
+      return `工作区：回滚失败（${messageOf(error)}），请核对残留改动。`
+    }
+  }
+
+  /** Append the workspace line to an owner-facing text without inventing one. */
+  function withWorkspaceNote(text: string, note: string | null): string {
+    if (note === null) return text
+    return `${text.trimEnd()}\n${note}`
+  }
+
+  /**
    * P6-4: a crashed attempt leaves a `running` row with no error code, which
    * would be the one failure `/diag` cannot explain. Close it in telemetry
    * during the recovery sweep; a telemetry failure still cannot block recovery.
@@ -536,15 +602,19 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         options.onError?.(error)
       }
     }
+    // docs/16 §12.273 (F15): anything short of a clean success must not keep its
+    // half-applied writes. The rollback happens before any terminal transition so
+    // the receipt and the row describe the workspace we actually left behind.
+    const workspaceNote = outcome.status === 'succeeded' ? null : rollbackAttempt(task)
     // Slice AR: the attempt asked a question. Park the row so the host can
     // relay it; a cancelled/already-settled task loses this race harmlessly.
     if (outcome.status === 'needs_input') {
       try {
-        store.parkForInput({ taskId: task.id, question: outcome.question })
+        store.parkForInput({ taskId: task.id, question: withWorkspaceNote(outcome.question, workspaceNote) })
         finishAttemptTracking(task, {
           outcome: 'cancelled',
           failureKind: 'needs_input',
-          summary: outcome.question,
+          summary: withWorkspaceNote(outcome.question, workspaceNote),
           usage: outcome.usage,
           terminalStatus: 'waiting_input',
         })
@@ -591,7 +661,10 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
             taskId: task.id,
             outcome: 'blocked',
             round: task.round,
-            summary: `${outcome.summary}\n预算已用尽，任务已暂停；回复「继续 ${ref}」可续跑（会从头开始）。`,
+            summary: withWorkspaceNote(
+              `${outcome.summary}\n预算已用尽，任务已暂停；回复「继续 ${ref}」可续跑（会从头开始）。`,
+              workspaceNote,
+            ),
             evidenceRefs: ['reason:budget_exhausted'],
           })
         } catch (error) {
@@ -833,7 +906,7 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         taskId: task.id,
         owner,
         delayMs,
-        reason: `${outcome.failure}: ${outcome.summary}`,
+        reason: `${outcome.failure}: ${withWorkspaceNote(outcome.summary, workspaceNote)}`,
         now: now(),
       })
       finishAttemptTracking(task, {
@@ -859,7 +932,10 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
     // park 失败（任务已取消 / 已被别的 worker 接管）落到下面的 terminal failed 兜底。
     if (retryable) {
       try {
-        store.parkForInput({ taskId: task.id, question: retryAskQuestion(task, outcome) })
+        store.parkForInput({
+          taskId: task.id,
+          question: withWorkspaceNote(retryAskQuestion(task, outcome), workspaceNote),
+        })
         finishAttemptTracking(task, {
           outcome: 'failed',
           failureKind: 'retry_exhausted',
@@ -883,7 +959,7 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
 
     store.transition(task.id, {
       to: 'failed',
-      summary: outcome.summary,
+      summary: withWorkspaceNote(outcome.summary, workspaceNote),
       reason: retryable
         ? `${outcome.failure}: attempts exhausted (${task.attempt}/${task.maxAttempts})`
         // 分类不出来时把真实退出码带上，否则 `unknown` 无法定位（docs/16 §12.264）。
