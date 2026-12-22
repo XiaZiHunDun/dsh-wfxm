@@ -36,6 +36,15 @@ const workdir = process.env.DSH_WFXM_LIVE_WORKDIR ?? '.wfxm/live/workspace'
 const useDsh = process.argv.includes('--dsh')
 const dryRun = process.argv.includes('--dry-run')
 const matrix = process.argv.includes('--matrix')
+// 出站必须落到一个真实会话，而这个 id 随群重建 / 换群而变化——内置一个具体群 id
+// 会让失败看起来像权限问题（飞书对「群不存在 / 机器人不在群」统一回 230002）。
+// 所以缺变量直接报错，并说清去哪里取。
+if (process.env.DSH_WFXM_CHAT === undefined && !dryRun) {
+  console.error('verify-live: 需要 DSH_WFXM_CHAT（出站落到哪个会话）')
+  console.error('  取当前真实群：sqlite3 <ops.sqlite> "SELECT chat_id FROM threads ORDER BY last_msg_at DESC LIMIT 1"')
+  console.error('  或从生产 serve.env 读取后 source 进来')
+  process.exit(2)
+}
 mkdirSync(dirname(dbPath), { recursive: true })
 mkdirSync(dirname(grantsPath), { recursive: true })
 mkdirSync(workdir, { recursive: true })
@@ -110,8 +119,7 @@ if (gw.listBindings().length === 0) {
 }
 const binding = gw.listBindings()[0]
 const externalUserId = binding.externalUserId
-const chatId = process.env.DSH_WFXM_CHAT
-  ?? (dryRun ? 'oc_dry_run' : 'oc_6e9ec1eb6ecc6defad3058aecdd53df8')
+const chatId = process.env.DSH_WFXM_CHAT ?? 'oc_dry_run'
 const channelId = binding.channelId
 gw.close()
 
