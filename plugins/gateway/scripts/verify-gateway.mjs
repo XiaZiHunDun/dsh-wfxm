@@ -4701,12 +4701,94 @@ await check('F18: 事实被裁剪时 meta.truncated 为真（内容损失必须�
     kind: 'task_result',
     urgency: 'info',
     title: '任务 F18 已完成。',
-    facts: [`${'detail '.repeat(20)}`],
+    facts: [`${'detail '.repeat(30)}`],
   })
   const kept = composed.text.split('\n')[1]
   return composed.meta.truncated === true
     && kept.endsWith('…')
     && composed.text.length <= OUTBOUND_BUDGETS.task_result.chars
+})
+
+await check('F18-续: 80～160 字的中英混排事实不再在 80 字处硬切', () => {
+  const fact = 'packages/core/src/salience.ts：新增 rankHitsBySalience(hits, options)，按置信度、半衰期衰减与访问计数重排（4 passed / 0 failed）。'
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title: '任务 F18B 已完成。',
+    facts: [fact],
+  })
+  return fact.length > 80
+    && fact.length <= OUTBOUND_BUDGETS.task_result.factChars
+    && composed.meta.truncated === false
+    && composed.text.includes('4 passed / 0 failed')
+    && !composed.text.includes('…')
+})
+
+await check('F18-续: 超长事实优先按句末边界裁剪，不切开文件路径或版本号', () => {
+  const firstSentence = 'packages/core/src/salience.ts：新增 rankHitsBySalience(hits, options)，支持按半衰期与访问计数重排（4 passed / 0 failed）。'
+  const secondSentence = '本次在 Node v24.11.0 下完成全量复核，packages/store-text/src/sqlite-text-store.ts 与 packages/client/src/client.ts 均无需额外迁移，所有旧调用方默认行为零变化。'
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title: '任务 F18C 已完成。',
+    facts: [`${firstSentence}${secondSentence}`],
+  })
+  const kept = composed.text.split('\n')[1]
+  return composed.meta.truncated === true
+    && kept === `${firstSentence}…`
+    && !kept.includes('v24.')
+})
+
+await check('F18-续: 无句末标点时按子句边界裁剪，且不留孤立逗号', () => {
+  const parts = Array.from({ length: 12 }, (_, i) => `模块${i + 1}已补齐契约校验与单测覆盖`)
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title: '任务 F18D 已完成。',
+    facts: [parts.join('，')],
+  })
+  const kept = composed.text.split('\n')[1]
+  return composed.meta.truncated === true
+    && kept.endsWith('…')
+    && !kept.endsWith('，…')
+    && kept.length <= OUTBOUND_BUDGETS.task_result.factChars
+})
+
+await check('F18-续: 超出 maxFacts 的多余事实被丢弃时 meta.truncated 为真', () => {
+  const draft = taskResultDraft({
+    taskId: 'task_f18e',
+    taskRef: 'F18E',
+    status: 'succeeded',
+    outcome: 'ready',
+    summary: '已完成：\n改动一：core\n改动二：client\n改动三：server\n改动四：docs',
+  })
+  const composed = composeOutbound(draft)
+  const lines = composed.text.split('\n')
+  return lines.length === OUTBOUND_BUDGETS.task_result.maxLines
+    && composed.meta.truncated === true
+})
+
+await check('F18-续: 多条长事实合计数超 chars(400) 时按剩余预算裁剪末行而非整行吞掉', () => {
+  const title = '任务 F18F 已完成。本次四项记忆闭环改动已全部落盘并通过独立复核，全量测试 363 passed / 0 failed。'
+  const f1 = '改动一：packages/core/src/salience.ts 新增 rankHitsBySalience 半衰期衰减与访问计数重排函数，覆盖零访问、半衰期衰减、高置信度与 limit 截断四类场景，并且补齐 core/index.ts 导出，单测 4 passed / 0 failed。'
+  const f2 = '改动二：packages/client/src/client.ts 接入 rankBy=salience 超取三倍候选再按重要度重排截回 limit 的逻辑，同时保留 rankBy=score 默认排序与老调用方零改动，单测 3 passed / 0 failed。'
+  const f3 = '改动三：packages/store-text/src/sqlite-text-store.ts 与 in-memory-text-store.ts 实现 touchAccess 累加 facts.accessCount 且不动 updatedAt，单测 22 passed / 0 failed。'
+  const composed = composeOutbound({
+    kind: 'task_result',
+    urgency: 'info',
+    title,
+    facts: [f1, f2, f3],
+  })
+  const lines = composed.text.split('\n')
+  return f1.length <= OUTBOUND_BUDGETS.task_result.factChars
+    && f2.length <= OUTBOUND_BUDGETS.task_result.factChars
+    && f3.length <= OUTBOUND_BUDGETS.task_result.factChars
+    && title.length + f1.length + f2.length + f3.length > OUTBOUND_BUDGETS.task_result.chars
+    && composed.meta.truncated === true
+    && composed.text.length <= OUTBOUND_BUDGETS.task_result.chars
+    && lines.length === 4
+    && lines[3].startsWith('改动三：')
+    && lines[3].endsWith('…')
 })
 
 await check('F18: 摘要不长但事实被裁时也落盘，回执留可打开的附件', () => {

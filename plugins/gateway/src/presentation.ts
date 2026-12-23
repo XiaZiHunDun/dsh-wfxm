@@ -95,7 +95,8 @@ export interface OutboundBudget {
 export const OUTBOUND_BUDGETS: Readonly<Record<OutboundKind, OutboundBudget>> = {
   task_ack: { chars: 60, maxFacts: 0, factChars: 0, maxLines: 1 },
   task_progress: { chars: 120, maxFacts: 2, factChars: 60, maxLines: 3 },
-  task_result: { chars: 400, maxFacts: 3, factChars: 80, maxLines: 4 },
+  // docs/16 §12.283：单条事实预算放宽到 160 字并按语义边界裁剪，避免中英混排路径+结论在 80 字处硬断。
+  task_result: { chars: 400, maxFacts: 3, factChars: 160, maxLines: 4 },
   approval_request: { chars: 400, maxFacts: 0, factChars: 0, maxLines: 1 },
   approval_result: { chars: 80, maxFacts: 1, factChars: 40, maxLines: 2 },
   alert: { chars: 200, maxFacts: 3, factChars: 80, maxLines: 4 },
@@ -136,27 +137,63 @@ function plainText(value: string): string {
     .trim()
 }
 
+/** ASCII 句末/子句标点只在后跟空白或文本结尾时生效，避免切开 salience.ts、v24.11.0 或 1,000。 */
+function isAsciiBoundary(value: string, index: number): boolean {
+  return index + 1 >= value.length || /\s/.test(value[index + 1]!)
+}
+
+function lastBoundary(
+  value: string,
+  headLen: number,
+  minIndex: number,
+  predicate: (ch: string, index: number) => boolean,
+): number {
+  for (let i = headLen - 1; i >= minIndex; i -= 1) {
+    if (predicate(value[i]!, i)) return i
+  }
+  return -1
+}
+
 /**
- * Cuts at a sentence/space boundary and never leaves a bare digit pair. The
- * ellipsis is part of the budget, so the result never exceeds `limit`.
+ * 按语义边界分层裁剪（句末 → 子句 → 空白 → 兜底硬切），省略号计入上限：
+ * 1) 句末（`。！？` 或后跟空白的 `.!?`）优先级最高，保留完整句子；
+ * 2) 子句（`；，、：` 或后跟空白的 `;,`）次之，去掉尾随连接标点后再加省略号；
+ * 3) 空白再次之；均无命中才硬切。
  */
 function clip(value: string, limit: number): string {
   if (limit <= 0) return ''
   if (value.length <= limit) return value
-  const head = value.slice(0, Math.max(1, limit - 1))
-  const boundary = Math.max(
-    head.lastIndexOf('。'),
-    head.lastIndexOf('！'),
-    head.lastIndexOf('？'),
-    head.lastIndexOf('；'),
-    head.lastIndexOf('.'),
-    head.lastIndexOf('!'),
-    head.lastIndexOf('?'),
-    head.lastIndexOf(';'),
-    head.lastIndexOf(' '),
+  const headLen = Math.max(1, limit - 1)
+  const head = value.slice(0, headLen)
+
+  const sentenceEnd = lastBoundary(
+    value,
+    headLen,
+    Math.floor(limit / 3),
+    (ch, i) => '。！？'.includes(ch) || ('.!?'.includes(ch) && isAsciiBoundary(value, i)),
   )
-  const cut = boundary >= Math.floor(limit / 2) ? head.slice(0, boundary + 1) : head
-  return `${cut.trimEnd()}…`
+  if (sentenceEnd >= 0) {
+    return `${head.slice(0, sentenceEnd + 1).trimEnd()}…`
+  }
+
+  const clauseEnd = lastBoundary(
+    value,
+    headLen,
+    Math.floor(limit / 2),
+    (ch, i) => '；，、：'.includes(ch) || (';,'.includes(ch) && isAsciiBoundary(value, i)),
+  )
+  if (clauseEnd >= 0) {
+    const trimmed = head.slice(0, clauseEnd).trimEnd()
+    if (trimmed !== '') return `${trimmed}…`
+  }
+
+  const spaceEnd = lastBoundary(value, headLen, Math.floor(limit / 2), (ch) => ch === ' ')
+  if (spaceEnd >= 0) {
+    const trimmed = head.slice(0, spaceEnd).trimEnd()
+    if (trimmed !== '') return `${trimmed}…`
+  }
+
+  return `${head.trimEnd()}…`
 }
 
 /** Truncates a raw multi-line fallback at a line boundary, keeping its layout. */
@@ -170,9 +207,8 @@ function clipBlock(value: string, limit: number): { text: string; truncated: boo
 }
 
 /**
- * docs/16 §12.279（F18）：每条事实还有 `factChars` 上限，中英混排下 80 字只够
- * 40 个汉字——被切掉的半句既读不懂，又不会让 `meta.truncated` 变真，于是宿主
- * 不知道该给它一个附件。所以裁剪本身必须回报 `clipped`。
+ * docs/16 §12.279（F18）、§12.283：单条事实被裁剪或超出 `maxFacts` 被丢弃都属于内容损失，
+ * 必须回报 `clipped`，宿主才能决定是否落盘附件。
  */
 function normalizeFacts(
   facts: readonly string[] | undefined,
@@ -189,13 +225,18 @@ function normalizeFacts(
     const flat = plainText(fact)
     if (flat === '' || flat === title || seen.has(flat)) continue
     seen.add(flat)
+    if (kept.length >= budget.maxFacts) {
+      clipped = true
+      break
+    }
     const shown = clip(flat, budget.factChars)
     if (shown !== flat) clipped = true
     kept.push(shown)
-    if (kept.length >= budget.maxFacts) break
   }
   return { facts: kept, clipped }
 }
+
+const MIN_TAIL_FACT_CHARS = 24
 
 function joinedLength(lines: readonly string[]): number {
   return lines.reduce((total, line, index) => total + line.length + (index === 0 ? 0 : 1), 0)
@@ -252,8 +293,16 @@ export function composeOutbound(draft: OutboundDraft): Presentation {
     truncated = true
   }
   while (lines.length > 1 && joinedLength(lines) > budget.chars) {
-    lines.pop()
+    const last = lines.pop()!
     truncated = true
+    const remaining = budget.chars - joinedLength(lines) - 1
+    if (remaining >= MIN_TAIL_FACT_CHARS) {
+      const fitted = clip(last, remaining)
+      if (fitted !== '') {
+        lines.push(fitted)
+        break
+      }
+    }
   }
   if (lines.length === 1 && lines[0].length > budget.chars) {
     lines[0] = clip(lines[0], budget.chars)
@@ -533,7 +582,7 @@ export function taskResultDraft(input: TaskResultInput): OutboundDraft {
     ...(contradiction ? ['⚠ 正文含失败信号，请复核后再当完成'] : []),
     ...(evidence === null ? [] : [evidence]),
     ...rest,
-  ].slice(0, 3)
+  ]
   const detailRef = openableDetailOf(input)
   return {
     kind: 'task_result',
