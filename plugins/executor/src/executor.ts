@@ -61,12 +61,19 @@ export type FailureKind =
 /**
  * F7（docs/16 §12.265）：push / 部署 / 发布 这类「声明式副作用」必须附可核验证据。
  * 任务自述“已推送”但实际没发生（沙箱无出口）时，回执不能再读成“已完成”而不提示。
+ *
+ * F21（docs/16 §12.285）：按句排除「未执行 / 没有 / did not / skipped」等否定声明，
+ * 避免模型如实汇报「未执行 git push」时触发假告警。
  */
 const SIDE_EFFECT_CLAIM = /(?:git\s+push|推送到|已推送|部署成功|已发布|deploy(?:ed)?\s+(?:to|ok))/i
+const SIDE_EFFECT_NEGATION = /(?:未执行|未推送|未发布|未部署|没有(?:执行|推送|发布|部署)|不(?:执行|推送|发布|部署)|不要|跳过|did\s+not|didn't|not\s+(?:pushed|deployed|released)|skipped?|without\s+(?:pushing|deploying))/i
 const SIDE_EFFECT_EVIDENCE = /(?:origin\/[A-Za-z0-9._-]+|git rev-parse|sha256[:：]?\s*[0-9a-f]{12,}|HTTP\s*20\d|release\s+v?\d)/i
 
 export function sideEffectEvidenceWarning(text: string): string | null {
-  if (!SIDE_EFFECT_CLAIM.test(text)) return null
+  const claimed = text
+    .split(/[\r\n。！？；;]+/)
+    .some((clause) => SIDE_EFFECT_CLAIM.test(clause) && !SIDE_EFFECT_NEGATION.test(clause))
+  if (!claimed) return null
   return SIDE_EFFECT_EVIDENCE.test(text) ? null : '⚠ 声明了推送/部署等副作用但未附可核验证据（如 origin/<branch>、git rev-parse、HTTP 2xx），请核对实际结果'
 }
 

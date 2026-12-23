@@ -24,7 +24,10 @@ import type { PresentationMeta } from './presentation.js'
 import {
   composeOutboundSafe,
   presentationPayload,
+  spillExcerpt,
+  taskOutcomeLabel,
   taskResultDraft,
+  taskStatusLabel,
 } from './presentation.js'
 
 export interface TaskReceipt {
@@ -350,9 +353,15 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
             // Evidence capture is best-effort; the receipt must still go out.
           }
         }
-        const excerpt = receipt.summary.length <= SPILL_EXCERPT_CHARS
-          ? receipt.summary
-          : `${receipt.summary.slice(0, SPILL_EXCERPT_CHARS)}…`
+        const label = taskOutcomeLabel(receipt.outcome) ?? taskStatusLabel(receipt.status)
+        const excerpt = presentation === null
+          ? (receipt.summary.length <= SPILL_EXCERPT_CHARS
+            ? receipt.summary
+            : `${receipt.summary.slice(0, SPILL_EXCERPT_CHARS)}…`)
+          : spillExcerpt(receipt.summary, label, SPILL_EXCERPT_CHARS)
+        const spillText = excerpt === ''
+          ? `${receiptHead(receipt)}\n（完整回执 ${receipt.summary.length} 字，见附件 ${spilled?.name ?? ''}）`
+          : `${receiptHead(receipt)}\n${excerpt}\n（完整回执 ${receipt.summary.length} 字，见附件 ${spilled?.name ?? ''}）`
         if (presentation !== null) options.onPresented?.(presentation.meta)
         store.enqueueOutbox({
           topic,
@@ -374,7 +383,7 @@ export function createReceiptRelay(options: ReceiptRelayOptions): ReceiptRelay {
                 kind: 'file',
                 filePath: spilled.path,
                 fileName: spilled.name,
-                text: `${receiptHead(receipt)}\n${excerpt}\n（完整回执 ${receipt.summary.length} 字，见附件 ${spilled.name}）`,
+                text: spillText,
                 ...(presentation === null ? {} : { presentation: 1 }),
               },
           },

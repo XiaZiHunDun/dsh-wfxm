@@ -909,6 +909,12 @@ await check('F7: 带 origin/rev-parse 证据时不告警', () => evidencedPushRe
   && !(store.listReceipts(evidencedPush.id)[0]?.summary ?? '').includes('未附可核验证据')
   && store.getTask(evidencedPush.id).status === 'succeeded')
 
+const negatedPush = makeTask({ intent: '跑测试但不 push' })
+const negatedPushReport = await makeWorker({ STUB_MODE: 'negated-push' }).runOnce()
+await check('F21: 否定声明「未执行 git push」不触发副作用假告警', () => negatedPushReport.outcome === 'succeeded'
+  && !(store.listReceipts(negatedPush.id)[0]?.summary ?? '').includes('未附可核验证据')
+  && store.getTask(negatedPush.id).status === 'succeeded')
+
 const missedGoal = makeTask({ intent: '改文件并跑测试' })
 const missedGoalReport = await makeWorker({ STUB_MODE: 'goal-miss' }).runOnce()
 await check('F8: 执行器自述没做成时，终态 needs_review，不算成功', () => missedGoalReport.outcome === 'needs-review'

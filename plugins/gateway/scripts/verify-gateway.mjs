@@ -4846,6 +4846,59 @@ await check('F18: 摘要不长但事实被裁时也落盘，回执留可打开�
   }
 })
 
+await check('F20: spill 落盘回执的聊天摘录去 Markdown、不重复状态词且按语义边界裁剪', () => {
+  const f20Dir = mkdtempSync(join(tmpdir(), 'f20-'))
+  const f20Store = createGatewayStore(join(f20Dir, 'f20.sqlite'))
+  try {
+    const thread = f20Store.resolveThread({
+      channelId: 'feishu',
+      chatId: 'chat_f20',
+      rootMsgId: 'root_f20',
+    })
+    const longSummary = [
+      '已完成：',
+      '- `packages/server/src/service.ts`：新增 `listForgotten` 与 `restore` 方法，校验 owner、ids 数组与 limit 边界。',
+      '- `packages/server/src/http-server.ts`：新增 `GET /v1/forgotten` 与 `POST /v1/restore` 路由，并更新 405 allow-list。',
+      '- `packages/server/src/mcp-server.ts`：新增 `memory_list_forgotten` 与 `memory_restore` 工具及输出 schema，同步更新测试与接口文档，全量 378 passed / 0 failed。',
+      '- `packages/client/src/http-client.ts`：补充 `AgentRagHttpClient.listForgotten` 与 `restore` 两个方法并导出请求类型定义，确保客户端与服务端契约完全一致。',
+    ].join('\n')
+    const relay = createReceiptRelay({
+      store: f20Store,
+      receipts: {
+        pendingReceipts: () => [{
+          id: 'rc_f20',
+          taskId: 't_f20',
+          round: 1,
+          summary: longSummary,
+          evidenceLocator: null,
+          threadId: thread.id,
+          createdAt: '2026-12-23T00:00:00.000Z',
+          outcome: 'ready',
+          status: 'succeeded',
+        }],
+        markReceiptDelivered: () => ({}),
+      },
+      spill: {
+        write({ name }) {
+          return { path: join(f20Dir, name), name }
+        },
+      },
+      spillThresholdChars: 200,
+    })
+    relay.pump()
+    const row = f20Store.listOutbox().find((item) => item.payload.receiptId === 'rc_f20')
+    const lines = row.payload.text.split('\n')
+    return row.payload.kind === 'file'
+      && !lines[1].startsWith('已完成')
+      && !lines[1].includes('`')
+      && lines[1].endsWith('。…')
+      && row.payload.text.includes('见附件 receipt-rc_f20.md')
+  } finally {
+    f20Store.close()
+    rmSync(f20Dir, { recursive: true, force: true })
+  }
+})
+
 // ---- teardown ----------------------------------------------------------------
 
 store.close()

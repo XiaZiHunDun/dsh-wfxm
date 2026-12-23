@@ -93,6 +93,10 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: '已推送；git rev-parse origin/main -> 78465f30，测试全绿。' })
       break
+    case 'negated-push':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '测试全部通过。未执行 git commit 或 git push。' })
+      break
     case 'goal-miss':
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: '已尝试编辑 packages/nonexistent/missing.ts：cannot modify 该文件（ENOENT）。' })

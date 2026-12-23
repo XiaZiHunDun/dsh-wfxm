@@ -438,11 +438,23 @@ export function shortTrace(traceId: string | null | undefined): string | null {
 /**
  * docs/16 §12.279（F17）：summary 首句常常又把终态说一遍（「已完成：」），直接拼到
  * 标题后面就成了「任务 X 已完成。已完成：」。摘掉重复的状态词，剩下的内容仍进标题；
- * 摘空了就只用标题本身。
+ * 摘空了就只用标题本身。只在状态词后紧跟标点、空白或结尾时摘除，避免拆坏「已完成接入」这类词。
  */
 function stripRedundantStatus(sentence: string, label: string): string {
   if (sentence === '' || !sentence.startsWith(label)) return sentence
-  return sentence.slice(label.length).replace(/^[\s：:，,、。.；;\-—]+/, '').trim()
+  const after = sentence.slice(label.length)
+  if (after !== '' && !/^[\s：:，,、。.；;\-—]/.test(after)) return sentence
+  return after.replace(/^[\s：:，,、。.；;\-—]+/, '').trim()
+}
+
+/**
+ * docs/16 §12.285（F20）：长回执走 `spill` 附件出口时，聊天摘录必须同样走
+ * 脱敏 + 去 Markdown + 标题去重 + 语义边界裁剪，不能裸切 `summary.slice(0, 300)`。
+ */
+export function spillExcerpt(summary: string, label: string, maxChars: number): string {
+  const flat = stripRedundantStatus(plainText(summary), label)
+  if (flat === '') return ''
+  return clip(flat, maxChars)
 }
 
 function firstSentence(text: string): string {
