@@ -82,6 +82,8 @@ const {
   createSdkDecisionRunner,
   composePromptStamp,
   collectMaterials,
+  crossProjectMemoryRefusalText,
+  isCrossProjectFactQuestion,
   decisionReason,
   defaultPatchPath,
   defaultSdkPatchPath,
@@ -5494,6 +5496,57 @@ await check('SW: an explicit memory request creates a task, not a todo', async (
     && result.foreground?.action === 'task-created'
     && submitted.length === 2
     && openTodos === 0
+})
+
+await check('P-MEM-3: cross-project fact questions are detected without task-routing phrasing', () => {
+  return isCrossProjectFactQuestion('alpha 项目用的是什么数据库？') === true
+    && isCrossProjectFactQuestion('就是 alpha 那个列表页，点着不对') === false
+    && isCrossProjectFactQuestion('帮我部署 alpha') === false
+})
+
+await check('P-MEM-3: cross-project memory refusal is S1 before the decision model', async () => {
+  let decided = 0
+  const { host } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到模型"}'
+    },
+  })
+  await pair(host)
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_mem_iso' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => {
+      decided += 1
+      return '{"action":"answer","text":"不该走到模型"}'
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: {
+        available: true,
+        projectId: 'proj_alpha',
+        name: 'alpha',
+        matchedBy: 'explicit',
+        ambiguous: false,
+        candidates: [{ projectId: 'proj_alpha', name: 'alpha' }],
+        memoryProjectId: 'proj_beta',
+        memoryName: 'beta',
+        memoryMatchedBy: 'sticky',
+        memoryRouteSplit: true,
+      },
+      inbox: { id: 'inbox_mem_iso', msgId: 'm_mem_iso' },
+    },
+    text: 'alpha 项目用的是什么数据库？',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'cross-project-memory-refusal'
+    && outcome.text === crossProjectMemoryRefusalText('alpha', 'beta')
+    && decided === 0
 })
 
 // ---- 汇总 ------------------------------------------------------------------------

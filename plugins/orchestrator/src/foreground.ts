@@ -35,6 +35,7 @@ import {
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
 import type { DeskReadPort, MemoryReadPort } from './read-ports.js'
+import { crossProjectMemoryRefusalText, isCrossProjectFactQuestion } from './cross-project-memory.js'
 import { buildDecisionPromptTrace, type ConversationTurn, type DecisionPromptSizes } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
 import { structuredKindOf, structuredReplyOf } from './structured.js'
@@ -1796,6 +1797,19 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const maxIntentChars = options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS
     if (live === null && promptText.length > maxIntentChars) {
       return intentTooLongReply(promptText, thread.id, maxIntentChars)
+    }
+    if (live === null
+      && result.project?.memoryRouteSplit === true
+      && isCrossProjectFactQuestion(trimmed)) {
+      return {
+        action: 'reply',
+        text: crossProjectMemoryRefusalText(
+          result.project.name,
+          result.project.memoryName ?? null,
+        ),
+        threadId: thread.id,
+        note: 'cross-project-memory-refusal',
+      }
     }
     const nowAt = clock()
     // Slice CA: 不再注入提醒/待办列表；这两类请求在 S1 已经答完。

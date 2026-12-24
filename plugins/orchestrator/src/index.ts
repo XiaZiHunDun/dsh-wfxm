@@ -32,6 +32,7 @@ export {
 } from './query-tools.js'
 export type { DeskMatch, DeskRepeat } from './desk.js'
 export { DEFAULT_DESK_LEAD_MINUTES, MAX_DESK_INDEX, MAX_DESK_LEADS, MAX_DESK_TEXT, matchDeskAction } from './desk.js'
+export { crossProjectMemoryRefusalText, isCrossProjectFactQuestion } from './cross-project-memory.js'
 export type { FrontDeskNote, FrontDeskReason, ContextTrimmedReason } from './reason.js'
 export {
   BYPASS_TARGET_KINDS,

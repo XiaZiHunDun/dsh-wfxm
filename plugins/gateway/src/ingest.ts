@@ -1552,11 +1552,15 @@ export async function ingestInbound(
         : thread.memoryProjectId ?? null,
     })
   }
+  const memoryRouteSplit = mentionAlias !== null
+    && routeSwitched
+    && (routeProject.projectId ?? null) !== (memoryProject.projectId ?? null)
   const project: ProjectResolution = {
     ...routeProject,
     memoryProjectId: memoryProject.projectId,
     memoryMatchedBy: memoryProject.matchedBy,
     memoryName: memoryProject.name,
+    memoryRouteSplit,
   }
 
   // 4.51（docs/11 §5.3.1 / docs/27 §六.5）：锚点指向已归档项目 → 不接续。

@@ -56,6 +56,8 @@ export interface ProjectResolution {
   memoryProjectId?: string | null
   memoryMatchedBy?: ProjectMatchedBy | null
   memoryName?: string | null
+  /** Body mention switched route stickiness but not memory scope (P-MEM-1). */
+  memoryRouteSplit?: boolean
 }
 
 /** Memory recall / context-pack scope for this turn. */
