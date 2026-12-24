@@ -1280,5 +1280,9 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   if (reminder !== undefined) return reminder
   const water = matchHealthWater(trimmed, wall)
   if (water !== null) return water
+  // F27 (docs/35 persona-sim): explicit "记住…" with a time phrase like
+  // "周五下午别给我安排…" is a standing memory rule, not a todo item. If it did
+  // not match a reminder above, let it fall through to the model / memory path.
+  if (remember) return null
   return matchTodo(trimmed, wall)
 }

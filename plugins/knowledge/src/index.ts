@@ -90,11 +90,18 @@ export type {
 export { PROPOSAL_TTL_DAYS, formatPendingProposals, proposalExpiry } from './proposals.js'
 export type {
   AutoCaptureInput,
+  AutoCaptureOptions,
   AutoCaptureOutcome,
   CaptureTier,
   ExtractedMemoryCandidate,
 } from './auto-extract.js'
-export { captureMemoryFromTurn, extractMemoryCandidate } from './auto-extract.js'
+export {
+  buildMemoryExtractionPrompt,
+  captureMemoryFromTurn,
+  extractMemoryCandidate,
+  isEligibleForLlmExtract,
+  parseLlmExtractionJson,
+} from './auto-extract.js'
 export type {
   AgentRagMemoryConfig,
   CreateMemoryProviderOptions,

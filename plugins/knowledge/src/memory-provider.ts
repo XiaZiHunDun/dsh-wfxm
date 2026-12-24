@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs'
 import { createAgentRagProvider } from './agent-rag-provider.js'
 import { MemoryError, prepareFact, type FactKind, type MemoryFact } from './facts.js'
 import { projectMemoryContext } from './context.js'
+import { searchSessions } from './session-search.js'
 import type { MemoryStore } from './store.js'
 import { gateFact, type FactProbe } from './verify.js'
 
@@ -356,17 +357,76 @@ export function createMemoryReadPort(store: MemoryStore): DeskMemoryReadPort {
   }
 }
 
+const SESSION_QUERY_FILLER_RE = /(?:之前|以前|上次|我们|咱们|敲定的|定好的|说过的|聊过的|提到过的|请问|帮我|告诉我|问一下|查一下|是每周|什么时候|来着|吗|呢|呀|吧|啊|的|了|是|我|你|有|什么|怎么|哪些|哪个|哪里|合适|行不行|要注意|可以|怎么安排)/g
+
 /**
- * docs/35 M2: adapt the async `MemoryProvider` to the foreground read port so
- * `agent-rag` recall reaches the desk. Project queries merge project + user
- * scope (project first); failures degrade to an empty list (caller logs +
- * renders "no long-term memory" per AR13) instead of breaking the turn.
+ * docs/35 Step 3: pull up to `limit` relevant historical session snippets as
+ * episodic fallback when structured memory recall has room left.
+ */
+function sessionFallbackViews(
+  store: MemoryStore | null | undefined,
+  query: string,
+  projectId: string | null,
+  limit: number,
+): DeskMemoryView[] {
+  if (store == null || limit <= 0) return []
+  const cleaned = query.replace(/[？?！!，,。；;：:、\s]+/g, ' ').trim()
+  if (cleaned === '') return []
+
+  const candidates: string[] = []
+  const stripped = cleaned.replace(SESSION_QUERY_FILLER_RE, ' ').replace(/\s+/g, ' ').trim()
+  for (const part of stripped.split(' ')) {
+    if (part.length >= 2) candidates.push(part)
+    if (part.length >= 4) {
+      candidates.push(part.slice(0, 4))
+      candidates.push(part.slice(-4))
+    }
+  }
+  if (candidates.length === 0) candidates.push(cleaned)
+
+  const out: DeskMemoryView[] = []
+  const seen = new Set<string>()
+  const normalizedQuery = query.trim()
+
+  for (const term of [...new Set(candidates)].slice(0, 4)) {
+    if (out.length >= limit) break
+    let hits
+    try {
+      hits = searchSessions(store, {
+        query: term,
+        ...(projectId !== null ? { projectId } : {}),
+        limit: limit + 2,
+      })
+    } catch {
+      continue
+    }
+    for (const hit of hits) {
+      if (out.length >= limit) break
+      if (hit.role !== 'user') continue
+      if (hit.snippet.trim() === normalizedQuery) continue
+      if (seen.has(hit.locator)) continue
+      seen.add(hit.locator)
+      out.push({
+        text: `[历史对话] ${hit.snippet}`,
+        source: `session:${hit.sessionId.slice(0, 8)}`,
+        at: hit.createdAt.slice(0, 10),
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * docs/35 M2 + Step 3: adapt the async `MemoryProvider` to the foreground read
+ * port so `agent-rag` recall reaches the desk, with optional `session_turns`
+ * episodic fallback when structured hits leave budget room.
  */
 export function createProviderMemoryReadPort(
   provider: MemoryProvider,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; sessionStore?: MemoryStore | null } = {},
 ): DeskMemoryReadPort {
   const timeoutMs = options.timeoutMs ?? 1_500
+  const sessionStore = options.sessionStore ?? null
   return {
     async search(query, projectId) {
       const text = typeof query === 'string' ? query : ''
@@ -398,10 +458,15 @@ export function createProviderMemoryReadPort(
       } else {
         hits = await recallOne(null)
       }
-      return hits.map((hit) => ({
+      const views: DeskMemoryView[] = hits.map((hit) => ({
         text: `${hit.title} = ${hit.text}`,
         source: `${hit.kind}:${hit.id.slice(0, 8)}`,
       }))
+      const room = Math.min(2, DESK_MEMORY_LIMIT - views.length)
+      if (room > 0 && sessionStore !== null) {
+        views.push(...sessionFallbackViews(sessionStore, text, projectId, room))
+      }
+      return views
     },
   }
 }

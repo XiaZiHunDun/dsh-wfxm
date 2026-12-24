@@ -1002,7 +1002,7 @@ async function main() {
               // docs/35 M2: delegate to the active MemoryProvider so agent-rag
               // recall reaches the desk; local stays synchronous SQLite.
               memory: memoryProvider.name === 'agent-rag'
-                ? createProviderMemoryReadPort(memoryProvider)
+                ? createProviderMemoryReadPort(memoryProvider, { sessionStore: stores.memory })
                 : createMemoryReadPort(stores.memory),
               logger: { warn: (message) => log('front:warn', message) },
               // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
@@ -1039,8 +1039,18 @@ async function main() {
           // docs/35 M3: tiered auto-capture (direct for explicit/correction, proposal for implicit).
           // Follows the active provider: agent-rag preferences write through
           // memoryProvider; proposals stay local, matching mem_propose.
+          // Natural speech fallback runs asynchronously on the resident decision
+          // runner (`mem-extract` session) so it never blocks the front-desk reply.
           memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0' && stores?.memory != null
-            ? { captureTurn: (turn) => captureMemoryFromTurn(stores.memory, turn, memoryProvider) }
+            ? {
+                captureTurn: (turn) => {
+                  const llmExtract = decideRunner !== null && process.env.DSH_WFXM_MEMORY_LLM_EXTRACT !== '0'
+                    ? (prompt) => decideRunner(prompt, 'mem-extract')
+                    : null
+                  void captureMemoryFromTurn(stores.memory, turn, memoryProvider, { llmExtract })
+                    .catch((error) => log('host:warn', `memory auto-capture failed: ${error instanceof Error ? error.message : String(error)}`))
+                },
+              }
             : null,
           // Slice R: time-only progress notices; `progress: null` disables them.
           progress: config.taskProgress

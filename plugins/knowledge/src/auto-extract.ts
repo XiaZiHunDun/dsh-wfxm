@@ -47,6 +47,15 @@ export interface AutoCaptureOutcome {
   reason: string
 }
 
+export interface AutoCaptureOptions {
+  /**
+   * Optional async LLM extractor invoked only when deterministic rules find no
+   * match and the utterance passes all noise gates (non-question, non-ephemeral,
+   * no secrets). Receives the prompt built by `buildMemoryExtractionPrompt`.
+   */
+  llmExtract?: ((prompt: string) => Promise<string>) | null
+}
+
 const MAX_CAPTURE_CHARS = 200
 const MIN_CAPTURE_CHARS = 4
 
@@ -221,21 +230,99 @@ export function extractMemoryCandidate(
 }
 
 /**
+ * Check whether an utterance is eligible for the async LLM fallback extractor.
+ * Blocks questions, ephemeral commands, reminders, secrets, and very short/long text.
+ */
+export function isEligibleForLlmExtract(text: string): boolean {
+  const raw = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''
+  if (raw.length < 6 || raw.length > MAX_CAPTURE_CHARS) return false
+  if (SECRET_RE.test(raw)) return false
+  if (EPHEMERAL_RE.test(raw)) return false
+  if (QUESTION_RE.test(raw)) return false
+  // Skip pure knowledge/writing requests ("解释一下…", "给我列一份…", "用一句话总结…", "帮我想…").
+  if (/^(?:解释|说明|介绍|总结|列一份|给我列|写一份|帮我想|翻译|对比|聊聊)/.test(raw)) return false
+  return true
+}
+
+/** Concise prompt asking the resident model to extract durable personal memory as strict JSON. */
+export function buildMemoryExtractionPrompt(text: string): string {
+  return [
+    '你是个人助手的长期记忆提取器。只从下面这句用户原话中提取**具有跨天长期价值**的个人记忆。',
+    '允许提取的类别：个人偏好/习惯、饮食/健康禁忌与旧伤、家庭/宠物等长期背景、团队或个人已敲定的长期规则/固定排期。',
+    '禁止提取：闲聊寒暄、技术/科普问答、一次性任务请求、情绪感叹、未确认的猜测。无长期价值时必须输出 {"candidates":[]}。',
+    '只输出一行 JSON，不要任何解释文字：',
+    '{"candidates":[{"predicate":"简短英文snake_case键名","value":"忠实精炼的中文陈述","confidence":0.0到1.0}]}',
+    `用户原话：${text}`,
+  ].join('\n')
+}
+
+/** Parse strict JSON (with optional markdown code fence) returned by the LLM extractor. */
+export function parseLlmExtractionJson(raw: string): ExtractedMemoryCandidate[] {
+  const trimmed = raw.trim()
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  const body = (fenced ? fenced[1]! : trimmed).trim()
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start === -1 || end <= start) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body.slice(start, end + 1))
+  } catch {
+    return []
+  }
+  if (typeof parsed !== 'object' || parsed === null) return []
+  const items = (parsed as { candidates?: unknown }).candidates
+  if (!Array.isArray(items)) return []
+
+  const out: ExtractedMemoryCandidate[] = []
+  for (const item of items.slice(0, 2)) {
+    if (typeof item !== 'object' || item === null) continue
+    const rec = item as Record<string, unknown>
+    const predRaw = typeof rec.predicate === 'string' ? rec.predicate.trim().toLowerCase() : ''
+    const predicate = predRaw.replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'personal_note'
+    const value = typeof rec.value === 'string' ? rec.value.replace(/\s+/g, ' ').trim() : ''
+    const confidence = typeof rec.confidence === 'number' && Number.isFinite(rec.confidence) ? rec.confidence : 0
+    if (value.length < 4 || value.length > 160) continue
+    if (SECRET_RE.test(value)) continue
+    if (confidence < 0.6) continue
+
+    out.push({
+      tier: confidence >= 0.85 ? 'direct' : 'proposal',
+      kind: 'preference',
+      scope: 'global',
+      projectId: null,
+      subject: 'owner',
+      predicate,
+      value,
+      reason: confidence >= 0.85 ? 'llm-implicit-durable' : 'llm-implicit-proposal',
+    })
+  }
+  return out
+}
+
+/**
  * End-to-end auto-capture:
- *   - `direct`   -> `insertFact` (supersedes differing live value on same key; skips exact duplicate).
- *                   When `provider` is the `agent-rag` backend and the candidate
- *                   is a preference, the write goes through `provider.remember`
- *                   instead (preferences are owned by agent-rag in that mode).
- *   - `proposal` -> `insertProposal` (skips exact duplicate in live facts or pending proposals);
- *                   proposals stay in the local store under both backends,
- *                   matching mem_propose/mem_resolve.
+ *   - Fast path: deterministic rules (< 1ms).
+ *   - Fallback path: optional async `llmExtract` for natural/indirect speech.
+ *   - `direct`   -> `insertFact` or `provider.remember` (agent-rag preference).
+ *   - `proposal` -> `insertProposal` (deduped against live facts & pending proposals).
  */
 export async function captureMemoryFromTurn(
   store: MemoryStore,
   input: AutoCaptureInput,
   provider?: MemoryProvider | null,
+  options?: AutoCaptureOptions,
 ): Promise<AutoCaptureOutcome> {
-  const candidate = extractMemoryCandidate(input)
+  let candidate = extractMemoryCandidate(input)
+  if (candidate === null && options?.llmExtract != null && isEligibleForLlmExtract(input.text)) {
+    try {
+      const raw = await options.llmExtract(buildMemoryExtractionPrompt(input.text))
+      const extracted = parseLlmExtractionJson(raw)
+      candidate = extracted[0] ?? null
+    } catch {
+      return { action: 'skipped', reason: 'llm-extract-failed' }
+    }
+  }
   if (candidate === null) {
     return { action: 'skipped', reason: 'no-candidate' }
   }

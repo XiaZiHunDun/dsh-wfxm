@@ -5462,6 +5462,11 @@ await check('SY: a weekly「记住…提醒」still reaches the reminder rule', 
     && weekly.repeat === 'weekly'
 })
 
+await check('F27:「记住：周五下午别给我安排…」is a memory rule, not robbed by todo-add', () => {
+  const at = new Date('2026-12-16T02:00:00.000Z')
+  return matchDeskAction('记住：周五下午别给我安排需要深度思考的活，留着处理杂事', at) === null
+})
+
 await check('SW: an explicit memory request creates a task, not a todo', async () => {
   let decided = 0
   const submitted = []

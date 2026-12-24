@@ -97,7 +97,14 @@ const host = createWfxmHost({
     ? { indexTurn: (turn) => indexSessionTurn(memoryStore, turn) }
     : null,
   memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0'
-    ? { captureTurn: (turn) => captureMemoryFromTurn(memoryStore, turn, memoryProvider) }
+    ? {
+        captureTurn: (turn) => {
+          const llmExtract = decideRunner !== null && process.env.DSH_WFXM_MEMORY_LLM_EXTRACT !== '0'
+            ? (prompt) => decideRunner(prompt, 'mem-extract')
+            : null
+          return captureMemoryFromTurn(memoryStore, turn, memoryProvider, { llmExtract })
+        },
+      }
     : null,
   worker: { verify: { cwd: workspace } },
   // Default stays the deterministic rule foreground; `DSH_WFXM_FOREGROUND=orchestrator`
@@ -142,7 +149,7 @@ const host = createWfxmHost({
             // M2: front desk reads through the active provider (agent-rag
             // async adapter) or the synchronous local port.
             memory: memoryProvider.name === 'agent-rag'
-              ? createProviderMemoryReadPort(memoryProvider)
+              ? createProviderMemoryReadPort(memoryProvider, { sessionStore: memoryStore })
               : createMemoryReadPort(memoryStore),
           })
         },

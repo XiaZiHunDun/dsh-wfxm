@@ -129,6 +129,56 @@ try {
       && facts[0].value.includes('bun')
   })
 
+  await check('LLM fallback captures indirect speech into direct (>=0.85) or proposal (0.6-0.85) and skips chatter', async () => {
+    const remembered = []
+    const provider = {
+      name: 'agent-rag',
+      async recall() { return [] },
+      async remember(input) {
+        remembered.push(input)
+        return { written: true, recordId: 'rec-llm', reason: 'test' }
+      },
+      async context() { return { text: null, recordIds: [] } },
+      async feedback() { return { accepted: 0, reason: 'test' } },
+      async health() { return { provider: 'agent-rag', ok: true, reason: 'test', degraded: false } },
+      async listForgotten() { return { supported: true, items: [], reason: '' } },
+      async restore() { return { supported: true, restored: [], reason: '' } },
+      async expire() { return { supported: true, forgotten: [], reason: '' } },
+      async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+    }
+    const directOut = await captureMemoryFromTurn(
+      store,
+      { text: '前几年打球把左膝盖弄伤了，现在医生不让跑步，只能游泳或骑车', projectId: null },
+      provider,
+      {
+        llmExtract: async () => '{"candidates":[{"predicate":"health_knee","value":"左膝旧伤不能跑步，只能游泳或骑车","confidence":0.92}]}',
+      },
+    )
+    const propOut = await captureMemoryFromTurn(
+      store,
+      { text: '每次开会超过半小时我就走神，真是受不了', projectId: null },
+      provider,
+      {
+        llmExtract: async () => '{"candidates":[{"predicate":"meeting_duration","value":"开会超过半小时容易走神","confidence":0.75}]}',
+      },
+    )
+    let calledOnKnowledgeQuery = false
+    const skippedOut = await captureMemoryFromTurn(
+      store,
+      { text: '解释一下 TCP 三次握手为什么不能是两次', projectId: null },
+      provider,
+      {
+        llmExtract: async () => {
+          calledOnKnowledgeQuery = true
+          return '{"candidates":[]}'
+        },
+      },
+    )
+    return directOut.action === 'written' && remembered.length === 1
+      && propOut.action === 'proposed' && propOut.proposal?.predicate === 'meeting_duration'
+      && skippedOut.action === 'skipped' && !calledOnKnowledgeQuery
+  })
+
   store.close()
 } finally {
   rmSync(dir, { recursive: true, force: true })
