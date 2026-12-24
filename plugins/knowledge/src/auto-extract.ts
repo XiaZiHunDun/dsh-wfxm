@@ -17,6 +17,7 @@
 
 import { prepareFact, type FactKind, type FactScope, type MemoryFact } from './facts.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
+import type { MemoryProvider } from './memory-provider.js'
 import type { MemoryStore } from './store.js'
 
 export type CaptureTier = 'direct' | 'proposal'
@@ -216,17 +217,56 @@ export function extractMemoryCandidate(
 }
 
 /**
- * End-to-end auto-capture against `MemoryStore`:
- *   - `direct`   -> `insertFact` (supersedes differing live value on same key; skips exact duplicate)
- *   - `proposal` -> `insertProposal` (skips exact duplicate in live facts or pending proposals)
+ * End-to-end auto-capture:
+ *   - `direct`   -> `insertFact` (supersedes differing live value on same key; skips exact duplicate).
+ *                   When `provider` is the `agent-rag` backend and the candidate
+ *                   is a preference, the write goes through `provider.remember`
+ *                   instead (preferences are owned by agent-rag in that mode).
+ *   - `proposal` -> `insertProposal` (skips exact duplicate in live facts or pending proposals);
+ *                   proposals stay in the local store under both backends,
+ *                   matching mem_propose/mem_resolve.
  */
-export function captureMemoryFromTurn(
+export async function captureMemoryFromTurn(
   store: MemoryStore,
   input: AutoCaptureInput,
-): AutoCaptureOutcome {
+  provider?: MemoryProvider | null,
+): Promise<AutoCaptureOutcome> {
   const candidate = extractMemoryCandidate(input)
   if (candidate === null) {
     return { action: 'skipped', reason: 'no-candidate' }
+  }
+
+  // agent-rag mode: preference direct-writes belong to the provider's store.
+  if (
+    candidate.tier === 'direct'
+    && candidate.kind === 'preference'
+    && provider != null
+    && provider.name === 'agent-rag'
+  ) {
+    const title = `${candidate.subject}.${candidate.predicate}`
+    const existing = await provider.recall({
+      text: title,
+      projectId: null,
+      limit: 5,
+    })
+    if (existing.some((hit) => hit.text === candidate.value)) {
+      return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
+    }
+    const stored = await provider.remember({
+      scope: 'user',
+      kind: 'preference',
+      title,
+      text: candidate.value,
+      confidence: 0.95,
+    })
+    if (!stored.written) {
+      return { action: 'skipped', tier: 'direct', reason: `provider-rejected: ${stored.reason}` }
+    }
+    return {
+      action: 'written',
+      tier: 'direct',
+      reason: candidate.reason,
+    }
   }
 
   const now = input.now ?? new Date()

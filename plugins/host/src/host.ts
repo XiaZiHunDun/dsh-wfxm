@@ -2742,7 +2742,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       const userText = textOf(input.content)
       if (userText !== null && userText.trim() !== '') {
         try {
-          options.memoryCapture.captureTurn({
+          await options.memoryCapture.captureTurn({
             text: userText,
             projectId: result.project?.projectId ?? null,
           })

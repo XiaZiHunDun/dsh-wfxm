@@ -407,6 +407,9 @@ async function main() {
   // Filled in by the startup steps, closed by `shutdown`.
   let stores = null
   let telemetry = null
+  // docs/35 M5: patrol memoryHealth reads the same provider instance the
+  // executor/front desk use; assigned in the modules step.
+  let memoryProvider = null
   let host = null
   let channel = null
   let decideRunner = null
@@ -524,7 +527,7 @@ async function main() {
         // Slice BR: one provider for task recall; the same env selects local
         // (default, no agent-rag needed) or agent-rag. Misconfigured agent-rag
         // fails here instead of silently switching who owns preferences.
-        const memoryProvider = createMemoryProvider({ store: stores.memory, env: process.env })
+        memoryProvider = createMemoryProvider({ store: stores.memory, env: process.env })
         log('memory', { provider: memoryProvider.name })
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
@@ -1034,8 +1037,10 @@ async function main() {
             ? { indexTurn: (turn) => indexSessionTurn(stores.memory, turn) }
             : null,
           // docs/35 M3: tiered auto-capture (direct for explicit/correction, proposal for implicit).
+          // Follows the active provider: agent-rag preferences write through
+          // memoryProvider; proposals stay local, matching mem_propose.
           memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0' && stores?.memory != null
-            ? { captureTurn: (turn) => captureMemoryFromTurn(stores.memory, turn) }
+            ? { captureTurn: (turn) => captureMemoryFromTurn(stores.memory, turn, memoryProvider) }
             : null,
           // Slice R: time-only progress notices; `progress: null` disables them.
           progress: config.taskProgress

@@ -14,9 +14,9 @@ import {
 
 let pass = 0
 let fail = 0
-function check(name, fn) {
+async function check(name, fn) {
   try {
-    const ok = fn()
+    const ok = await fn()
     if (ok) {
       pass += 1
       console.log(`PASS  ${name}`)
@@ -37,8 +37,8 @@ try {
   const proj = store.upsertProject({ name: 'Alpha', rootPath: '/tmp/alpha' })
   const projId = proj.id
 
-  check('explicit declaration writes directly to global memory_facts', () => {
-    const out = captureMemoryFromTurn(store, { text: '记住我偏好 pnpm 管理依赖', projectId: projId })
+  await check('explicit declaration writes directly to global memory_facts', async () => {
+    const out = await captureMemoryFromTurn(store, { text: '记住我偏好 pnpm 管理依赖', projectId: projId })
     return out.action === 'written'
       && out.tier === 'direct'
       && out.fact?.scope === 'global'
@@ -46,13 +46,13 @@ try {
       && out.fact?.predicate === 'package_manager'
   })
 
-  check('duplicate explicit declaration is skipped cleanly', () => {
-    const out = captureMemoryFromTurn(store, { text: '记住我偏好 pnpm 管理依赖', projectId: null })
+  await check('duplicate explicit declaration is skipped cleanly', async () => {
+    const out = await captureMemoryFromTurn(store, { text: '记住我偏好 pnpm 管理依赖', projectId: null })
     return out.action === 'duplicate' && out.tier === 'direct'
   })
 
-  check('user correction supersedes previous live fact without deleting it', () => {
-    const out = captureMemoryFromTurn(store, { text: '别用 pnpm 了，改用 bun', projectId: null })
+  await check('user correction supersedes previous live fact without deleting it', async () => {
+    const out = await captureMemoryFromTurn(store, { text: '别用 pnpm 了，改用 bun', projectId: null })
     const live = store.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })
     return out.action === 'superseded'
       && out.tier === 'direct'
@@ -60,22 +60,22 @@ try {
       && live[0].value.includes('bun')
   })
 
-  check('implicit preference and dietary constraint file pending proposals', () => {
-    const out1 = captureMemoryFromTurn(store, { text: '我对海鲜过敏，聚餐要注意', projectId: null })
-    const out2 = captureMemoryFromTurn(store, { text: '我习惯回复简洁一点，不要长篇大论', projectId: projId })
+  await check('implicit preference and dietary constraint file pending proposals', async () => {
+    const out1 = await captureMemoryFromTurn(store, { text: '我对海鲜过敏，聚餐要注意', projectId: null })
+    const out2 = await captureMemoryFromTurn(store, { text: '我习惯回复简洁一点，不要长篇大论', projectId: projId })
     return out1.action === 'proposed' && out1.tier === 'proposal' && out1.proposal?.scope === 'global'
       && out2.action === 'proposed' && out2.tier === 'proposal' && out2.proposal?.scope === 'global'
       && out2.proposal?.projectId === null
   })
 
-  check('duplicate pending proposal is not filed twice', () => {
-    const out = captureMemoryFromTurn(store, { text: '我对海鲜过敏，聚餐要注意', projectId: null })
+  await check('duplicate pending proposal is not filed twice', async () => {
+    const out = await captureMemoryFromTurn(store, { text: '我对海鲜过敏，聚餐要注意', projectId: null })
     return out.action === 'duplicate' && out.tier === 'proposal'
   })
 
-  check('project convention requires active projectId and stays project-scoped proposal', () => {
+  await check('project convention requires active projectId and stays project-scoped proposal', async () => {
     const withoutProj = extractMemoryCandidate({ text: '本项目默认监听端口 8081', projectId: null })
-    const withProj = captureMemoryFromTurn(store, { text: '本项目默认监听端口 8081', projectId: projId })
+    const withProj = await captureMemoryFromTurn(store, { text: '本项目默认监听端口 8081', projectId: projId })
     return withoutProj === null
       && withProj.action === 'proposed'
       && withProj.proposal?.scope === 'project'
@@ -83,7 +83,7 @@ try {
       && withProj.proposal?.predicate === 'port'
   })
 
-  check('noise gate blocks questions, ephemeral commands, reminders, secrets, and long pastes', () => {
+  await check('noise gate blocks questions, ephemeral commands, reminders, secrets, and long pastes', async () => {
     const samples = [
       '我平时用什么包管理器？',
       '帮我查一下今天的天气',
@@ -94,6 +94,35 @@ try {
       '好的',
     ]
     return samples.every((text) => extractMemoryCandidate({ text, projectId: projId }) === null)
+  })
+
+  await check('agent-rag provider mode: direct preference writes go through provider.remember', async () => {
+    const remembered = []
+    const provider = {
+      name: 'agent-rag',
+      async recall() { return [] },
+      async remember(input) {
+        remembered.push(input)
+        return { written: true, recordId: 'rec-1', reason: 'test' }
+      },
+      async context() { return { text: null, recordIds: [] } },
+      async feedback() { return { accepted: 0, reason: 'test' } },
+      async health() { return { provider: 'agent-rag', ok: true, reason: 'test', degraded: false } },
+      async listForgotten() { return { supported: true, items: [], reason: '' } },
+      async restore() { return { supported: true, restored: [], reason: '' } },
+      async expire() { return { supported: true, forgotten: [], reason: '' } },
+      async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+    }
+    const out = await captureMemoryFromTurn(store, { text: '以后统一用 bun 管理依赖', projectId: null }, provider)
+    const facts = store.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })
+    return out.action === 'written'
+      && out.tier === 'direct'
+      && remembered.length === 1
+      && remembered[0].scope === 'user'
+      && remembered[0].kind === 'preference'
+      && remembered[0].title === 'owner.package_manager'
+      && facts.length === 1
+      && facts[0].value.includes('bun')
   })
 
   store.close()
