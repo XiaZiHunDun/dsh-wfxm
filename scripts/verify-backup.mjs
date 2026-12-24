@@ -84,11 +84,16 @@ mkdirSync(join(dataDir, 'snapshots'), { recursive: true })
 writeFileSync(join(dataDir, 'snapshots', 'blob-1.txt'), 'snapshot payload\n')
 mkdirSync(join(dataDir, 'media', '2026-12-03'), { recursive: true })
 writeFileSync(join(dataDir, 'media', '2026-12-03', 'generated.png'), 'media payload\n')
+const agentRagDataDir = join(dataDir, 'agent-rag-data')
+mkdirSync(agentRagDataDir, { recursive: true })
+writeFileSync(join(agentRagDataDir, 'memory.json'), '{"records":[]}\n')
 
 let archivePath = null
 
 check('backup：产生归档 + sha256 + manifest，restic 未配置时明说跳过', () => {
-  const result = node([scripts.backup, '--data-dir', dataDir, '--out', outDir])
+  const result = node([scripts.backup, '--data-dir', dataDir, '--out', outDir], {
+    env: { DSH_WFXM_AGENT_RAG_DATA_DIR: agentRagDataDir },
+  })
   assert(result.code === 0, result.output)
   const archives = readdirSync(outDir).filter((name) => name.endsWith('.tar.gz'))
   assert(archives.length === 1, `archives=${archives.join(',')}`)
@@ -118,6 +123,7 @@ check('restore-drill：还原到干净目录，integrity/计数一致，八步�
   assert(result.output.includes('startup 8/8 ok on restored data'), result.output)
   assert(existsSync(join(into, 'snapshots', 'blob-1.txt')), 'snapshot component not restored')
   assert(existsSync(join(into, 'media', '2026-12-03', 'generated.png')), 'media component not restored')
+  assert(existsSync(join(into, 'agent-rag-data', 'memory.json')), 'agent-rag-data component not restored')
   assert(existsSync(join(into, 'manifest.json')), 'manifest not restored')
   assert(!existsSync(join(into, 'must-not-be-used.sqlite')), 'inherited DSH_WFXM_DB was used')
   assert(!existsSync(join(into, 'must-not-be-used-workspace')), 'inherited DSH_WFXM_WORKDIR was used')

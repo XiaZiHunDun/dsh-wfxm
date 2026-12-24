@@ -66,6 +66,7 @@ export class WfxmConfigError extends Error {
  */
 const ENV_MAP = [
   ['runtime.dataDir', 'DSH_WFXM_DATA_DIR'],
+  ['runtime.auditDb', 'DSH_WFXM_AUDIT_DB'],
   ['runtime.dshHome', 'DSH_HOME'],
   ['runtime.nodeBin', 'DSH_WFXM_NODE_BIN'],
   ['runtime.dshBin', 'DSH_WFXM_DSH_BIN'],
@@ -692,7 +693,7 @@ export function resolveWfxmConfig(fileConfig = {}, { env = process.env, repoRoot
     sources[field] = 'env-legacy'
   }
 
-  for (const field of ['runtime.dataDir', 'runtime.dshHome', 'runtime.nodeBin', 'feishu.configPath', 'feishu.credentialsPath']) {
+  for (const field of ['runtime.dataDir', 'runtime.auditDb', 'runtime.dshHome', 'runtime.nodeBin', 'feishu.configPath', 'feishu.credentialsPath']) {
     const value = getPath(config, field)
     if (typeof value === 'string' && value !== '') setPath(config, field, expandHome(value, env))
   }
@@ -746,7 +747,7 @@ export function renderWfxmEnv(config, { sources = {} } = {}) {
 /* -------------------------------------------------------------- serialize */
 
 const YAML_SHAPE = {
-  runtime: ['dataDir', 'dshHome', 'nodeBin', 'dshBin', 'channel', 'foreground'],
+  runtime: ['dataDir', 'auditDb', 'dshHome', 'nodeBin', 'dshBin', 'channel', 'foreground'],
   feishu: ['appId', 'secretRef', 'domain', 'configPath', 'credentialsPath'],
   models: {
     frontdesk: ROLE_KEYS,
@@ -831,6 +832,7 @@ export function configFromEnv(env, { fileConfig = {} } = {}) {
     setPath(config, path, value)
   }
   assign('runtime.dataDir', pickEnv(env, 'DSH_WFXM_DATA_DIR'))
+  assign('runtime.auditDb', pickEnv(env, 'DSH_WFXM_AUDIT_DB'))
   assign('runtime.dshHome', pickEnv(env, 'DSH_HOME'))
   assign('runtime.nodeBin', pickEnv(env, 'DSH_WFXM_NODE_BIN'))
   assign('runtime.dshBin', pickEnv(env, 'DSH_WFXM_DSH_BIN'))

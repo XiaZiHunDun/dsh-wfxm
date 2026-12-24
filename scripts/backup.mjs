@@ -4,8 +4,8 @@
  * with a sha256 sidecar and a row-count manifest the restore drill can compare.
  *
  *   node scripts/backup.mjs [--data-dir <dataDir>] [--out <backupDir>]
- *                           [--config-dir /etc/dsh-wfxm] [--restic-repo <repo>]
- *                           [--keep 7] [--no-prune]
+ *                           [--config-dir /etc/dsh-wfxm] [--agent-rag-data-dir <dir>]
+ *                           [--restic-repo <repo>] [--keep 7] [--no-prune]
  *
  * restic is optional: configured → real `restic backup` with the same tag;
  * absent → clear "skipped", never a silent success.
@@ -77,6 +77,10 @@ function defaultConfigDir() {
 }
 
 const configDir = option('config-dir', defaultConfigDir())
+const agentRagDataDir = option(
+  'agent-rag-data-dir',
+  process.env.DSH_WFXM_AGENT_RAG_DATA_DIR ?? null,
+)
 const resticRepo = option('restic-repo', process.env.DSH_WFXM_RESTIC_REPO ?? null)
 const keepRaw = option('keep', process.env.DSH_WFXM_BACKUP_KEEP ?? '7')
 const noPrune = args.includes('--no-prune')
@@ -142,12 +146,27 @@ try {
       cpSync(configDir, join(staging, 'config'), { recursive: true, dereference: false })
       components.push('config')
     }
+    if (agentRagDataDir !== null && existsSync(agentRagDataDir)) {
+      cpSync(agentRagDataDir, join(staging, 'agent-rag-data'), { recursive: true, dereference: false })
+      components.push('agent-rag-data')
+    }
 
     // 3. Manifest: what restore-drill compares against.
     writeFileSync(
       join(staging, 'manifest.json'),
       `${JSON.stringify(
-        { tag, createdAt: new Date().toISOString(), source: { dataDir, dbPath }, counts, components, node: process.version },
+        {
+          tag,
+          createdAt: new Date().toISOString(),
+          source: {
+            dataDir,
+            dbPath,
+            ...agentRagDataDir === null ? {} : { agentRagDataDir },
+          },
+          counts,
+          components,
+          node: process.version,
+        },
         null,
         2,
       )}\n`,

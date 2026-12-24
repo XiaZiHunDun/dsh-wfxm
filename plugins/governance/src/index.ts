@@ -130,7 +130,12 @@ interface ToolCallLike {
 }
 
 export function auditDbPath(): string {
-  if (process.env.DSH_WFXM_AUDIT_DB) return process.env.DSH_WFXM_AUDIT_DB
+  const audit = process.env.DSH_WFXM_AUDIT_DB?.trim()
+  if (audit !== undefined && audit !== '') return audit
+  const db = process.env.DSH_WFXM_DB?.trim()
+  if (db !== undefined && db !== '') return db
+  const dataDir = process.env.DSH_WFXM_DATA_DIR?.trim()
+  if (dataDir !== undefined && dataDir !== '') return join(dataDir, 'ops.sqlite')
   const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   return join(dshHome, 'ops.sqlite')
 }

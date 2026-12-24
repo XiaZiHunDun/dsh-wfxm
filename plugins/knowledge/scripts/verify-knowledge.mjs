@@ -22,6 +22,7 @@ import {
   prepareFact,
   projectMemoryContext,
   registerMemoryTools,
+  memoryDbPath,
 } from '../lib/index.js'
 // Cross-module acceptance only: the real port must satisfy ①'s resolver (11 §5.3.1).
 import { resolveProject } from '@dsh-wfxm/gateway'
@@ -60,6 +61,28 @@ const envFact = (overrides = {}) => ({
   source: 'observed',
   evidence: { probe: 'package-manager', value: 'pnpm' },
   ...overrides,
+})
+
+await check('memoryDbPath follows AUDIT_DB → DSH_WFXM_DB → DATA_DIR → DSH_HOME', () => {
+  const keys = ['DSH_WFXM_AUDIT_DB', 'DSH_WFXM_DB', 'DSH_WFXM_DATA_DIR', 'DSH_HOME']
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
+  try {
+    for (const key of keys) delete process.env[key]
+    process.env.DSH_WFXM_AUDIT_DB = '/tmp/audit.sqlite'
+    assert.equal(memoryDbPath(), '/tmp/audit.sqlite')
+    delete process.env.DSH_WFXM_AUDIT_DB
+    process.env.DSH_WFXM_DB = '/tmp/biz.sqlite'
+    assert.equal(memoryDbPath(), '/tmp/biz.sqlite')
+    delete process.env.DSH_WFXM_DB
+    process.env.DSH_WFXM_DATA_DIR = '/tmp/wfxm-data'
+    assert.equal(memoryDbPath(), join('/tmp/wfxm-data', 'ops.sqlite'))
+    return true
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
 })
 
 await check('migration creates projects, memory_facts, memory_edges', () => {
@@ -500,6 +523,38 @@ await check('mem_remember preference dedups against provider recall (F23 double-
     && second.written === true
     && second.reason === 'already-recorded (dedup)'
     && stored.length === 1
+})
+
+await check('mem_remember preference uses project scope in agent-rag', async () => {
+  const local = createMemoryStore(join(dir, 'pref-project.sqlite'))
+  const remembers = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembers.push(input)
+      return { written: true, recordId: 'rag-proj-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+  const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const result = await tools.get('mem_remember').execute({
+    subject: 'demo',
+    predicate: 'port',
+    value: '8787',
+    kind: 'preference',
+    source: 'user-confirmed',
+    scope: 'project',
+    projectId: 'dsh-wfxm',
+  })
+  local.close()
+  return result.written === true
+    && remembers.length === 1
+    && remembers[0].scope === 'project'
+    && remembers[0].projectId === 'dsh-wfxm'
 })
 
 await check('mem_remember writes a verified path fact', async () => {

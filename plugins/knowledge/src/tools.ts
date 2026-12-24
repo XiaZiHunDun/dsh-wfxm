@@ -132,10 +132,30 @@ export interface MemoryToolsDeps {
 }
 
 /** Same ops database as governance/svcops (single `ops.sqlite`, docs/15 §二). */
+/** Aligns with docs/15 §二：AUDIT_DB → DSH_WFXM_DB → DATA_DIR/ops.sqlite → DSH_HOME/ops.sqlite. */
 export function memoryDbPath(): string {
-  if (process.env.DSH_WFXM_AUDIT_DB) return process.env.DSH_WFXM_AUDIT_DB
+  const audit = process.env.DSH_WFXM_AUDIT_DB?.trim()
+  if (audit !== undefined && audit !== '') return audit
+  const db = process.env.DSH_WFXM_DB?.trim()
+  if (db !== undefined && db !== '') return db
+  const dataDir = process.env.DSH_WFXM_DATA_DIR?.trim()
+  if (dataDir !== undefined && dataDir !== '') return join(dataDir, 'ops.sqlite')
   const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   return join(dshHome, 'ops.sqlite')
+}
+
+function agentRagPreferenceTarget(args: Record<string, unknown>): {
+  scope: 'user' | 'project'
+  projectId: string | null
+} {
+  const wantProject = args.scope === 'project'
+  const fromArgs = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+  const fromEnv = process.env.DSH_WFXM_PROJECT_ID?.trim() ?? ''
+  const projectId = wantProject ? (fromArgs !== '' ? fromArgs : fromEnv) : null
+  if (wantProject && (projectId === null || projectId === '')) {
+    throw new MemoryError('missing-project', 'scope=project requires projectId')
+  }
+  return { scope: wantProject ? 'project' : 'user', projectId: wantProject ? projectId : null }
 }
 
 const FACT_SCHEMA = {
@@ -603,8 +623,13 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         // F23 (docs/35 L2): the same explicit "记住 X" reaches this tool once
         // via the front desk task AND once via host auto-capture; without a
         // pre-check two identical records land in agent-rag. Recall-first dedup.
+        const { scope, projectId } = agentRagPreferenceTarget(args as Record<string, unknown>)
         const title = `${args.subject}.${args.predicate}`
-        const existing = await provider.recall({ text: title, projectId: null, limit: 5 })
+        const existing = await provider.recall({
+          text: title,
+          projectId,
+          limit: 5,
+        })
         const dup = existing.find((hit) => hit.title === title && hit.text === args.value)
         if (dup !== undefined) {
           return {
@@ -617,7 +642,8 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
           }
         }
         const stored = await provider.remember({
-          scope: 'user',
+          scope,
+          ...projectId === null ? {} : { projectId },
           kind: 'preference',
           title: `${args.subject}.${args.predicate}`,
           text: args.value,
