@@ -126,6 +126,8 @@ const SUITES = [
   { name: 'upgrade-drill', file: 'scripts/verify-upgrade-drill.mjs', ci: false, manual: true },
   // S-AO: 真机 L3 回归（需 lark-cli 用户授权、生产库与网络），manual-only。
   { name: 'l3-live', file: 'scripts/l3-live.mjs', ci: false, manual: true },
+  { name: 'pmem-feishu-p2p', file: 'scripts/verify-pmem-feishu-p2p.mjs', ci: true },
+  { name: 'pmem-feishu-live', file: 'scripts/fixtures/pmem-feishu-p2p.mjs', ci: false, manual: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },
   { name: 'live', file: 'scripts/verify-live.mjs', ci: false, env: {

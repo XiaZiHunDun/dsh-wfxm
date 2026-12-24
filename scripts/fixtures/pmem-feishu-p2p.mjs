@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/**
+ * Feishu p2p P-MEM smoke (docs/35 §8.10): send as owner → inbox → route → outbox.
+ *
+ * Manual only: needs `lark-cli` user auth, the running deployment and production DB.
+ *
+ *   node scripts/fixtures/pmem-feishu-p2p.mjs \\
+ *     --chat-id oc_fbe1335bb4d26ea1803f9f7e5339cf7c \\
+ *     --env-file /path/to/serve.env
+ *
+ * Defaults: project A `dsh-wfxm`, expected root `/home/ailearn/projects/dsh-wfxm`,
+ * cross-project probe names agent-rag port; leak check for `8787`.
+ */
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import { buildPmemFeishuSteps } from '../lib/pmem-feishu-p2p.mjs'
+import { parseSendOutput } from '../l3-live-lib.mjs'
+
+const fixtureRoot = dirname(fileURLToPath(import.meta.url))
+
+const args = process.argv.slice(2)
+const option = (name, fallback) => {
+  const index = args.indexOf(`--${name}`)
+  return index === -1 ? fallback : args[index + 1]
+}
+const flag = (name) => args.includes(`--${name}`)
+
+if (flag('help')) {
+  console.log([
+    'usage: node scripts/fixtures/pmem-feishu-p2p.mjs --chat-id <oc_…> [--env-file serve.env]',
+    '       [--db <ops.sqlite>] [--project-a dsh-wfxm] [--project-b agent-rag]',
+    '       [--expected-root <path>] [--leak-port 8787] [--timeout 120] [--gap 2500] [--json]',
+  ].join('\n'))
+  process.exit(0)
+}
+
+function fail(message) {
+  console.error(`pmem-feishu-p2p: ${message}`)
+  process.exit(2)
+}
+
+function loadEnvFile(path) {
+  const env = { ...process.env }
+  delete env.LD_LIBRARY_PATH
+  if (path === '') return env
+  if (!existsSync(path)) fail(`env 文件不存在：${path}`)
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    let value = trimmed.slice(eq + 1).trim()
+    if (value.length >= 2
+      && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1)
+    }
+    env[key] = value
+  }
+  return env
+}
+
+const envFile = option('env-file', process.env.DSH_WFXM_ENV_FILE ?? '')
+const env = loadEnvFile(envFile)
+const chatId = option('chat-id', process.env.DSH_WFXM_PMEM_CHAT_ID ?? '')
+const projectA = option('project-a', 'dsh-wfxm')
+const projectB = option('project-b', 'agent-rag')
+const expectedRoot = option('expected-root', '/home/ailearn/projects/dsh-wfxm')
+const leakPort = option('leak-port', '8787')
+const gapMs = Number(option('gap', '2500'))
+const timeoutMs = Number(option('timeout', '120')) * 1000
+const jsonOutput = flag('json')
+
+const dataDir = option('data-dir', env.DSH_WFXM_DATA_DIR ?? '')
+const dbPath = resolve(option('db', env.DSH_WFXM_DB ?? (dataDir === '' ? '' : join(dataDir, 'ops.sqlite'))))
+if (chatId === '') fail('缺少 --chat-id（或 DSH_WFXM_PMEM_CHAT_ID）')
+if (!existsSync(dbPath)) fail(`数据库不存在：${dbPath}`)
+
+const steps = buildPmemFeishuSteps({
+  projectA,
+  projectB,
+  expectedRoot,
+  leakPort,
+})
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+async function waitFor(read, timeout) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const value = read()
+    if (value !== null && value !== undefined) return value
+    await sleep(800)
+  }
+  return null
+}
+
+function send(text) {
+  const stdout = execFileSync('lark-cli', [
+    'im', '+messages-send', '--as', 'user', '--chat-id', chatId, '--text', text, '--format', 'json',
+  ], { encoding: 'utf8', timeout: 45_000, env: { ...env, LD_LIBRARY_PATH: undefined } })
+  return parseSendOutput(stdout)
+}
+
+const db = new DatabaseSync(dbPath, { readOnly: true })
+const inboxStmt = db.prepare(
+  "select id, msg_id, thread_id from inbox where json_extract(content_json, '$.externalMsgId') = ? order by received_at desc limit 1",
+)
+const routeStmt = db.prepare(
+  'select action, reason, thread_id, prompt_version from route_decisions where trigger_id = ? order by created_at desc limit 1',
+)
+const receiptStmt = db.prepare(
+  'select payload_json from outbox where reply_to_msg_id = ? or (thread_id = ? and created_at >= ?) order by created_at asc limit 8',
+)
+const liveStmt = db.prepare(
+  "select id from tasks where status in ('queued','running','waiting_input','waiting_approval')",
+)
+
+async function waitIdle() {
+  const deadline = Date.now() + 180_000
+  while (Date.now() < deadline) {
+    if (liveStmt.all().length === 0) return true
+    await sleep(2000)
+  }
+  return false
+}
+
+const results = []
+const sinceMark = new Date().toISOString()
+
+for (const step of steps) {
+  if (!(await waitIdle())) {
+    results.push({ id: step.id, ok: false, detail: 'thread-busy: prior task still live' })
+    break
+  }
+  await sleep(gapMs)
+  const startedAt = new Date().toISOString()
+  let sent
+  try {
+    sent = send(step.text)
+  } catch (error) {
+    results.push({ id: step.id, ok: false, detail: `send failed: ${error instanceof Error ? error.message : String(error)}` })
+    break
+  }
+  if (!sent.ok) {
+    results.push({ id: step.id, ok: false, detail: `send failed: ${sent.error}` })
+    break
+  }
+
+  const inbox = await waitFor(() => inboxStmt.get(sent.messageId) ?? null, timeoutMs)
+  if (inbox === null) {
+    results.push({ id: step.id, ok: false, detail: `no inbox for ${sent.messageId}` })
+    continue
+  }
+  const route = await waitFor(() => routeStmt.get(inbox.id) ?? null, timeoutMs)
+  const receipts = []
+  if (route !== null) {
+    await waitFor(() => {
+      const rows = receiptStmt.all(sent.messageId, route.thread_id ?? inbox.thread_id, startedAt)
+      const texts = rows.map((row) => {
+        try {
+          const payload = JSON.parse(row.payload_json)
+          return typeof payload.text === 'string' ? payload.text : ''
+        } catch {
+          return ''
+        }
+      }).filter((t) => t !== '')
+      if (texts.length > 0) receipts.push(...texts)
+      return texts.length > 0 ? texts : null
+    }, timeoutMs)
+  }
+  await waitIdle()
+  const verdict = step.judge({ receipts, route, inbox })
+  results.push({
+    id: step.id,
+    input: step.text,
+    ...verdict,
+    action: route?.action,
+    messageId: sent.messageId,
+  })
+}
+
+db.close()
+
+const passed = results.filter((r) => r.ok).length
+const failed = results.length - passed
+
+if (jsonOutput) {
+  console.log(JSON.stringify({
+    ok: failed === 0,
+    chatId,
+    dbPath,
+    fixture: join(fixtureRoot, 'pmem-feishu-p2p.mjs'),
+    since: sinceMark,
+    passed,
+    failed,
+    results,
+  }, null, 2))
+} else {
+  for (const row of results) {
+    console.log(`${row.ok ? 'PASS' : 'FAIL'}  ${row.id}  ${row.detail ?? ''}`)
+  }
+  console.log(`\npmem-feishu-p2p: ${passed} passed, ${failed} failed (since ${sinceMark})`)
+}
+
+process.exit(failed > 0 ? 1 : 0)
