@@ -222,6 +222,8 @@ export interface AppendRouteDecisionInput {
   promptVersion?: string | null
   projectId?: string | null
   projectMatchedBy?: ProjectMatchedBy | null
+  memoryProjectId?: string | null
+  memoryProjectMatchedBy?: ProjectMatchedBy | null
   /** Slice CD (P1-3): evidence refs cited by a spoken answer. */
   evidenceRefs?: string[]
 }
@@ -327,7 +329,11 @@ export interface GatewayStore {
    * `message` rows and delivered `say` rows count; controls, card actions and
    * other outbox topics are not conversation. Text is redacted (① boundary).
    */
-  threadHistory(threadId: string, limit?: number): ThreadHistoryEntry[]
+  threadHistory(
+    threadId: string,
+    limit?: number,
+    filter?: { memoryProjectId?: string | null },
+  ): ThreadHistoryEntry[]
   updateInboxStatus(id: string, status: InboxStatus, errorCode?: string | null): InboxItem
 
   createActor(input?: CreateActorInput): Actor
@@ -390,6 +396,7 @@ export interface GatewayStore {
    * session route row.
    */
   setThreadProject(threadId: string, projectId: string | null): boolean
+  setThreadMemoryProject(threadId: string, projectId: string | null): boolean
   listThreads(filter?: ThreadFilter): ThreadRecord[]
   /** True once ⑤ has created the `v_task_anchors` view (15 §9.5). */
   hasTaskAnchorView(): boolean
@@ -473,6 +480,7 @@ interface ThreadRow {
   topic_id: string | null
   root_msg_id: string | null
   project_id: string | null
+  memory_project_id: string | null
   /** S-BT: `p2p` / `group` / null（渠道没给）。 */
   chat_type: string | null
   created_at: string
@@ -491,6 +499,8 @@ interface DecisionRow {
   created_at: string
   project_id: string | null
   project_matched_by: string | null
+  memory_project_id: string | null
+  memory_project_matched_by: string | null
   evidence_refs: string | null
 }
 
@@ -640,6 +650,7 @@ function toThread(row: ThreadRow): ThreadRecord {
     topicId: row.topic_id,
     rootMsgId: row.root_msg_id,
     projectId: row.project_id,
+    memoryProjectId: row.memory_project_id ?? null,
     chatType: row.chat_type ?? null,
     createdAt: row.created_at,
     lastMsgAt: row.last_msg_at,
@@ -659,6 +670,8 @@ function toDecision(row: DecisionRow): RouteDecision {
     createdAt: row.created_at,
     projectId: row.project_id ?? null,
     projectMatchedBy: (row.project_matched_by ?? null) as RouteDecision['projectMatchedBy'],
+    memoryProjectId: row.memory_project_id ?? null,
+    memoryProjectMatchedBy: (row.memory_project_matched_by ?? null) as RouteDecision['memoryProjectMatchedBy'],
     evidenceRefs: parseEvidenceRefs(row.evidence_refs),
   }
 }
@@ -876,8 +889,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   const insertDecision = db.prepare(`
     INSERT INTO route_decisions(
       id, trigger_id, action, target_task_id, thread_id, reason, confidence, prompt_version,
-      created_at, project_id, project_matched_by, evidence_refs
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at, project_id, project_matched_by, memory_project_id, memory_project_matched_by,
+      evidence_refs
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const listDecisionsAll = db.prepare(
     'SELECT * FROM route_decisions ORDER BY created_at ASC, rowid ASC',
@@ -919,8 +933,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   `)
   const insertThread = db.prepare(`
     INSERT INTO threads(
-      id, channel_id, chat_id, kind, topic_id, root_msg_id, project_id, chat_type, created_at, last_msg_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, channel_id, chat_id, kind, topic_id, root_msg_id, project_id, memory_project_id,
+      chat_type, created_at, last_msg_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const touchThread = db.prepare('UPDATE threads SET last_msg_at = ? WHERE id = ?')
   const rememberThreadChatType = db.prepare('UPDATE threads SET chat_type = ? WHERE id = ?')
@@ -932,6 +947,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
   const selectPendingAck = db.prepare('SELECT * FROM thread_ack_state WHERE thread_id = ?')
   const deletePendingAck = db.prepare('DELETE FROM thread_ack_state WHERE thread_id = ?')
   const updateThreadProject = db.prepare('UPDATE threads SET project_id = ? WHERE id = ?')
+  const updateThreadMemoryProject = db.prepare('UPDATE threads SET memory_project_id = ? WHERE id = ?')
   const listThreadsAll = db.prepare(
     'SELECT * FROM threads ORDER BY last_msg_at ASC, rowid ASC',
   )
@@ -1002,7 +1018,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     'SELECT * FROM outbox WHERE status = ? ORDER BY created_at ASC, rowid ASC',
   )
   const listHistoryInbox = db.prepare(`
-    SELECT content_json, received_at FROM inbox
+    SELECT id, content_json, received_at FROM inbox
      WHERE thread_id = ? AND kind = 'message' AND status NOT IN ('failed', 'rejected')
      ORDER BY received_at DESC, rowid DESC LIMIT ?
   `)
@@ -1185,18 +1201,22 @@ export function createGatewayStore(dbPath: string): GatewayStore {
       return limit === undefined ? items : items.slice(0, limit)
     },
 
-    threadHistory(threadId, limit = 12) {
+    threadHistory(threadId, limit = 12, filter) {
       const n = Number.isInteger(limit) ? Math.max(1, Math.min(50, limit)) : 12
-      const entries: ThreadHistoryEntry[] = []
-      const inbound = listHistoryInbox.all(threadId, n) as Array<{
+      const scopeFilter = filter?.memoryProjectId
+      const fetchN = scopeFilter === undefined ? n : Math.min(50, n * 4)
+      type RawTurn = ThreadHistoryEntry & { inboxId?: string }
+      const raw: RawTurn[] = []
+      const inbound = listHistoryInbox.all(threadId, fetchN) as Array<{
+        id: string
         content_json: string
         received_at: string
       }>
       for (const row of inbound) {
         const text = inboundText(parseJson(row.content_json))
-        if (text !== null) entries.push({ role: 'user', text, at: row.received_at })
+        if (text !== null) raw.push({ role: 'user', text, at: row.received_at, inboxId: row.id })
       }
-      const outbound = listHistoryOutbox.all(threadId, n) as Array<{
+      const outbound = listHistoryOutbox.all(threadId, fetchN) as Array<{
         payload_json: string
         at: string
       }>
@@ -1205,12 +1225,28 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue
         const text = (payload as Record<string, Json>).text
         if (typeof text === 'string' && text.trim() !== '') {
-          entries.push({ role: 'assistant', text: text.trim(), at: row.at })
+          raw.push({ role: 'assistant', text: text.trim(), at: row.at })
         }
       }
-      return entries
-        .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1))
-        .slice(-n)
+      raw.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1))
+      if (scopeFilter === undefined) return raw.slice(-n).map(({ role, text, at }) => ({ role, text, at }))
+
+      const scoped: ThreadHistoryEntry[] = []
+      let turnMemoryScope: string | null = null
+      for (const entry of raw) {
+        if (entry.role === 'user' && entry.inboxId !== undefined) {
+          const decision = findDecisionByTrigger.get(entry.inboxId) as DecisionRow | undefined
+          turnMemoryScope = decision === undefined
+            ? null
+            : (decision.memory_project_id ?? decision.project_id)
+        }
+        const matches = scopeFilter === null
+          ? turnMemoryScope === null
+          : turnMemoryScope === scopeFilter
+        if (!matches) continue
+        scoped.push({ role: entry.role, text: entry.text, at: entry.at })
+      }
+      return scoped.slice(-n)
     },
 
     lastInboundExternalMsgId(threadId) {
@@ -1522,6 +1558,9 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         projectId: optionalText(input.projectId, 'projectId'),
         projectMatchedBy: optionalText(input.projectMatchedBy, 'projectMatchedBy') as
           RouteDecision['projectMatchedBy'],
+        memoryProjectId: optionalText(input.memoryProjectId, 'memoryProjectId'),
+        memoryProjectMatchedBy: optionalText(input.memoryProjectMatchedBy, 'memoryProjectMatchedBy') as
+          RouteDecision['memoryProjectMatchedBy'],
         evidenceRefs: Array.isArray(input.evidenceRefs)
           ? input.evidenceRefs.filter((ref) => typeof ref === 'string')
           : [],
@@ -1538,6 +1577,8 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         decision.createdAt,
         decision.projectId,
         decision.projectMatchedBy,
+        decision.memoryProjectId,
+        decision.memoryProjectMatchedBy,
         decision.evidenceRefs.length === 0 ? null : JSON.stringify(decision.evidenceRefs),
       )
       return decision
@@ -1625,6 +1666,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
         topicId,
         rootMsgId,
         projectId,
+        memoryProjectId: null,
         chatType,
         createdAt: nowIso,
         lastMsgAt: nowIso,
@@ -1638,6 +1680,7 @@ export function createGatewayStore(dbPath: string): GatewayStore {
           thread.topicId,
           thread.rootMsgId,
           thread.projectId,
+          thread.memoryProjectId,
           thread.chatType,
           thread.createdAt,
           thread.lastMsgAt,
@@ -1667,6 +1710,11 @@ export function createGatewayStore(dbPath: string): GatewayStore {
     setThreadProject(threadId, projectId) {
       const id = requiredText(threadId, 'threadId')
       return updateThreadProject.run(optionalText(projectId, 'projectId'), id).changes > 0
+    },
+
+    setThreadMemoryProject(threadId, projectId) {
+      const id = requiredText(threadId, 'threadId')
+      return updateThreadMemoryProject.run(optionalText(projectId, 'projectId'), id).changes > 0
     },
 
     listThreads(filter) {

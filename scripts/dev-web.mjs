@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import { createGrantStore } from '@dsh-wfxm/governance'
 import { createWfxmHost } from '@dsh-wfxm/host'
-import { captureMemoryFromTurn, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { captureMemoryFromTurn, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProjectLookupPort, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
 import { createFrontDeskTaskPort } from '@dsh-wfxm/tasks'
@@ -85,6 +85,7 @@ const grants = createGrantStore(join(root, 'grants.sqlite'))
 // second connection to the same dbPath (host builds its own stores inside).
 const memoryStore = createMemoryStore(dbPath)
 const memoryProvider = createMemoryProvider({ store: memoryStore, env: process.env })
+const projectPort = createProjectLookupPort(memoryStore)
 console.log(`[memory] provider=${memoryProvider.name}`)
 
 const host = createWfxmHost({
@@ -92,6 +93,7 @@ const host = createWfxmHost({
   executor,
   transport,
   grants,
+  project: projectPort,
   // D-1 + M3: same best-effort wiring as serve.mjs.
   sessionIndex: process.env.DSH_WFXM_SESSION_INDEX === '1'
     ? { indexTurn: (turn) => indexSessionTurn(memoryStore, turn) }

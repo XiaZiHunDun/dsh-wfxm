@@ -104,11 +104,13 @@ await check('migration creates the module-① tables plus the B1 threads anchor'
   db.close()
   return ['inbox', 'actors', 'channel_bindings', 'session_routes', 'route_decisions', 'outbox', 'threads', 'pairing_codes', 'incidents', 'frontdesk_context', 'thread_ack_state']
     .every((table) => names.includes(table))
-    && version.version === 14
+    && version.version === 15
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && decisionColumns.includes('evidence_refs')
+    && decisionColumns.includes('memory_project_id')
     && threadColumns.includes('chat_type')
+    && threadColumns.includes('memory_project_id')
     && objects.includes('ux_inbox_dedup')
     && objects.includes('ux_binding_live')
     && objects.includes('route_decisions_no_update')
@@ -170,8 +172,9 @@ await check('a v1 database upgrades to the current schema: threads, dedupe, chat
   reopened.close()
   return hasThreads
     && hasDedupe
-    && version.version === 14
+    && version.version === 15
     && threadsColumns.includes('chat_type')
+    && threadsColumns.includes('memory_project_id')
     && routeColumns.includes('chat_id')
     && !routeColumns.includes('thread_id')
     && migrated !== null
@@ -2603,6 +2606,7 @@ await check('正文点名项目（「alpha 那个…」）压过粘性并更新�
   // 仍被粘性带走；现在已知项目名出现在正文即视为 explicit。
   const mentionThread = anchorStore.resolveThread({ channelId: 'cli_anc', chatId: 'chat_mention' })
   anchorStore.setThreadProject(mentionThread.id, 'proj_beta')
+  anchorStore.setThreadMemoryProject(mentionThread.id, 'proj_beta')
   anchorStore.setSessionRoute({
     channelId: 'cli_anc',
     chatId: 'chat_mention',
@@ -2621,9 +2625,30 @@ await check('正文点名项目（「alpha 那个…」）压过粘性并更新�
   return result.project.projectId === 'proj_alpha'
     && result.project.matchedBy === 'explicit'
     && result.project.name === 'alpha'
+    && result.project.memoryProjectId === 'proj_beta'
+    && result.project.memoryMatchedBy === 'sticky'
     && anchorStore.getThread(mentionThread.id).projectId === 'proj_alpha'
+    && anchorStore.getThread(mentionThread.id).memoryProjectId === 'proj_beta'
     && route !== null
     && route.projectId === 'proj_alpha'
+})
+
+await check('点名切路由但不放宽记忆作用域（beta 下问 alpha 库）', async () => {
+  const thread = anchorStore.resolveThread({ channelId: 'cli_anc', chatId: 'chat_mem_iso' })
+  anchorStore.setThreadProject(thread.id, 'proj_beta')
+  anchorStore.setThreadMemoryProject(thread.id, 'proj_beta')
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_mem_iso',
+    externalUserId: 'open_anc',
+    content: { text: 'alpha 项目用的是什么数据库？' },
+    chatId: 'chat_mem_iso',
+  })
+  return result.project.projectId === 'proj_alpha'
+    && result.project.matchedBy === 'explicit'
+    && result.project.memoryProjectId === 'proj_beta'
+    && result.project.memoryMatchedBy === 'sticky'
+    && anchorStore.getThread(thread.id).memoryProjectId === 'proj_beta'
 })
 
 await check('正文同时提到两个项目时不猜，保持原粘性', async () => {

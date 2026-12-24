@@ -99,7 +99,10 @@ export interface ThreadRecord {
   kind: ThreadKind
   topicId: string | null
   rootMsgId: string | null
+  /** Route / task stickiness (may follow body mentions). */
   projectId: string | null
+  /** Memory assembly stickiness (/use and `在 X 项目里` only). */
+  memoryProjectId: string | null
   /** S-BT: 渠道 `chat_type`（`p2p` / `group`）；null = 渠道没给，回复不做引用/@。 */
   chatType: string | null
   createdAt: string
@@ -120,6 +123,9 @@ export interface RouteDecision {
   projectId: string | null
   /** How the project was resolved, or `asked` when the user must choose. */
   projectMatchedBy: ProjectMatchedBy | null
+  /** Project scope used for memory recall on this turn; null = global only. */
+  memoryProjectId: string | null
+  memoryProjectMatchedBy: ProjectMatchedBy | null
   /** Slice CD (P1-3): evidence the answer cited; empty for legacy rows. */
   evidenceRefs: string[]
 }

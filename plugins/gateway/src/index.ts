@@ -120,7 +120,11 @@ export type {
 export { controlGlobally, controlTask } from './task-control.js'
 export {
   listProjectChoices,
+  memoryProjectIdOf,
+  memoryProjectNameOf,
   parseProjectCommand,
+  parseProjectDirective,
+  parseProjectMention,
   resolveProject,
   PROJECT_CHOICE_LIMIT,
 } from './project-resolver.js'

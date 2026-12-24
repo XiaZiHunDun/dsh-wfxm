@@ -1215,7 +1215,10 @@ export async function ingestInbound(
         }
         // Threads exist as soon as a message is routed, so this is the reliable
         // place for `/use` to persist even when `session_routes` has no row.
-        if (thread !== null) store.setThreadProject(thread.id, resolution.projectId)
+        if (thread !== null) {
+          store.setThreadProject(thread.id, resolution.projectId)
+          store.setThreadMemoryProject(thread.id, resolution.projectId)
+        }
       }
 
       const reason = command.kind === 'list'
@@ -1247,7 +1250,14 @@ export async function ingestInbound(
         bypassReason: 'project',
         disposition,
         followUp: null,
-        project: resolution,
+        project: resolution.projectId === null
+          ? resolution
+          : {
+              ...resolution,
+              memoryProjectId: resolution.projectId,
+              memoryMatchedBy: resolution.matchedBy,
+              memoryName: resolution.name,
+            },
         error: null,
       }
     }
@@ -1491,25 +1501,32 @@ export async function ingestInbound(
   // destination clause may steal it (`这条还是给 beta 吧`, docs/27 P-14); a real
   // switch is a fresh message or `/use`. An unknown name falls back — no guessing.
   const directText = textOf(input.content)
-  const directive = followUp?.matchedBy === 'anchor'
+  const directiveAlias = followUp?.matchedBy === 'anchor'
     ? null
     : parseProjectDirective(directText)
-      ?? parseProjectMention(directText, deps.project ?? null)
-  const directiveResolution = directive === null || deps.project === undefined || deps.project === null
+  const mentionAlias = directiveAlias === null && followUp?.matchedBy !== 'anchor'
+    ? parseProjectMention(directText, deps.project ?? null)
+    : null
+  const routeAlias = directiveAlias ?? mentionAlias
+  const routeDirectiveResolution = routeAlias === null || deps.project === undefined || deps.project === null
     ? null
-    : resolveProject({ port: deps.project, explicitAlias: directive })
-  const switched = directiveResolution !== null && directiveResolution.projectId !== null
-  if (switched && thread !== null) {
-    store.setThreadProject(thread.id, directiveResolution.projectId)
+    : resolveProject({ port: deps.project, explicitAlias: routeAlias })
+  const routeSwitched = routeDirectiveResolution !== null && routeDirectiveResolution.projectId !== null
+  if (routeSwitched && thread !== null) {
+    store.setThreadProject(thread.id, routeDirectiveResolution.projectId)
     store.setSessionProject({
       channelId: input.channelId,
       chatId: thread.chatId,
       sessionKind: 'orchestrator',
-      projectId: directiveResolution.projectId,
+      projectId: routeDirectiveResolution.projectId,
     })
   }
-  const project: ProjectResolution = switched
-    ? directiveResolution
+  if (directiveAlias !== null && routeDirectiveResolution !== null
+    && routeDirectiveResolution.projectId !== null && thread !== null) {
+    store.setThreadMemoryProject(thread.id, routeDirectiveResolution.projectId)
+  }
+  const routeProject: ProjectResolution = routeSwitched && routeDirectiveResolution !== null
+    ? routeDirectiveResolution
     : resolveProject({
       port: deps.project ?? null,
       anchorProjectId: followUp?.matchedBy === 'anchor' ? followUp.projectId : null,
@@ -1519,6 +1536,28 @@ export async function ingestInbound(
           ?? store.getSessionRoute(input.channelId, thread.chatId, 'orchestrator')?.projectId
           ?? null,
     })
+  let memoryProject: ProjectResolution
+  if (followUp?.matchedBy === 'anchor' && followUp.projectId !== null && followUp.projectId !== '') {
+    memoryProject = resolveProject({
+      port: deps.project ?? null,
+      anchorProjectId: followUp.projectId,
+    })
+  } else if (directiveAlias !== null && routeDirectiveResolution !== null) {
+    memoryProject = routeDirectiveResolution
+  } else {
+    memoryProject = resolveProject({
+      port: deps.project ?? null,
+      stickyProjectId: thread === null
+        ? null
+        : thread.memoryProjectId ?? null,
+    })
+  }
+  const project: ProjectResolution = {
+    ...routeProject,
+    memoryProjectId: memoryProject.projectId,
+    memoryMatchedBy: memoryProject.matchedBy,
+    memoryName: memoryProject.name,
+  }
 
   // 4.51（docs/11 §5.3.1 / docs/27 §六.5）：锚点指向已归档项目 → 不接续。
   // 归档项目的任务不再是可投递目标；整轮交前台说明「先取消归档」，不静默投进去。

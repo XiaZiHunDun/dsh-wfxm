@@ -1803,7 +1803,10 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     let facts: readonly MemoryFactView[] = []
     if (memory !== null) {
       try {
-        facts = await memory.search(trimmed, result.project?.projectId ?? null)
+        facts = await memory.search(
+          trimmed,
+          result.project?.memoryProjectId ?? result.project?.projectId ?? null,
+        )
       } catch (error) {
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -1814,8 +1817,8 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // Slice S-B: 上下文由 ContextPack 装配，被裁掉的块记在 outcome note 里。
     const trace = buildDecisionPromptTrace({
       text: promptText,
-      projectName: result.project?.name ?? null,
-      projectId: result.project?.projectId ?? null,
+      projectName: result.project?.memoryName ?? result.project?.name ?? null,
+      projectId: result.project?.memoryProjectId ?? result.project?.projectId ?? null,
       liveTasks,
       materials,
       receipt: latestReceiptOn(tasks, thread.id),

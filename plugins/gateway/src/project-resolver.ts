@@ -4,8 +4,11 @@
  * One Feishu window drives N projects, but assembly may only load one project's
  * context (13 §2.2), so every inbound message must answer "which project?".
  *
- * Signal order, first hit wins:
- *   explicit (`/use <alias>` / `在 <alias> 项目里…` / 点名项目) → reply anchor → chat stickiness → single project → ask
+ * Signal order for **route** binding, first hit wins:
+ *   explicit (`/use` / `在 <alias> 项目里…` / 点名项目) → anchor → route stickiness → single → ask
+ *
+ * **Memory** binding (08 §七 #3): `/use` and the leading `在…项目` clause only; body mentions
+ * switch route stickiness but do not widen memory recall to another project's facts.
  *
  * No semantic inference: besides `/use` and the literal leading clause, only an
  * exact project **name** (or alias token) occurring in the message counts as a
@@ -49,6 +52,23 @@ export interface ProjectResolution {
    * (docs/11 §5.3.1). The turn must not continue as a supplement.
    */
   archived?: boolean
+  /** Memory assembly scope; when omitted, equals `projectId` (legacy). */
+  memoryProjectId?: string | null
+  memoryMatchedBy?: ProjectMatchedBy | null
+  memoryName?: string | null
+}
+
+/** Memory recall / context-pack scope for this turn. */
+export function memoryProjectIdOf(resolution: ProjectResolution | null | undefined): string | null {
+  if (resolution === null || resolution === undefined) return null
+  if (resolution.memoryProjectId !== undefined) return resolution.memoryProjectId
+  return resolution.projectId
+}
+
+export function memoryProjectNameOf(resolution: ProjectResolution | null | undefined): string | null {
+  if (resolution === null || resolution === undefined) return null
+  if (resolution.memoryName !== undefined && resolution.memoryName !== null) return resolution.memoryName
+  return resolution.name
 }
 
 export interface ResolveProjectInput {

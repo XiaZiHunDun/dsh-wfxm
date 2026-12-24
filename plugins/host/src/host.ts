@@ -27,6 +27,7 @@ import {
   digestTextDraft,
   incidentRefFrom,
   ingestInbound,
+  memoryProjectIdOf,
   parseEvalCommand,
   parseSuggestionCommand,
   presentationPayload,
@@ -2629,7 +2630,11 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       turn = handleSuggestionCommand(result, suggestionCommand)
     } else {
       try {
-        const history = result.thread === null ? [] : gateway.threadHistory(result.thread.id, 12)
+        const history = result.thread === null
+          ? []
+          : gateway.threadHistory(result.thread.id, 12, {
+              memoryProjectId: memoryProjectIdOf(result.project),
+            })
         // Slice S-B (docs/33 G5): an unconfirmed ack is part of the next turn's
         // context ("确认一次"), derived from the thread's last disposition.
         const pendingAck = result.thread === null
@@ -2686,6 +2691,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       reason: turn.note
         ?? (turn.action === 'none' ? `ignored:${turn.reason}` : `decision:${turn.action}`),
       threadId: result.thread?.id ?? null,
+      projectId: result.project?.projectId ?? null,
+      projectMatchedBy: result.project?.matchedBy ?? null,
+      memoryProjectId: memoryProjectIdOf(result.project),
+      memoryProjectMatchedBy: result.project?.memoryMatchedBy ?? result.project?.matchedBy ?? null,
       ...(turnEvidence === undefined ? {} : { evidenceRefs: turnEvidence }),
       // docs/25 A-1: the prompt asset that produced this turn (model paths only).
       ...(turn.promptVersion === undefined ? {} : { promptVersion: turn.promptVersion }),
@@ -2744,7 +2753,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         try {
           await options.memoryCapture.captureTurn({
             text: userText,
-            projectId: result.project?.projectId ?? null,
+            projectId: memoryProjectIdOf(result.project),
           })
         } catch (error) {
           logger?.warn?.(`memory auto-capture failed: ${messageOf(error)}`)
