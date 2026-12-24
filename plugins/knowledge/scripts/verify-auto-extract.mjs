@@ -100,6 +100,35 @@ try {
     return samples.every((text) => extractMemoryCandidate({ text, projectId: projId }) === null)
   })
 
+  await check('agent-rag provider mode: explicit 记住 with projectId uses project scope', async () => {
+    const remembered = []
+    const provider = {
+      name: 'agent-rag',
+      async recall() { return [] },
+      async remember(input) {
+        remembered.push(input)
+        return { written: true, recordId: 'rec-proj', reason: 'test' }
+      },
+      async context() { return { text: null, recordIds: [] } },
+      async feedback() { return { accepted: 0, reason: 'test' } },
+      async health() { return { provider: 'agent-rag', ok: true, reason: 'test', degraded: false } },
+      async listForgotten() { return { supported: true, items: [], reason: '' } },
+      async restore() { return { supported: true, restored: [], reason: '' } },
+      async expire() { return { supported: true, forgotten: [], reason: '' } },
+      async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+      async forget() { return { supported: true, deleted: 0, reason: '' } },
+    }
+    const out = await captureMemoryFromTurn(
+      store,
+      { text: '记住 本项目服务默认监听 9443 端口', projectId: projId },
+      provider,
+    )
+    return out.action === 'written'
+      && remembered.length === 1
+      && remembered[0].scope === 'project'
+      && remembered[0].projectId === projId
+  })
+
   await check('agent-rag provider mode: direct preference writes go through provider.remember', async () => {
     const remembered = []
     const provider = {

@@ -15,6 +15,7 @@
  * credential-like strings are always skipped.
  */
 
+import { agentRagScopeForCandidate } from './agent-rag-scope.js'
 import { prepareFact, type FactKind, type FactScope, type MemoryFact } from './facts.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
 import type { MemoryProvider } from './memory-provider.js'
@@ -210,7 +211,7 @@ export function extractMemoryCandidate(
     if (/^\d{7,}$/.test(value)) continue
 
     const { subject, predicate } = normalizeSubjectAndPredicate(rule, value)
-    // AGENTS.md §5 #3: preferences are always global; only environment facts can be project-scoped.
+    // Local memory_facts: preferences stay global (docs/15). agent-rag project scope is chosen in persistCandidate.
     const scope: FactScope = rule.projectScoped && rule.kind === 'environment' ? 'project' : 'global'
     const projectId = scope === 'project' ? input.projectId : null
 
@@ -330,14 +331,19 @@ async function persistCandidate(
     && provider.name === 'agent-rag'
   ) {
     const title = `${candidate.subject}.${candidate.predicate}`
+    const { scope: ragScope, projectId: ragProjectId } = agentRagScopeForCandidate(candidate, input.projectId)
     const isUpdate = UPDATE_SIGNAL_RE.test(input.text) || UPDATE_SIGNAL_RE.test(candidate.value)
     const byTitle = await provider.recall({
       text: title,
-      projectId: null,
+      projectId: ragScope === 'project' ? ragProjectId : null,
       limit: 5,
     })
     const byValue = isUpdate
-      ? await provider.recall({ text: candidate.value, projectId: null, limit: 5 })
+      ? await provider.recall({
+        text: candidate.value,
+        projectId: ragScope === 'project' ? ragProjectId : null,
+        limit: 5,
+      })
       : []
     const seen = new Map<string, { id: string; scope: string; title: string; text: string }>()
     for (const hit of [...byTitle, ...byValue]) {
@@ -348,10 +354,11 @@ async function persistCandidate(
       return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
     }
     const supersedeIds = candidatesToCheck
-      .filter((hit) => hit.scope === 'user' && sameSlotTitle(hit.title, title, isUpdate))
+      .filter((hit) => hit.scope === ragScope && sameSlotTitle(hit.title, title, isUpdate))
       .map((hit) => hit.id)
     const stored = await provider.remember({
-      scope: 'user',
+      scope: ragScope,
+      ...(ragProjectId === null ? {} : { projectId: ragProjectId }),
       kind: 'preference',
       title,
       text: candidate.value,

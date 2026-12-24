@@ -128,6 +128,7 @@ const SUITES = [
   { name: 'l3-live', file: 'scripts/l3-live.mjs', ci: false, manual: true },
   { name: 'pmem-feishu-p2p', file: 'scripts/verify-pmem-feishu-p2p.mjs', ci: true },
   { name: 'pmem-feishu-live', file: 'scripts/fixtures/pmem-feishu-p2p.mjs', ci: false, manual: true },
+  { name: 'ops-steady', file: 'scripts/ops-steady-check.mjs', ci: false, manual: true },
   { name: 'health-alert', file: 'scripts/verify-health-alert.mjs', ci: true },
   { name: 'invariants', file: 'scripts/verify-invariants.mjs', ci: true },
   { name: 'live', file: 'scripts/verify-live.mjs', ci: false, env: {

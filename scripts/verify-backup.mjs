@@ -169,6 +169,26 @@ check('行数与 manifest 不符时拒绝还原', () => {
   return 'refused'
 })
 
+check('config/serve.env 可补全 DSH_WFXM_AGENT_RAG_DATA_DIR（cron 未 export 时）', () => {
+  const cfg = tempDir('serve-env')
+  const ragDir = join(cfg, 'agent-rag-data')
+  mkdirSync(ragDir, { recursive: true })
+  writeFileSync(join(ragDir, 'memory.json'), '{"records":[]}\n')
+  writeFileSync(join(cfg, 'serve.env'), `DSH_WFXM_AGENT_RAG_DATA_DIR=${ragDir}\n`, { mode: 0o600 })
+  const out = tempDir('serve-env-out')
+  const env = { ...process.env }
+  delete env.LD_LIBRARY_PATH
+  delete env.DSH_WFXM_AGENT_RAG_DATA_DIR
+  const result = node([scripts.backup, '--data-dir', dataDir, '--out', out, '--config-dir', cfg, '--no-prune'], { env })
+  assert(result.code === 0, result.output)
+  const archive = readdirSync(out).find((name) => name.endsWith('.tar.gz'))
+  assert(archive !== undefined, 'no archive')
+  const work = tempDir('serve-env-extract')
+  execFileSync('tar', ['-xzf', join(out, archive), '-C', work], { stdio: 'pipe' })
+  assert(existsSync(join(work, 'agent-rag-data', 'memory.json')), 'agent-rag-data missing from serve.env fallback')
+  return 'included'
+})
+
 check('数据目录里没有 ops.sqlite 时备份显式失败', () => {
   const empty = tempDir('empty-data')
   const result = node([scripts.backup, '--data-dir', empty, '--out', tempDir('empty-out')])

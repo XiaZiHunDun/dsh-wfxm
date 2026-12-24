@@ -557,6 +557,42 @@ await check('mem_remember preference uses project scope in agent-rag', async () 
     && remembers[0].projectId === 'dsh-wfxm'
 })
 
+await check('mem_remember defaults project scope for non-owner subject when task has projectId', async () => {
+  const local = createMemoryStore(join(dir, 'pref-default-project.sqlite'))
+  const remembers = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembers.push(input)
+      return { written: true, recordId: 'rag-def-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const saved = process.env.DSH_WFXM_PROJECT_ID
+  process.env.DSH_WFXM_PROJECT_ID = '309441b8-29aa-4fda-8b3f-5348867bc692'
+  try {
+    const harness = makeCtx()
+    registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+    const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+    const result = await tools.get('mem_remember').execute({
+      subject: 'dsh-wfxm',
+      predicate: 'package_manager',
+      value: 'pnpm',
+      kind: 'preference',
+      source: 'user-confirmed',
+    })
+    return result.written === true
+      && remembers.length === 1
+      && remembers[0].scope === 'project'
+      && remembers[0].projectId === '309441b8-29aa-4fda-8b3f-5348867bc692'
+  } finally {
+    if (saved === undefined) delete process.env.DSH_WFXM_PROJECT_ID
+    else process.env.DSH_WFXM_PROJECT_ID = saved
+  }
+})
+
 await check('mem_remember writes a verified path fact', async () => {
   const value = await tools.get('mem_remember').execute({
     subject: 'workspace',

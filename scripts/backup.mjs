@@ -77,10 +77,34 @@ function defaultConfigDir() {
 }
 
 const configDir = option('config-dir', defaultConfigDir())
-const agentRagDataDir = option(
+
+function readServeEnvValue(configRoot, key) {
+  if (configRoot === null) return null
+  const envFile = join(configRoot, 'serve.env')
+  if (!existsSync(envFile)) return null
+  for (const line of readFileSync(envFile, 'utf8').split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    if (trimmed.slice(0, eq).trim() !== key) continue
+    let value = trimmed.slice(eq + 1).trim()
+    if (value.length >= 2
+      && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1)
+    }
+    return value === '' ? null : value
+  }
+  return null
+}
+
+let agentRagDataDir = option(
   'agent-rag-data-dir',
   process.env.DSH_WFXM_AGENT_RAG_DATA_DIR ?? null,
 )
+if (agentRagDataDir === null) {
+  agentRagDataDir = readServeEnvValue(configDir, 'DSH_WFXM_AGENT_RAG_DATA_DIR')
+}
 const resticRepo = option('restic-repo', process.env.DSH_WFXM_RESTIC_REPO ?? null)
 const keepRaw = option('keep', process.env.DSH_WFXM_BACKUP_KEEP ?? '7')
 const noPrune = args.includes('--no-prune')

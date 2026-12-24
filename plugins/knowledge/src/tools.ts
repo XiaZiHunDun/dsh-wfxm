@@ -20,6 +20,7 @@ import { FileRefError, readFileSnippet } from './file-ref.js'
 import { searchSessions } from './session-search.js'
 import { defaultCapabilityRoot, syncCapabilities } from './capabilities.js'
 import { registerCapabilityTools } from './capability-tools.js'
+import { agentRagPreferenceTarget } from './agent-rag-scope.js'
 import {
   CAPABILITIES_ADMIN_PATH,
   createBearerAuthorizer,
@@ -142,20 +143,6 @@ export function memoryDbPath(): string {
   if (dataDir !== undefined && dataDir !== '') return join(dataDir, 'ops.sqlite')
   const dshHome = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   return join(dshHome, 'ops.sqlite')
-}
-
-function agentRagPreferenceTarget(args: Record<string, unknown>): {
-  scope: 'user' | 'project'
-  projectId: string | null
-} {
-  const wantProject = args.scope === 'project'
-  const fromArgs = typeof args.projectId === 'string' ? args.projectId.trim() : ''
-  const fromEnv = process.env.DSH_WFXM_PROJECT_ID?.trim() ?? ''
-  const projectId = wantProject ? (fromArgs !== '' ? fromArgs : fromEnv) : null
-  if (wantProject && (projectId === null || projectId === '')) {
-    throw new MemoryError('missing-project', 'scope=project requires projectId')
-  }
-  return { scope: wantProject ? 'project' : 'user', projectId: wantProject ? projectId : null }
 }
 
 const FACT_SCHEMA = {
@@ -623,7 +610,11 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         // F23 (docs/35 L2): the same explicit "记住 X" reaches this tool once
         // via the front desk task AND once via host auto-capture; without a
         // pre-check two identical records land in agent-rag. Recall-first dedup.
-        const { scope, projectId } = agentRagPreferenceTarget(args as Record<string, unknown>)
+        const { scope, projectId } = agentRagPreferenceTarget({
+          scope: args.scope as string | undefined,
+          projectId: args.projectId as string | undefined,
+          subject: args.subject as string | undefined,
+        })
         const title = `${args.subject}.${args.predicate}`
         const existing = await provider.recall({
           text: title,
