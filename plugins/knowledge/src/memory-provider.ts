@@ -329,7 +329,7 @@ export interface DeskMemoryView {
 
 /** 结构同形副本（AR32）：orchestrator 侧声明端口，这里只实现，不互相 import。 */
 export interface DeskMemoryReadPort {
-  search(query: string, projectId: string | null): readonly DeskMemoryView[]
+  search(query: string, projectId: string | null): Promise<readonly DeskMemoryView[]> | readonly DeskMemoryView[]
 }
 
 /**
@@ -351,6 +351,56 @@ export function createMemoryReadPort(store: MemoryStore): DeskMemoryReadPort {
         text: `${fact.subject} / ${fact.predicate} = ${fact.value}`,
         source: `${fact.kind}:${fact.id.slice(0, 8)}`,
         at: fact.createdAt.slice(0, 10),
+      }))
+    },
+  }
+}
+
+/**
+ * docs/35 M2: adapt the async `MemoryProvider` to the foreground read port so
+ * `agent-rag` recall reaches the desk. Project queries merge project + user
+ * scope (project first); failures degrade to an empty list (caller logs +
+ * renders "no long-term memory" per AR13) instead of breaking the turn.
+ */
+export function createProviderMemoryReadPort(
+  provider: MemoryProvider,
+  options: { timeoutMs?: number } = {},
+): DeskMemoryReadPort {
+  const timeoutMs = options.timeoutMs ?? 1_500
+  return {
+    async search(query, projectId) {
+      const text = typeof query === 'string' ? query : ''
+      if (text.trim() === '') return []
+      const recallOne = async (pid: string | null) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([
+            provider.recall({ text, projectId: pid, limit: DESK_MEMORY_LIMIT }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error(`memory recall timed out after ${timeoutMs}ms`)), timeoutMs)
+            }),
+          ])
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      }
+      let hits
+      if (projectId) {
+        const [projectHits, userHits] = await Promise.all([recallOne(projectId), recallOne(null)])
+        const seen = new Set<string>()
+        hits = []
+        for (const hit of [...projectHits, ...userHits]) {
+          if (seen.has(hit.id)) continue
+          seen.add(hit.id)
+          hits.push(hit)
+        }
+        hits = hits.slice(0, DESK_MEMORY_LIMIT)
+      } else {
+        hits = await recallOne(null)
+      }
+      return hits.map((hit) => ({
+        text: `${hit.title} = ${hit.text}`,
+        source: `${hit.kind}:${hit.id.slice(0, 8)}`,
       }))
     },
   }

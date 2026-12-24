@@ -1803,7 +1803,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     let facts: readonly MemoryFactView[] = []
     if (memory !== null) {
       try {
-        facts = memory.search(trimmed, result.project?.projectId ?? null)
+        facts = await memory.search(trimmed, result.project?.projectId ?? null)
       } catch (error) {
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
       }

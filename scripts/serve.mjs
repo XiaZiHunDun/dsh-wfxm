@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -996,7 +996,11 @@ async function main() {
               queryTools,
               // Slice S-E / S-BR (docs/23 §5.3): 记忆只读注入 —— 每轮检索一次，
               // 带来源与日期；管家只拿到 ⑥ 的只读端口，写入属任务层 memory_write。
-              memory: createMemoryReadPort(stores.memory),
+              // docs/35 M2: delegate to the active MemoryProvider so agent-rag
+              // recall reaches the desk; local stays synchronous SQLite.
+              memory: memoryProvider.name === 'agent-rag'
+                ? createProviderMemoryReadPort(memoryProvider)
+                : createMemoryReadPort(stores.memory),
               logger: { warn: (message) => log('front:warn', message) },
               // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
               // `frontdesk_context`，`usage-report` 据此做「节省 vs 注入」对账。

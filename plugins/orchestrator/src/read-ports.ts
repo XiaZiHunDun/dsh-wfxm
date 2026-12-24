@@ -55,6 +55,9 @@ export interface DeskReadPort {
 
 /** ⑥ 的记忆召回端口（docs/23 §3.5 `MemoryPort` 的只读子集）。 */
 export interface MemoryReadPort {
-  /** 与当前问题相关的事实；`projectId` 为 null 时只读全局事实。 */
-  search(query: string, projectId: string | null): readonly MemoryFactView[]
+  /**
+   * 与当前问题相关的事实；`projectId` 为 null 时只读全局事实。
+   * 异步以便 `agent-rag` 等网络后端接入；同步实现也可返回 Promise。
+   */
+  search(query: string, projectId: string | null): Promise<readonly MemoryFactView[]> | readonly MemoryFactView[]
 }

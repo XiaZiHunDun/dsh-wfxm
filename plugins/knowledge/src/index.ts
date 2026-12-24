@@ -125,6 +125,7 @@ export {
   MEMORY_BLOCK_START,
   createLocalMemoryProvider,
   createMemoryReadPort,
+  createProviderMemoryReadPort,
   createMemoryProvider,
   readMemoryProviderConfig,
   recallFacts,

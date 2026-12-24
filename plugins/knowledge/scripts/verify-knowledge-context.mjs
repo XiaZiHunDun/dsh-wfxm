@@ -14,6 +14,7 @@ import {
   createLocalMemoryProvider,
   createMemoryStore,
   createPathProbe,
+  createProviderMemoryReadPort,
   prepareFact,
   readContextBudget,
   readFileSnippet,
@@ -234,6 +235,44 @@ await check('local provider degrades maintenance tools gracefully without throwi
     && restored.supported === false && restored.restored.length === 0
     && expired.supported === false && expired.forgotten.length === 0
     && compacted.supported === false && compacted.applied === false && compacted.supersededIds.length === 0
+})
+
+await check('provider memory read port adapts async agent-rag recall with timeout fallback', async () => {
+  const provider = {
+    name: 'agent-rag',
+    async recall(input) {
+      if (input.projectId === 'proj-alpha') {
+        return [{ id: 'p1-00000001', scope: 'project', kind: 'fact', title: 'Alpha 端口', text: '监听 8081' }]
+      }
+      return [{ id: 'u1-00000002', scope: 'user', kind: 'preference', title: '包管理器', text: '统一使用 pnpm' }]
+    },
+    async context() { return { text: null, recordIds: [] } },
+    async remember() { return { written: true, recordId: 'x', reason: 'test' } },
+    async feedback() { return { accepted: 0, reason: 'test' } },
+    async health() { return { provider: 'agent-rag', ok: true, reason: 'test', degraded: false } },
+    async listForgotten() { return { supported: true, items: [], reason: '' } },
+    async restore() { return { supported: true, restored: [], reason: '' } },
+    async expire() { return { supported: true, forgotten: [], reason: '' } },
+    async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+  }
+  const port = createProviderMemoryReadPort(provider)
+  const projectViews = await port.search('端口', 'proj-alpha')
+  const globalViews = await port.search('pnpm', null)
+  const slowPort = createProviderMemoryReadPort({
+    ...provider,
+    async recall() { return new Promise(() => {}) },
+  }, { timeoutMs: 10 })
+  let timeoutMessage = ''
+  try {
+    await slowPort.search('pnpm', null)
+  } catch (error) {
+    timeoutMessage = error instanceof Error ? error.message : String(error)
+  }
+  return projectViews.length === 2
+    && projectViews[0].source.startsWith('fact:')
+    && projectViews[1].text.includes('pnpm')
+    && globalViews.length === 1 && globalViews[0].text.includes('pnpm')
+    && timeoutMessage.includes('timed out')
 })
 
 rmSync(dir, { recursive: true, force: true })
