@@ -195,6 +195,10 @@ export function extractMemoryCandidate(
 
     const value = rule.extractValue(match).replace(/[。！!]+$/, '').trim()
     if (value.length < 2) continue
+    // F26 (docs/35 L2): "记住 <proposal-id>" is a confirmation command, not
+    // preference content. A bare machine id must never be stored as a fact.
+    if (/^[0-9a-f]{8}(?:-[0-9a-f]{3,4}){2,}(?:-[0-9a-f]+)?$/.test(value)) continue
+    if (/^\d{7,}$/.test(value)) continue
 
     const { subject, predicate } = normalizeSubjectAndPredicate(rule, value)
     // AGENTS.md §5 #3: preferences are always global; only environment facts can be project-scoped.

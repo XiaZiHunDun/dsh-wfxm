@@ -55,7 +55,7 @@ export const PROMPT_BLOCKS = [
   // Slice S-AN: 规则块追加第 23 条（无工具的生活问题给一般性建议），查询块顺延成 24–27。
   // Slice S-AP: 规则块追加第 24 条（清单/计划类纯文本直答），查询块顺延成 25–28。
   // Slice S-BE (G10): 规则 18 缺陷型改结构化 `mode:"diagnose"`，rules:7 → 8。
-  { id: 'frontdesk.rules', short: 'rules', version: 8 },
+  { id: 'frontdesk.rules', short: 'rules', version: 9 },
   { id: 'frontdesk.tools', short: 'tools', version: 1 },
   { id: 'frontdesk.media', short: 'media', version: 1 },
   // Slice S-U: 只读查询层。只在部署挂了白名单时才拼进前缀，但版本与哈希
@@ -184,11 +184,18 @@ export function decisionRuleLines(toolsEnabled: boolean): string[] {
       + '缺陷型（描述现象，如「老是挂」「偶尔 502」）用 accept 配 "mode":"diagnose" 先只读诊断，'
       + '不要用 explore，也不要给 scope；结论回来再决定是否执行。',
     // S-W (docs/34 G143): 显式「记住 X」是记忆写入，前台不抢成待办。
-    '19. 用户明确说「记住 X」时用 accept 交给执行器写 mem_remember；不要用 answer 假装记住，也不要当成待办。'
-      + '缺日期等必填信息时，交给任务层处理，不要自己编。',
+    // docs/35 L2 (F24/F25): X 是提案 id 时是确认命令不是新内容；隐式偏好陈述
+    // 由宿主 auto-capture 分级沉淀，前台不要建任务去写记忆。
+    '19. 用户明确说「记住 X」（X 是具体内容）时用 accept 交给执行器写 mem_remember；'
+      + '不要用 answer 假装记住，也不要当成待办。缺日期等必填信息时，交给任务层处理，不要自己编。'
+      + '若 X 是提案编号（短码/uuid 形式），这是确认命令不是新记忆内容：用 accept，intent 写明「确认提案 <编号>」交执行器走 mem_resolve，不要把编号本身当偏好记下来。',
     // S-AK (L3 G145): 原则/偏好/口径陈述没有具体动作，不要建任务。
+    // docs/35 L2 (F22/F24): 隐式习惯/约束/背景陈述归宿主自动沉淀管道，前台只需
+    // 口头确认收到，不要承诺"已经记下/保存"，更不要 accept 建任务去写记忆。
     '20. 原则、偏好、口径陈述（只是在定规则或表达偏好，没有具体对象和动作，例如「需求冲突时先澄清」）'
-      + '→ answer 用一句话确认；不要 accept 建任务。',
+      + '→ answer 用一句话确认；不要 accept 建任务。'
+      + '表达习惯/约束/背景的陈述（「我平时…」「我对…过敏」「我住在…」）同样只 answer 确认收到即可，'
+      + '不要说「已记住/已保存」这类已生效的话术，也不要建任务去写记忆；宿主侧会自动分级沉淀（明确声明直写、推断类先落待确认）。',
     // S-AK (L3 L31): 天气/空气是任务层能力，前台不能自答「没有数据源」。
     '21. 天气、空气质量问题（例如「明天北京下雨吗」「现在空气适合开窗吗」）前台不查也不下结论：'
       + '用 accept 交任务层（任务层有天气工具）；不要 answer 说「没有数据源」，也不要编数据。',

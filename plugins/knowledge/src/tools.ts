@@ -589,6 +589,22 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     async execute(args) {
       const kind = args.kind as FactKind
       if (kind === 'preference' && providerName === 'agent-rag') {
+        // F23 (docs/35 L2): the same explicit "记住 X" reaches this tool once
+        // via the front desk task AND once via host auto-capture; without a
+        // pre-check two identical records land in agent-rag. Recall-first dedup.
+        const title = `${args.subject}.${args.predicate}`
+        const existing = await provider.recall({ text: title, projectId: null, limit: 5 })
+        const dup = existing.find((hit) => hit.title === title && hit.text === args.value)
+        if (dup !== undefined) {
+          return {
+            written: true,
+            decision: 'allow',
+            reason: 'already-recorded (dedup)',
+            factId: dup.id,
+            superseded: false,
+            redactions: 0,
+          }
+        }
         const stored = await provider.remember({
           scope: 'user',
           kind: 'preference',

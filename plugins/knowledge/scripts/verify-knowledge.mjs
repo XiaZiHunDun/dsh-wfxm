@@ -461,6 +461,45 @@ await check('agent-rag provider rejects kind=preference on propose/resolve', asy
   return proposeRejected && remember.written === true && remember.factId === 'rag-owner.reply-style'
 })
 
+await check('mem_remember preference dedups against provider recall (F23 double-write)', async () => {
+  const local = createMemoryStore(join(dir, 'pref-dedup.sqlite'))
+  const stored = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async ({ text }) => stored.filter((r) => r.title === text),
+    remember: async (input) => {
+      const rec = {
+        id: `rag-${input.title}-${stored.length}`,
+        scope: 'user',
+        kind: 'preference',
+        title: input.title,
+        text: input.text,
+      }
+      stored.push(rec)
+      return { written: true, recordId: rec.id, reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+  const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const args = {
+    subject: 'owner',
+    predicate: 'package_manager',
+    value: 'pnpm',
+    kind: 'preference',
+    source: 'user-confirmed',
+  }
+  const first = await tools.get('mem_remember').execute(args)
+  const second = await tools.get('mem_remember').execute(args)
+  local.close()
+  return first.written === true
+    && second.written === true
+    && second.reason === 'already-recorded (dedup)'
+    && stored.length === 1
+})
+
 await check('mem_remember writes a verified path fact', async () => {
   const value = await tools.get('mem_remember').execute({
     subject: 'workspace',

@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import { createGrantStore } from '@dsh-wfxm/governance'
 import { createWfxmHost } from '@dsh-wfxm/host'
+import { captureMemoryFromTurn, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
 import { createFrontDeskTaskPort } from '@dsh-wfxm/tasks'
@@ -78,11 +79,26 @@ const executor = mode === 'dsh'
 
 const grants = createGrantStore(join(root, 'grants.sqlite'))
 
+// docs/35 L2: wire the same memory chain as production serve.mjs — front-desk
+// read port (M2), transcript index (D-1), and tiered auto-capture (M3) — so a
+// local replay exercises the real write→recall→inject path. The store is a
+// second connection to the same dbPath (host builds its own stores inside).
+const memoryStore = createMemoryStore(dbPath)
+const memoryProvider = createMemoryProvider({ store: memoryStore, env: process.env })
+console.log(`[memory] provider=${memoryProvider.name}`)
+
 const host = createWfxmHost({
   dbPath,
   executor,
   transport,
   grants,
+  // D-1 + M3: same best-effort wiring as serve.mjs.
+  sessionIndex: process.env.DSH_WFXM_SESSION_INDEX === '1'
+    ? { indexTurn: (turn) => indexSessionTurn(memoryStore, turn) }
+    : null,
+  memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0'
+    ? { captureTurn: (turn) => captureMemoryFromTurn(memoryStore, turn, memoryProvider) }
+    : null,
   worker: { verify: { cwd: workspace } },
   // Default stays the deterministic rule foreground; `DSH_WFXM_FOREGROUND=orchestrator`
   // swaps in the model-backed front desk (one tool-less dsh turn per message).
@@ -123,6 +139,11 @@ const host = createWfxmHost({
               logErrors: (minutes) => probeLogErrors(spawnRunner, minutes),
             },
             logger: { warn: (message) => console.warn(`[front] ${message}`) },
+            // M2: front desk reads through the active provider (agent-rag
+            // async adapter) or the synchronous local port.
+            memory: memoryProvider.name === 'agent-rag'
+              ? createProviderMemoryReadPort(memoryProvider)
+              : createMemoryReadPort(memoryStore),
           })
         },
       },

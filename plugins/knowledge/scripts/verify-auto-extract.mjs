@@ -92,6 +92,10 @@ try {
       '记住我的密钥是 sk-1234567890abcdef',
       '我习惯' + '很长的一段日志'.repeat(40),
       '好的',
+      // F26 (docs/35 L2): a proposal-confirm command carries a bare machine id;
+      // it must never be captured as preference content.
+      '记住 58417467-a1b2-4137-b673-ef3f072e5194',
+      '记住 12345678',
     ]
     return samples.every((text) => extractMemoryCandidate({ text, projectId: projId }) === null)
   })
