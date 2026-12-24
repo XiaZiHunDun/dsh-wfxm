@@ -67,7 +67,13 @@ function check(name, fn) {
 function cleanEnv(home, extra = {}) {
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
-    if (key.startsWith('DSH_WFXM_') || key.startsWith('MINIMAX_') || key === 'XDG_CONFIG_HOME' || key === 'XDG_DATA_HOME') {
+    if (
+      key.startsWith('DSH_WFXM_')
+      || key.startsWith('MINIMAX_')
+      || key === 'DSH_HOME'
+      || key === 'XDG_CONFIG_HOME'
+      || key === 'XDG_DATA_HOME'
+    ) {
       delete env[key]
     }
   }
@@ -126,9 +132,11 @@ function applyEnv(dir, home, sequence = null) {
     }))
   }
   const envPath = join(dir, 'serve.env')
+  const dshHome = join(home, '.dsh')
   writeFileSync(envPath, [
     'CUSTOM_KEY=keep-me',
     `DSH_WFXM_DATA_DIR=${dataDir}`,
+    `DSH_HOME=${dshHome}`,
     'DSH_WFXM_CHANNEL=loopback',
     'DSH_WFXM_FOREGROUND=orchestrator',
     `DSH_WFXM_NODE_BIN=${process.execPath}`,

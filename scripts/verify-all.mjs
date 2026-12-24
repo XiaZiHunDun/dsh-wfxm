@@ -68,6 +68,7 @@ const SUITES = [
   { name: 'diagnostics', file: 'plugins/host/scripts/verify-diagnostics.mjs', ci: true },
   { name: 'knowledge', file: 'plugins/knowledge/scripts/verify-knowledge.mjs', ci: true },
   { name: 'knowledge-context', file: 'plugins/knowledge/scripts/verify-knowledge-context.mjs', ci: true },
+  { name: 'auto-extract', file: 'plugins/knowledge/scripts/verify-auto-extract.mjs', ci: true },
   { name: 'capabilities', file: 'plugins/knowledge/scripts/verify-capabilities.mjs', ci: true },
   { name: 'capability-install', file: 'plugins/knowledge/scripts/verify-capability-install.mjs', ci: true },
   { name: 'capability-adapters', file: 'plugins/knowledge/scripts/verify-capability-adapters.mjs', ci: true },
