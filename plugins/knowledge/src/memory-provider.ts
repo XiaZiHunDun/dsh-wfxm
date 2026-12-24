@@ -93,6 +93,64 @@ export interface MemoryFeedbackResult {
   reason: string
 }
 
+export interface MemoryForgottenItem {
+  id: string
+  title: string
+  reason: string
+}
+
+export interface MemoryForgottenInput {
+  projectId?: string | null
+  limit?: number
+}
+
+export interface MemoryForgottenResult {
+  supported: boolean
+  items: MemoryForgottenItem[]
+  reason: string
+}
+
+export interface MemoryRestoreInput {
+  ids: string[]
+  projectId?: string | null
+  now?: string
+}
+
+export interface MemoryRestoreResult {
+  supported: boolean
+  restored: string[]
+  reason: string
+}
+
+export interface MemoryExpireInput {
+  projectId?: string | null
+  ttlDays?: number
+  now?: string
+}
+
+export interface MemoryExpireResult {
+  supported: boolean
+  forgotten: MemoryForgottenItem[]
+  reason: string
+}
+
+export interface MemoryCompactInput {
+  projectId?: string | null
+  maxChars?: number
+  apply?: boolean
+}
+
+export interface MemoryCompactResult {
+  supported: boolean
+  summary: string
+  total: number
+  kept: number
+  dropped: number
+  applied: boolean
+  supersededIds: string[]
+  reason: string
+}
+
 export interface MemoryProvider {
   readonly name: MemoryProviderName
   context(input?: MemoryContextInput): Promise<MemoryContextBlock>
@@ -100,6 +158,10 @@ export interface MemoryProvider {
   remember(input: MemoryRememberInput): Promise<MemoryRememberResult>
   feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult>
   health(): Promise<MemoryProviderHealth>
+  listForgotten(input?: MemoryForgottenInput): Promise<MemoryForgottenResult>
+  restore(input: MemoryRestoreInput): Promise<MemoryRestoreResult>
+  expire(input?: MemoryExpireInput): Promise<MemoryExpireResult>
+  compact(input?: MemoryCompactInput): Promise<MemoryCompactResult>
 }
 
 export interface AgentRagMemoryConfig {
@@ -367,6 +429,31 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
         ok: true,
         reason: 'local fact cards are served from ops.sqlite',
         degraded: false,
+      }
+    },
+
+    async listForgotten() {
+      return { supported: false, items: [], reason: 'local provider has no recycle bin; requires agent-rag' }
+    },
+
+    async restore() {
+      return { supported: false, restored: [], reason: 'local provider has no recycle bin; requires agent-rag' }
+    },
+
+    async expire() {
+      return { supported: false, forgotten: [], reason: 'local provider has no TTL archive; requires agent-rag' }
+    },
+
+    async compact() {
+      return {
+        supported: false,
+        summary: '',
+        total: 0,
+        kept: 0,
+        dropped: 0,
+        applied: false,
+        supersededIds: [],
+        reason: 'local provider has no fact compaction; requires agent-rag',
       }
     },
   }

@@ -9,15 +9,24 @@
 
 import type {
   AgentRagMemoryConfig,
+  MemoryCompactInput,
+  MemoryCompactResult,
   MemoryContextBlock,
+  MemoryExpireInput,
+  MemoryExpireResult,
   MemoryFeedbackInput,
   MemoryFeedbackResult,
+  MemoryForgottenInput,
+  MemoryForgottenItem,
+  MemoryForgottenResult,
   MemoryHit,
   MemoryProvider,
   MemoryProviderHealth,
   MemoryRecallInput,
   MemoryRememberInput,
   MemoryRememberResult,
+  MemoryRestoreInput,
+  MemoryRestoreResult,
 } from './memory-provider.js'
 
 interface AgentRagRecord {
@@ -60,6 +69,27 @@ function hitsOf(value: unknown): MemoryHit[] {
   return value.map(hitOf).filter((hit): hit is MemoryHit => hit !== null)
 }
 
+function forgottenItemsOf(value: unknown): MemoryForgottenItem[] {
+  if (!Array.isArray(value)) return []
+  const items: MemoryForgottenItem[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const rec = entry as Record<string, unknown>
+    if (typeof rec.id !== 'string' || rec.id === '') continue
+    items.push({
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : '',
+      reason: typeof rec.reason === 'string' ? rec.reason : '',
+    })
+  }
+  return items
+}
+
+function stringListOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item !== '')
+}
+
 export function createAgentRagProvider(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,
@@ -72,6 +102,22 @@ export function createAgentRagProvider(
         authorization: `Bearer ${config.token}`,
       },
       body: JSON.stringify({ ownerId: config.owner, ...body }),
+      signal: AbortSignal.timeout(config.timeoutMs),
+    })
+    if (!response.ok) {
+      throw new Error(`agent-rag ${path} failed: HTTP ${response.status}`)
+    }
+    const payload = (await response.json()) as unknown
+    return typeof payload === 'object' && payload !== null
+      ? payload as Record<string, unknown>
+      : {}
+  }
+
+  async function callGet(path: string, params: Record<string, string>): Promise<Record<string, unknown>> {
+    const search = new URLSearchParams({ ownerId: config.owner, ...params })
+    const response = await fetchImpl(`${config.url}${path}?${search.toString()}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${config.token}` },
       signal: AbortSignal.timeout(config.timeoutMs),
     })
     if (!response.ok) {
@@ -184,6 +230,72 @@ export function createAgentRagProvider(
       return {
         accepted,
         reason: duplicates > 0 ? `${duplicates} duplicate signal(s) ignored` : 'feedback recorded',
+      }
+    },
+
+    async listForgotten(input: MemoryForgottenInput = {}): Promise<MemoryForgottenResult> {
+      const params: Record<string, string> = {}
+      if (input.projectId !== null && input.projectId !== undefined && input.projectId !== '') {
+        params.projectId = input.projectId
+      }
+      if (input.limit !== undefined) params.limit = String(input.limit)
+      const payload = await callGet('/v1/forgotten', params)
+      const items = forgottenItemsOf(payload.forgotten ?? payload.items)
+      return { supported: true, items, reason: `${items.length} forgotten record(s)` }
+    },
+
+    async restore(input: MemoryRestoreInput): Promise<MemoryRestoreResult> {
+      if (input.ids.length === 0) {
+        return { supported: true, restored: [], reason: 'no record ids' }
+      }
+      const payload = await call('/v1/restore', {
+        ids: input.ids,
+        ...input.projectId === null || input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId },
+        ...input.now === undefined ? {} : { now: input.now },
+      })
+      const restored = stringListOf(payload.restored)
+      return { supported: true, restored, reason: `restored ${restored.length} record(s)` }
+    },
+
+    async expire(input: MemoryExpireInput = {}): Promise<MemoryExpireResult> {
+      const payload = await call('/v1/expire', {
+        ...input.projectId === null || input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId },
+        ...input.ttlDays === undefined ? {} : { ttlDays: input.ttlDays },
+        ...input.now === undefined ? {} : { now: input.now },
+      })
+      const forgotten = forgottenItemsOf(payload.forgotten)
+      return { supported: true, forgotten, reason: `archived ${forgotten.length} expired record(s)` }
+    },
+
+    async compact(input: MemoryCompactInput = {}): Promise<MemoryCompactResult> {
+      const payload = await call('/v1/compact', {
+        ...input.projectId === null || input.projectId === undefined
+          ? {}
+          : { projectId: input.projectId },
+        ...input.maxChars === undefined ? {} : { maxChars: input.maxChars },
+        ...input.apply === undefined ? {} : { apply: input.apply },
+      })
+      const summary = typeof payload.summary === 'string' ? payload.summary : ''
+      const total = typeof payload.total === 'number' ? payload.total : 0
+      const kept = typeof payload.kept === 'number' ? payload.kept : 0
+      const dropped = typeof payload.dropped === 'number' ? payload.dropped : 0
+      const applied = payload.applied === true
+      const supersededIds = stringListOf(payload.supersededIds)
+      return {
+        supported: true,
+        summary,
+        total,
+        kept,
+        dropped,
+        applied,
+        supersededIds,
+        reason: applied
+          ? `compacted and superseded ${supersededIds.length} record(s)`
+          : `compaction preview: kept ${kept}/${total}, dropped ${dropped}`,
       }
     },
   }

@@ -60,6 +60,10 @@ export const MEMORY_TOOL_RISK = {
   mem_resolve: 'R1',
   mem_health: 'R0',
   mem_provider_health: 'R0',
+  mem_forgotten: 'R0',
+  mem_restore: 'R1',
+  mem_expire: 'R1',
+  mem_compact: 'R1',
   file_ref: 'R0',
   session_search: 'R0',
 } as const satisfies Record<string, 'R0' | 'R1'>
@@ -356,6 +360,61 @@ const FEEDBACK_SCHEMA = {
   additionalProperties: false,
   properties: {
     accepted: { type: 'integer', required: true },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const FORGOTTEN_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const FORGOTTEN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supported: { type: 'boolean', required: true },
+    items: { type: 'array', required: true, items: FORGOTTEN_ITEM_SCHEMA },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const RESTORE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supported: { type: 'boolean', required: true },
+    restored: { type: 'array', required: true, items: { type: 'string' } },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const EXPIRE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supported: { type: 'boolean', required: true },
+    forgotten: { type: 'array', required: true, items: FORGOTTEN_ITEM_SCHEMA },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const COMPACT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supported: { type: 'boolean', required: true },
+    summary: { type: 'string', required: true },
+    total: { type: 'integer', required: true },
+    kept: { type: 'integer', required: true },
+    dropped: { type: 'integer', required: true },
+    applied: { type: 'boolean', required: true },
+    supersededIds: { type: 'array', required: true, items: { type: 'string' } },
     reason: { type: 'string', required: true },
   },
 } as const
@@ -992,6 +1051,104 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     },
     async execute() {
       return provider.health()
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_forgotten',
+    description: 'List restorable forgotten records in agent-rag recycle bin (GET /v1/forgotten). Read-only; returns supported=false on the local provider.',
+    parameters: {
+      projectId: { type: 'string', description: 'Optional project scope id; omit to list across user/all scopes.' },
+      limit: { type: 'integer', description: 'Max records to return (1-100).' },
+    },
+    output: {
+      schema: FORGOTTEN_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.supported
+          ? value.reason
+          : value.items.length === 0
+            ? 'no forgotten records'
+            : value.items.map((item) => `- ${item.id} ${item.title} (${item.reason})`).join('\n'),
+      }],
+    },
+    async execute(args) {
+      return provider.listForgotten({
+        ...args.projectId === undefined ? {} : { projectId: args.projectId },
+        ...args.limit === undefined ? {} : { limit: args.limit },
+      })
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_restore',
+    description: 'Restore forgotten records from agent-rag recycle bin (POST /v1/restore). Only restorable superseded records are reactivated; returns supported=false on the local provider.',
+    parameters: {
+      ids: { type: 'array', required: true, items: { type: 'string' }, description: 'Record ids returned by mem_forgotten / mem_expire / mem_compact.' },
+      projectId: { type: 'string', description: 'Optional project scope id.' },
+    },
+    output: {
+      schema: RESTORE_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.supported ? value.reason : `${value.reason}: ${value.restored.join(', ') || 'none'}`,
+      }],
+    },
+    async execute(args) {
+      return provider.restore({
+        ids: args.ids,
+        ...args.projectId === undefined ? {} : { projectId: args.projectId },
+      })
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_expire',
+    description: 'Archive expired records into agent-rag recycle bin (POST /v1/expire). Archived records remain restorable via mem_restore; returns supported=false on the local provider.',
+    parameters: {
+      projectId: { type: 'string', description: 'Optional project scope id; omit to check all owner scopes.' },
+      ttlDays: { type: 'integer', description: 'TTL threshold in days; defaults to server setting.' },
+    },
+    output: {
+      schema: EXPIRE_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.supported
+          ? value.reason
+          : `${value.reason}${value.forgotten.length === 0 ? '' : `: ${value.forgotten.map((f) => f.id).join(', ')}`}`,
+      }],
+    },
+    async execute(args) {
+      return provider.expire({
+        ...args.projectId === undefined ? {} : { projectId: args.projectId },
+        ...args.ttlDays === undefined ? {} : { ttlDays: args.ttlDays },
+      })
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_compact',
+    description: 'Compact active facts in one agent-rag scope (POST /v1/compact). Defaults to read-only preview (apply=false); pass apply=true to mark fully dropped source records superseded (still restorable via mem_restore). Returns supported=false on the local provider.',
+    parameters: {
+      projectId: { type: 'string', description: 'Optional project scope id; omit for user scope.' },
+      maxChars: { type: 'integer', description: 'Character budget for kept fact values.' },
+      apply: { type: 'boolean', description: 'false (default) = read-only preview; true = mark dropped source records superseded.' },
+    },
+    output: {
+      schema: COMPACT_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.supported
+          ? value.reason
+          : `${value.reason}\n${value.summary || '(empty summary)'}`,
+      }],
+    },
+    async execute(args) {
+      return provider.compact({
+        ...args.projectId === undefined ? {} : { projectId: args.projectId },
+        ...args.maxChars === undefined ? {} : { maxChars: args.maxChars },
+        ...args.apply === undefined ? {} : { apply: args.apply },
+      })
     },
   }))
 

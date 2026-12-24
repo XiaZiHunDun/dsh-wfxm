@@ -180,6 +180,62 @@ await check('tools cap recall at the fact budget and expose file_ref / provider 
     && health.ok === true
 })
 
+await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact) map HTTP contract', async () => {
+  const calls = []
+  const provider = createAgentRagProvider(
+    { url: 'http://rag.local', token: 'tok', owner: 'owner-1', maxChars: 1000, timeoutMs: 2000 },
+    async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(String(init.body)) : null })
+      const target = String(url)
+      if (target.includes('/v1/forgotten')) {
+        return new Response(JSON.stringify({ forgotten: [{ id: 'f1', title: 't1', reason: 'expired' }] }), { status: 200 })
+      }
+      if (target.includes('/v1/restore')) {
+        return new Response(JSON.stringify({ restored: ['f1'] }), { status: 200 })
+      }
+      if (target.includes('/v1/expire')) {
+        return new Response(JSON.stringify({ forgotten: [{ id: 'f2', title: 't2', reason: 'ttl' }] }), { status: 200 })
+      }
+      if (target.includes('/v1/compact')) {
+        return new Response(JSON.stringify({
+          summary: 's', total: 3, kept: 2, dropped: 1, applied: true, supersededIds: ['f3'],
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    },
+  )
+  const forgotten = await provider.listForgotten({ projectId: 'p1', limit: 10 })
+  const restored = await provider.restore({ ids: ['f1'], projectId: 'p1' })
+  const expired = await provider.expire({ ttlDays: 30 })
+  const compacted = await provider.compact({ projectId: 'p1', maxChars: 120, apply: true })
+  return forgotten.supported === true && forgotten.items.length === 1 && forgotten.items[0].id === 'f1'
+    && calls[0].method === 'GET' && calls[0].url.includes('ownerId=owner-1') && calls[0].url.includes('projectId=p1')
+    && restored.supported === true && restored.restored.length === 1 && restored.restored[0] === 'f1'
+    && expired.supported === true && expired.forgotten.length === 1 && expired.forgotten[0].id === 'f2'
+    && compacted.supported === true && compacted.applied === true
+    && compacted.supersededIds.length === 1 && compacted.supersededIds[0] === 'f3'
+    && calls[3].body.apply === true && calls[3].body.maxChars === 120
+})
+
+await check('local provider degrades maintenance tools gracefully without throwing', async () => {
+  const store = createMemoryStore(join(dir, 'maint-local.sqlite'))
+  const registered = []
+  registerMemoryTools(
+    { tools: { register: (tool) => registered.push(tool) } },
+    { store, probe: createPathProbe(), env: {} },
+  )
+  const tools = new Map(registered.map((tool) => [tool.name, tool]))
+  const forgotten = await tools.get('mem_forgotten').execute({})
+  const restored = await tools.get('mem_restore').execute({ ids: ['f1'] })
+  const expired = await tools.get('mem_expire').execute({ ttlDays: 30 })
+  const compacted = await tools.get('mem_compact').execute({ maxChars: 100, apply: true })
+  store.close()
+  return forgotten.supported === false && forgotten.items.length === 0
+    && restored.supported === false && restored.restored.length === 0
+    && expired.supported === false && expired.forgotten.length === 0
+    && compacted.supported === false && compacted.applied === false && compacted.supersededIds.length === 0
+})
+
 rmSync(dir, { recursive: true, force: true })
 console.log(`\n${pass} passed · ${fail} failed`)
 if (fail > 0) process.exit(1)
