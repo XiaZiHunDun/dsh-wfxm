@@ -152,6 +152,23 @@ export interface MemoryCompactResult {
   reason: string
 }
 
+/**
+ * Hard-delete target for `POST /v1/forget` (F28). `id` and `source` are
+ * mutually exclusive; both exclude `projectId` (agent-rag contract).
+ */
+export interface MemoryForgetInput {
+  id?: string
+  source?: string
+  /** Scope wipe with the configured owner — only when neither id nor source. */
+  projectId?: string | null
+}
+
+export interface MemoryForgetResult {
+  supported: boolean
+  deleted: number
+  reason: string
+}
+
 export interface MemoryProvider {
   readonly name: MemoryProviderName
   context(input?: MemoryContextInput): Promise<MemoryContextBlock>
@@ -163,6 +180,7 @@ export interface MemoryProvider {
   restore(input: MemoryRestoreInput): Promise<MemoryRestoreResult>
   expire(input?: MemoryExpireInput): Promise<MemoryExpireResult>
   compact(input?: MemoryCompactInput): Promise<MemoryCompactResult>
+  forget(input: MemoryForgetInput): Promise<MemoryForgetResult>
 }
 
 export interface AgentRagMemoryConfig {
@@ -569,6 +587,14 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
         applied: false,
         supersededIds: [],
         reason: 'local provider has no fact compaction; requires agent-rag',
+      }
+    },
+
+    async forget() {
+      return {
+        supported: false,
+        deleted: 0,
+        reason: 'local provider has no hard forget; requires agent-rag',
       }
     },
   }

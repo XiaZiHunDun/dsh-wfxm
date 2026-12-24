@@ -1040,12 +1040,13 @@ async function main() {
           // Follows the active provider: agent-rag preferences write through
           // memoryProvider; proposals stay local, matching mem_propose.
           // Natural speech fallback runs asynchronously on the resident decision
-          // runner (`mem-extract` session) so it never blocks the front-desk reply.
+          // runner. Each extract gets a unique sessionKey (F29) so concurrent
+          // turns never collide on a shared write handle.
           memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0' && stores?.memory != null
             ? {
                 captureTurn: (turn) => {
                   const llmExtract = decideRunner !== null && process.env.DSH_WFXM_MEMORY_LLM_EXTRACT !== '0'
-                    ? (prompt) => decideRunner(prompt, 'mem-extract')
+                    ? (prompt) => decideRunner(prompt, `mem-extract-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
                     : null
                   void captureMemoryFromTurn(stores.memory, turn, memoryProvider, { llmExtract })
                     .catch((error) => log('host:warn', `memory auto-capture failed: ${error instanceof Error ? error.message : String(error)}`))

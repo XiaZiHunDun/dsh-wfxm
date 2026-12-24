@@ -181,7 +181,7 @@ await check('tools cap recall at the fact budget and expose file_ref / provider 
     && health.ok === true
 })
 
-await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact) map HTTP contract', async () => {
+await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact/forget) map HTTP contract', async () => {
   const calls = []
   const provider = createAgentRagProvider(
     { url: 'http://rag.local', token: 'tok', owner: 'owner-1', maxChars: 1000, timeoutMs: 2000 },
@@ -202,6 +202,9 @@ await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact) 
           summary: 's', total: 3, kept: 2, dropped: 1, applied: true, supersededIds: ['f3'],
         }), { status: 200 })
       }
+      if (target.includes('/v1/forget')) {
+        return new Response(JSON.stringify({ deleted: 1 }), { status: 200 })
+      }
       return new Response('{}', { status: 404 })
     },
   )
@@ -209,6 +212,7 @@ await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact) 
   const restored = await provider.restore({ ids: ['f1'], projectId: 'p1' })
   const expired = await provider.expire({ ttlDays: 30 })
   const compacted = await provider.compact({ projectId: 'p1', maxChars: 120, apply: true })
+  const forgotById = await provider.forget({ id: 'mem_abc' })
   return forgotten.supported === true && forgotten.items.length === 1 && forgotten.items[0].id === 'f1'
     && calls[0].method === 'GET' && calls[0].url.includes('ownerId=owner-1') && calls[0].url.includes('projectId=p1')
     && restored.supported === true && restored.restored.length === 1 && restored.restored[0] === 'f1'
@@ -216,6 +220,9 @@ await check('agent-rag maintenance endpoints (forgotten/restore/expire/compact) 
     && compacted.supported === true && compacted.applied === true
     && compacted.supersededIds.length === 1 && compacted.supersededIds[0] === 'f3'
     && calls[3].body.apply === true && calls[3].body.maxChars === 120
+    && forgotById.supported === true && forgotById.deleted === 1
+    && calls[4].body.id === 'mem_abc' && calls[4].body.confirm === true
+    && calls[4].body.ownerId === undefined
 })
 
 await check('local provider degrades maintenance tools gracefully without throwing', async () => {
@@ -230,11 +237,13 @@ await check('local provider degrades maintenance tools gracefully without throwi
   const restored = await tools.get('mem_restore').execute({ ids: ['f1'] })
   const expired = await tools.get('mem_expire').execute({ ttlDays: 30 })
   const compacted = await tools.get('mem_compact').execute({ maxChars: 100, apply: true })
+  const forgot = await tools.get('mem_forget').execute({ id: 'mem_x' })
   store.close()
   return forgotten.supported === false && forgotten.items.length === 0
     && restored.supported === false && restored.restored.length === 0
     && expired.supported === false && expired.forgotten.length === 0
     && compacted.supported === false && compacted.applied === false && compacted.supersededIds.length === 0
+    && forgot.supported === false && forgot.deleted === 0
 })
 
 await check('provider memory read port adapts async agent-rag recall with timeout fallback', async () => {
@@ -254,6 +263,7 @@ await check('provider memory read port adapts async agent-rag recall with timeou
     async restore() { return { supported: true, restored: [], reason: '' } },
     async expire() { return { supported: true, forgotten: [], reason: '' } },
     async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+    async forget() { return { supported: true, deleted: 0, reason: '' } },
   }
   const port = createProviderMemoryReadPort(provider)
   const projectViews = await port.search('端口', 'proj-alpha')

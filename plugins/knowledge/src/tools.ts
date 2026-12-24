@@ -64,6 +64,7 @@ export const MEMORY_TOOL_RISK = {
   mem_restore: 'R1',
   mem_expire: 'R1',
   mem_compact: 'R1',
+  mem_forget: 'R1',
   file_ref: 'R0',
   session_search: 'R0',
 } as const satisfies Record<string, 'R0' | 'R1'>
@@ -415,6 +416,16 @@ const COMPACT_SCHEMA = {
     dropped: { type: 'integer', required: true },
     applied: { type: 'boolean', required: true },
     supersededIds: { type: 'array', required: true, items: { type: 'string' } },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const FORGET_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    supported: { type: 'boolean', required: true },
+    deleted: { type: 'integer', required: true },
     reason: { type: 'string', required: true },
   },
 } as const
@@ -1164,6 +1175,36 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         ...args.projectId === undefined ? {} : { projectId: args.projectId },
         ...args.maxChars === undefined ? {} : { maxChars: args.maxChars },
         ...args.apply === undefined ? {} : { apply: args.apply },
+      })
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_forget',
+    description: 'Hard-delete a memory record in agent-rag (POST /v1/forget, irreversible). Prefer id from mem_recall; alternatively pass source client name. Do not invent ids — recall first. Returns supported=false on the local provider. Prefer mem_remember with a correction when the user wants an update rather than a hard delete.',
+    parameters: {
+      id: { type: 'string', description: 'Record id from mem_recall (preferred). Mutually exclusive with source.' },
+      source: { type: 'string', description: 'Delete every record whose source.client matches. Mutually exclusive with id.' },
+    },
+    output: {
+      schema: FORGET_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.supported ? value.reason : value.reason,
+      }],
+    },
+    async execute(args) {
+      const id = typeof args.id === 'string' ? args.id.trim() : ''
+      const source = typeof args.source === 'string' ? args.source.trim() : ''
+      if (id !== '' && source !== '') {
+        throw new Error('mem_forget: pass either id or source, not both')
+      }
+      if (id === '' && source === '') {
+        throw new Error('mem_forget: id or source is required')
+      }
+      return provider.forget({
+        ...id === '' ? {} : { id },
+        ...source === '' ? {} : { source },
       })
     },
   }))

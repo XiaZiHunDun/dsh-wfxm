@@ -116,6 +116,7 @@ try {
       async restore() { return { supported: true, restored: [], reason: '' } },
       async expire() { return { supported: true, forgotten: [], reason: '' } },
       async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+      async forget() { return { supported: true, deleted: 0, reason: '' } },
     }
     const out = await captureMemoryFromTurn(store, { text: '以后统一用 bun 管理依赖', projectId: null }, provider)
     const facts = store.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })
@@ -145,6 +146,7 @@ try {
       async restore() { return { supported: true, restored: [], reason: '' } },
       async expire() { return { supported: true, forgotten: [], reason: '' } },
       async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+      async forget() { return { supported: true, deleted: 0, reason: '' } },
     }
     const directOut = await captureMemoryFromTurn(
       store,

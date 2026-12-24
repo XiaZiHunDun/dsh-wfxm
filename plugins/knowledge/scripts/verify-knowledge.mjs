@@ -368,8 +368,8 @@ const { ctx, registered } = makeCtx()
 registerMemoryTools(ctx, { store, probe: createPathProbe(), now: () => now })
 const tools = new Map(registered.map((tool) => [tool.name, tool]))
 
-await check('registers fifteen tools with their risk baseline', () => {
-  return registered.length === 15
+await check('registers sixteen tools with their risk baseline', () => {
+  return registered.length === 16
     && tools.has('mem_facts')
     && tools.has('mem_recall')
     && tools.has('mem_feedback')
@@ -383,6 +383,7 @@ await check('registers fifteen tools with their risk baseline', () => {
     && tools.has('mem_restore')
     && tools.has('mem_expire')
     && tools.has('mem_compact')
+    && tools.has('mem_forget')
     && tools.has('file_ref')
     && tools.has('session_search')
     && MEMORY_TOOL_RISK.mem_facts === 'R0'
@@ -398,6 +399,7 @@ await check('registers fifteen tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_restore === 'R1'
     && MEMORY_TOOL_RISK.mem_expire === 'R1'
     && MEMORY_TOOL_RISK.mem_compact === 'R1'
+    && MEMORY_TOOL_RISK.mem_forget === 'R1'
     && MEMORY_TOOL_RISK.file_ref === 'R0'
     && MEMORY_TOOL_RISK.session_search === 'R0'
 })

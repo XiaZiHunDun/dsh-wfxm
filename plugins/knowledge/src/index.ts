@@ -114,6 +114,8 @@ export type {
   MemoryExpireResult,
   MemoryFeedbackInput,
   MemoryFeedbackResult,
+  MemoryForgetInput,
+  MemoryForgetResult,
   MemoryForgottenInput,
   MemoryForgottenItem,
   MemoryForgottenResult,

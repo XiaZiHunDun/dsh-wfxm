@@ -45,6 +45,7 @@ export const PLUGIN_TOOL_RISK: Readonly<Record<string, 'R0' | 'R1' | 'R2' | 'R3'
   mem_expire: 'R1',
   mem_facts: 'R0',
   mem_feedback: 'R0',
+  mem_forget: 'R1',
   mem_forgotten: 'R0',
   mem_health: 'R0',
   mem_proposals: 'R0',

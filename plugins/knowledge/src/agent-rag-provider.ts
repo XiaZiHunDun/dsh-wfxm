@@ -16,6 +16,8 @@ import type {
   MemoryExpireResult,
   MemoryFeedbackInput,
   MemoryFeedbackResult,
+  MemoryForgetInput,
+  MemoryForgetResult,
   MemoryForgottenInput,
   MemoryForgottenItem,
   MemoryForgottenResult,
@@ -94,14 +96,21 @@ export function createAgentRagProvider(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,
 ): MemoryProvider {
-  async function call(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async function call(
+    path: string,
+    body: Record<string, unknown>,
+    options: { injectOwner?: boolean } = {},
+  ): Promise<Record<string, unknown>> {
+    // /v1/forget with id|source rejects ownerId (mutually exclusive). Default
+    // paths still inject the configured owner so callers stay concise.
+    const injectOwner = options.injectOwner !== false
     const response = await fetchImpl(`${config.url}${path}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${config.token}`,
       },
-      body: JSON.stringify({ ownerId: config.owner, ...body }),
+      body: JSON.stringify(injectOwner ? { ownerId: config.owner, ...body } : body),
       signal: AbortSignal.timeout(config.timeoutMs),
     })
     if (!response.ok) {
@@ -296,6 +305,39 @@ export function createAgentRagProvider(
         reason: applied
           ? `compacted and superseded ${supersededIds.length} record(s)`
           : `compaction preview: kept ${kept}/${total}, dropped ${dropped}`,
+      }
+    },
+
+    async forget(input: MemoryForgetInput): Promise<MemoryForgetResult> {
+      const id = input.id?.trim() || undefined
+      const source = input.source?.trim() || undefined
+      if (id !== undefined && source !== undefined) {
+        throw new Error('mem_forget: id and source are mutually exclusive')
+      }
+      if (id === undefined && source === undefined) {
+        // Scope wipe keeps the configured owner; projectId is optional.
+        const payload = await call('/v1/forget', {
+          confirm: true,
+          ...input.projectId === null || input.projectId === undefined
+            ? {}
+            : { projectId: input.projectId },
+        })
+        const deleted = typeof payload.deleted === 'number' ? payload.deleted : 0
+        return { supported: true, deleted, reason: `deleted ${deleted} record(s) in scope` }
+      }
+      // id/source must not carry ownerId — agent-rag rejects the mix.
+      const payload = await call('/v1/forget', {
+        confirm: true,
+        ...id === undefined ? {} : { id },
+        ...source === undefined ? {} : { source },
+      }, { injectOwner: false })
+      const deleted = typeof payload.deleted === 'number' ? payload.deleted : 0
+      return {
+        supported: true,
+        deleted,
+        reason: deleted === 0
+          ? 'no matching record to forget'
+          : `deleted ${deleted} record(s)`,
       }
     },
   }

@@ -100,7 +100,7 @@ const host = createWfxmHost({
     ? {
         captureTurn: (turn) => {
           const llmExtract = decideRunner !== null && process.env.DSH_WFXM_MEMORY_LLM_EXTRACT !== '0'
-            ? (prompt) => decideRunner(prompt, 'mem-extract')
+            ? (prompt) => decideRunner(prompt, `mem-extract-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
             : null
           return captureMemoryFromTurn(memoryStore, turn, memoryProvider, { llmExtract })
         },
