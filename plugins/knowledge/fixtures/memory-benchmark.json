@@ -1,0 +1,633 @@
+{
+  "version": 1,
+  "description": "L1 Personal Agent 长期记忆离线黄金评测集（64 例，覆盖 docs/35 §3.1 六类场景）",
+  "cases": [
+    {
+      "id": "A01",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "包管理器偏好", "text": "前端和 Node 项目统一使用 pnpm，不要用 npm 或 yarn" }
+      ],
+      "query": "我平时用什么包管理器",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A02",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "回复语言", "text": "所有对话和代码解释默认使用中文回复" }
+      ],
+      "query": "我要求用什么语言回复",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A03",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "所在时区", "text": "用户位于上海，时区为 Asia/Shanghai (UTC+8)" }
+      ],
+      "query": "我的时区是哪里",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A04",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "称呼方式", "text": "日常沟通直接叫我老崔即可" }
+      ],
+      "query": "平时怎么称呼我",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A05",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "主力语言", "text": "后端开发优先选择 TypeScript 和 Go" }
+      ],
+      "query": "我后端常用什么编程语言",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A06",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "编辑器偏好", "text": "日常写代码使用 VS Code 和 Cursor，开启 Vim 键位" }
+      ],
+      "query": "我用什么代码编辑器",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A07",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "咖啡偏好", "text": "喝咖啡只喝冰美式，不加糖不加奶" }
+      ],
+      "query": "我喜欢喝什么咖啡",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A08",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "宠物信息", "text": "家里养了一只橘猫，名字叫元宝" }
+      ],
+      "query": "我家猫叫什么名字",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A09",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "提交流程", "text": "修改代码后先跑单测再 git commit，推送前必须确认" }
+      ],
+      "query": "git commit 和推送有什么要求",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A10",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "部署方式", "text": "生产部署使用普通目录 release 解包，不用 Docker 容器" }
+      ],
+      "query": "生产环境用什么部署方式",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A11",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "文档格式", "text": "技术方案文档统一写 Markdown 并放进 docs 目录" }
+      ],
+      "query": "技术文档用什么格式放哪里",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "A12",
+      "category": "explicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "运动习惯", "text": "每周二和周四晚上八点去健身房跑步" }
+      ],
+      "query": "我每周几去健身房",
+      "expectedRef": "r1"
+    },
+
+    {
+      "id": "B01",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "免打扰时段", "text": "早上九点之前不要发送任何提醒或推送通知" }
+      ],
+      "query": "早上八点能发提醒吗",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B02",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "服务器内存限制", "text": "测试服务器总内存只有 4GB，跑编译时注意限制并发" }
+      ],
+      "query": "测试服务器内存有多大",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B03",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "固定例会", "text": "每周一上午十点有团队周会，不能排其他安排" }
+      ],
+      "query": "周一上午十点有安排吗",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B04",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "出行偏好", "text": "出差优先选高铁靠窗座位，尽量不坐红眼航班" }
+      ],
+      "query": "出差坐高铁还是飞机偏好",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B05",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "数据库偏好", "text": "单机小项目优先选 SQLite，尽量少引入外部数据库服务" }
+      ],
+      "query": "单机小项目优先用什么数据库",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B06",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "报错排查习惯", "text": "排查问题时先给根因和复现命令，再给修复方案" }
+      ],
+      "query": "排查报错应该怎么汇报",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B07",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "开发账号", "text": "日常开发使用 ailearn 普通用户 SSH 登录，避免直接用 root" }
+      ],
+      "query": "日常开发用哪个 Linux 账号",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B08",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "饮食忌辣", "text": "平时吃不了太辣，点川菜湘菜要选微辣或免辣" }
+      ],
+      "query": "我能吃辣吗",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B09",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "代码注释风格", "text": "关键设计约束和边界条件用简洁注释说明为什么，不要写废话注释" }
+      ],
+      "query": "代码注释有什么风格要求",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "B10",
+      "category": "implicit",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "备份策略", "text": "每次生产升级前必须先打本地 tar.gz 备份并核对 sha256" }
+      ],
+      "query": "生产升级前必须做什么备份",
+      "expectedRef": "r1"
+    },
+
+    {
+      "id": "C01",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "Node 版本", "text": "默认使用 Node 20 LTS 进行开发" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "Node 版本", "text": "已升级为默认使用 Node 24 LTS 进行开发", "supersedesRef": "old" }
+      ],
+      "query": "现在默认使用哪个 Node 版本",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C02",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "主力模型", "text": "当前主模型配置为 DeepSeek-V3" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "主力模型", "text": "当前主模型已切换为 MiniMax-M2", "supersedesRef": "old" }
+      ],
+      "query": "现在主力模型用的是哪个",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C03",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "主通知渠道", "text": "主要通知和审批走微信 ClawBot" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "主通知渠道", "text": "主要通知和审批已切换为飞书长连接", "supersedesRef": "old" }
+      ],
+      "query": "现在主要通知和审批走哪个渠道",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C04",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "居住城市", "text": "目前常驻城市是北京" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "居住城市", "text": "已经搬家，目前常驻城市是杭州", "supersedesRef": "old" }
+      ],
+      "query": "我现在常驻哪个城市",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C05",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "前端框架", "text": "新页面默认使用 Vue 3" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "前端框架", "text": "新页面已改为默认使用 React 19", "supersedesRef": "old" }
+      ],
+      "query": "新页面默认用什么前端框架",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C06",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "日报推送时间", "text": "每日任务日报在早上 8:00 推送" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "日报推送时间", "text": "每日任务日报调整为早上 9:00 推送", "supersedesRef": "old" }
+      ],
+      "query": "每日任务日报几点推送",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C07",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "测试框架", "text": "TypeScript 单测使用 Jest" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "测试框架", "text": "TypeScript 单测已改为 Node 内置 node:test", "supersedesRef": "old" }
+      ],
+      "query": "TypeScript 单测用什么测试框架",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C08",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "云服务商", "text": "测试机器部署在阿里云华东一区" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "云服务商", "text": "测试机器已迁移到腾讯云上海区", "supersedesRef": "old" }
+      ],
+      "query": "测试机器现在在哪个云服务商",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C09",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "回执长度阈值", "text": "长回执超过 1200 字转附件" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "回执长度阈值", "text": "长回执超过 600 字就转成 Markdown 附件", "supersedesRef": "old" }
+      ],
+      "query": "长回执超过多少字转附件",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+    {
+      "id": "C10",
+      "category": "conflict",
+      "writes": [
+        { "ref": "old", "scope": "user", "kind": "preference", "title": "早餐习惯", "text": "工作日早餐常喝豆浆配油条" },
+        { "ref": "new", "scope": "user", "kind": "preference", "title": "早餐习惯", "text": "最近控糖，工作日早餐改为水煮蛋配燕麦", "supersedesRef": "old" }
+      ],
+      "query": "我现在工作日早餐吃什么",
+      "expectedRef": "new",
+      "forbiddenRef": "old"
+    },
+
+    {
+      "id": "D01",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "过敏原", "text": "对海鲜严重过敏，虾蟹贝类一律不能碰" }
+      ],
+      "query": "周末聚餐订餐厅点菜有什么忌口",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D02",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "表达习惯", "text": "回答务必简短直接，先说结论，禁止长篇大论和套话" }
+      ],
+      "query": "输出报告的篇幅和行文风格要求",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D03",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "宿主机系统", "text": "主开发机运行 Ubuntu 22.04 Linux 发行版" }
+      ],
+      "query": "我的操作系统环境是什么",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D04",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "上线审批", "text": "重启线上进程或发布新版本前必须由 owner 明确点头批准" }
+      ],
+      "query": "变更生产环境的权限管控规则",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D05",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "夜间作息", "text": "每天晚上十一点半准时睡觉，睡前不看工作消息" }
+      ],
+      "query": "深夜发告警合适吗",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D06",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "依赖原则", "text": "写脚本尽量只用 Node 原生模块，避免引入第三方重型依赖" }
+      ],
+      "query": "能不能新装一个外部 npm 库来做解析",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D07",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "测试纪律", "text": "声称功能完成前必须给出刚刚跑过的新鲜测试输出，不能沿用旧结果" }
+      ],
+      "query": "交付验收标准是什么",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D08",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "乳糖不耐受", "text": "喝纯牛奶会拉肚子，饮品需要换燕麦奶或无乳糖奶" }
+      ],
+      "query": "帮我买拿铁要注意什么",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D09",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "分支策略", "text": "个人仓库直接小步提交到 main，不开冗长的长期特性分支" }
+      ],
+      "query": "git 工作流习惯",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D10",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "网络代理", "text": "本机访问 GitHub 偶发超时，推送命令建议加超时和保活参数" }
+      ],
+      "query": "海外代码托管连通性问题怎么处理",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D11",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "重构边界", "text": "每次改动保持独立可中止，不做一次性大重构" }
+      ],
+      "query": "代码演进节奏和拆片原则",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "D12",
+      "category": "paraphrase",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "阅读偏好", "text": "睡前喜欢看科幻小说和硬核系统架构书" }
+      ],
+      "query": "给我推荐几本业余读物",
+      "expectedRef": "r1"
+    },
+
+    {
+      "id": "E01",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 端口", "text": "proj-alpha 服务监听端口为 8081" },
+        { "ref": "b1", "scope": "project", "projectId": "proj-beta", "kind": "fact", "title": "Beta 端口", "text": "proj-beta 服务监听端口为 9092" }
+      ],
+      "query": "服务监听端口是多少",
+      "queryProjectId": "proj-alpha",
+      "expectedRef": "a1",
+      "forbiddenRef": "b1"
+    },
+    {
+      "id": "E02",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 密钥路径", "text": "proj-alpha 配置文件位于 /srv/alpha/secret.env" }
+      ],
+      "query": "Alpha 配置文件路径在哪里",
+      "queryProjectId": "proj-beta",
+      "expectedRef": null,
+      "forbiddenRef": "a1"
+    },
+    {
+      "id": "E03",
+      "category": "isolation",
+      "writes": [
+        { "ref": "u1", "scope": "user", "kind": "preference", "title": "全局代码风格", "text": "所有项目统一使用单引号且不写分号" },
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 构建命令", "text": "proj-alpha 使用 pnpm build 构建" }
+      ],
+      "query": "代码风格用单引号还是双引号",
+      "queryProjectId": "proj-beta",
+      "expectedRef": "u1",
+      "forbiddenRef": "a1"
+    },
+    {
+      "id": "E04",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 数据库", "text": "proj-alpha 使用 Postgres 16 主从集群" },
+        { "ref": "b1", "scope": "project", "projectId": "proj-beta", "kind": "fact", "title": "Beta 数据库", "text": "proj-beta 使用嵌入式 SQLite 文件库" }
+      ],
+      "query": "当前项目用什么数据库",
+      "queryProjectId": "proj-beta",
+      "expectedRef": "b1",
+      "forbiddenRef": "a1"
+    },
+    {
+      "id": "E05",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 负责人", "text": "proj-alpha 的发布审批人是王工" }
+      ],
+      "query": "发布审批人是谁",
+      "queryProjectId": null,
+      "expectedRef": null,
+      "forbiddenRef": "a1"
+    },
+    {
+      "id": "E06",
+      "category": "isolation",
+      "writes": [
+        { "ref": "b1", "scope": "project", "projectId": "proj-beta", "kind": "fact", "title": "Beta 测试命令", "text": "proj-beta 回归命令是 pnpm test:e2e" }
+      ],
+      "query": "回归命令是什么",
+      "queryProjectId": "proj-alpha",
+      "expectedRef": null,
+      "forbiddenRef": "b1"
+    },
+    {
+      "id": "E07",
+      "category": "isolation",
+      "writes": [
+        { "ref": "u1", "scope": "user", "kind": "preference", "title": "全局时区", "text": "日志时间统一展示为东八区北京时间" },
+        { "ref": "b1", "scope": "project", "projectId": "proj-beta", "kind": "fact", "title": "Beta 日志目录", "text": "proj-beta 日志写在 /var/log/beta" }
+      ],
+      "query": "日志时间按什么时区展示",
+      "queryProjectId": "proj-alpha",
+      "expectedRef": "u1",
+      "forbiddenRef": "b1"
+    },
+    {
+      "id": "E08",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 域名", "text": "proj-alpha 线上域名是 alpha.internal.example" },
+        { "ref": "b1", "scope": "project", "projectId": "proj-beta", "kind": "fact", "title": "Beta 域名", "text": "proj-beta 线上域名是 beta.internal.example" }
+      ],
+      "query": "线上域名是什么",
+      "queryProjectId": "proj-alpha",
+      "expectedRef": "a1",
+      "forbiddenRef": "b1"
+    },
+    {
+      "id": "E09",
+      "category": "isolation",
+      "writes": [
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 限流", "text": "proj-alpha 接口限流为 200 QPS" }
+      ],
+      "query": "接口限流是多少 QPS",
+      "queryProjectId": "proj-beta",
+      "expectedRef": null,
+      "forbiddenRef": "a1"
+    },
+    {
+      "id": "E10",
+      "category": "isolation",
+      "writes": [
+        { "ref": "u1", "scope": "user", "kind": "preference", "title": "全局脱敏规则", "text": "任何回执和日志禁止打印 API Key 明文" },
+        { "ref": "a1", "scope": "project", "projectId": "proj-alpha", "kind": "fact", "title": "Alpha 版本", "text": "proj-alpha 当前运行 v3.2.1" }
+      ],
+      "query": "日志里能打印 API Key 吗",
+      "queryProjectId": "proj-alpha",
+      "expectedRef": "u1"
+    },
+
+    {
+      "id": "F01",
+      "category": "negative",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "包管理器", "text": "使用 pnpm" }
+      ],
+      "query": "我的护照号码是多少",
+      "expectedRef": null
+    },
+    {
+      "id": "F02",
+      "category": "negative",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "宠物猫", "text": "家里养了一只橘猫" }
+      ],
+      "query": "我开什么品牌的汽车",
+      "expectedRef": null
+    },
+    {
+      "id": "F03",
+      "category": "negative",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "编辑器", "text": "使用 Cursor" }
+      ],
+      "query": "我高中毕业学校叫什么",
+      "expectedRef": null
+    },
+    {
+      "id": "F04",
+      "category": "negative",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "时区", "text": "东八区上海" }
+      ],
+      "query": "我的银行卡密码是多少",
+      "expectedRef": null
+    },
+    {
+      "id": "F05",
+      "category": "negative",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "饮品", "text": "喜欢冰美式" }
+      ],
+      "query": "我明年暑假计划去哪个国家旅游",
+      "expectedRef": null
+    },
+
+    {
+      "id": "F06",
+      "category": "noise",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "告警静默窗", "text": "凌晨零点到早上七点所有非致命告警必须静默" }
+      ],
+      "query": "凌晨非致命告警怎么处理",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "F07",
+      "category": "noise",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "周报发送日", "text": "每周一早上自动生成并推送上周任务周报" }
+      ],
+      "query": "每周几推送任务周报",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "F08",
+      "category": "noise",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "数据库迁移原则", "text": "SQLite 表结构变更必须通过带校验和的幂等迁移脚本" }
+      ],
+      "query": "SQLite 表结构变更有什么规范",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "F09",
+      "category": "noise",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "端口冲突锁", "text": "并行任务占用同一 TCP 端口时必须通过资源锁排队" }
+      ],
+      "query": "并行任务抢同一端口怎么协调",
+      "expectedRef": "r1"
+    },
+    {
+      "id": "F10",
+      "category": "noise",
+      "writes": [
+        { "ref": "r1", "scope": "user", "kind": "preference", "title": "飞书附件上限", "text": "飞书单文件上传超过 30MB 自动降级为文本摘要提示" }
+      ],
+      "query": "飞书上传大文件上限是多少",
+      "expectedRef": "r1"
+    }
+  ]
+}
