@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1032,6 +1032,10 @@ async function main() {
           // docs/25 D-1: opt-in transcript index; best-effort inside the host.
           sessionIndex: process.env.DSH_WFXM_SESSION_INDEX === '1' && stores?.memory != null
             ? { indexTurn: (turn) => indexSessionTurn(stores.memory, turn) }
+            : null,
+          // docs/35 M3: tiered auto-capture (direct for explicit/correction, proposal for implicit).
+          memoryCapture: process.env.DSH_WFXM_MEMORY_AUTO_CAPTURE !== '0' && stores?.memory != null
+            ? { captureTurn: (turn) => captureMemoryFromTurn(stores.memory, turn) }
             : null,
           // Slice R: time-only progress notices; `progress: null` disables them.
           progress: config.taskProgress

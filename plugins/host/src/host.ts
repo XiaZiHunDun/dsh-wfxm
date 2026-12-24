@@ -624,6 +624,8 @@ export interface WfxmHostOptions {
   incidents?: { dir: string; retentionDays?: number } | null
   /** docs/25 D-1: best-effort transcript indexing; absent disables it. */
   sessionIndex?: SessionIndexPort | null
+  /** docs/35 M3: best-effort tiered auto-capture from user turns; absent disables it. */
+  memoryCapture?: { captureTurn(input: { text: string; projectId: string | null }): unknown } | null
   /** Slice R: long-task notices; `null` disables them, absent uses defaults. */
   progress?: HostProgressOptions | null
   /**
@@ -2731,6 +2733,21 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
           })
         } catch (error) {
           logger?.warn?.(`session index (assistant) failed: ${messageOf(error)}`)
+        }
+      }
+    }
+
+    // docs/35 M3: best-effort tiered auto-capture from user utterances.
+    if (options.memoryCapture != null) {
+      const userText = textOf(input.content)
+      if (userText !== null && userText.trim() !== '') {
+        try {
+          options.memoryCapture.captureTurn({
+            text: userText,
+            projectId: result.project?.projectId ?? null,
+          })
+        } catch (error) {
+          logger?.warn?.(`memory auto-capture failed: ${messageOf(error)}`)
         }
       }
     }
