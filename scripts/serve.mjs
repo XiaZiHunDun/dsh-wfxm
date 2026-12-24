@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1746,8 +1746,26 @@ async function main() {
           // they ride the same read-only section so a forgotten proposal is
           // visible once a day without blocking the patrol.
           memoryStore.expireProposals(to.toISOString())
+          // docs/35 M5: prune expired session turns (30d retention) and preview
+          // memory bloat without mutating live records automatically.
+          try {
+            pruneSessionTurns(memoryStore, { now: to })
+          } catch (error) {
+            log('patrol:warn', `session prune failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+          let compactHint = null
+          if (memoryProvider?.name === 'agent-rag') {
+            try {
+              const preview = await memoryProvider.compact({ maxChars: 2500, apply: false })
+              if (preview.supported && preview.dropped > 0) {
+                compactHint = `记忆膨胀预览：共 ${preview.total} 条，超出 2500 字预算 ${preview.dropped} 条（可用 mem_compact apply=true 或 mem_expire 归档，支持 mem_restore 找回）`
+              }
+            } catch (error) {
+              log('patrol:warn', `memory compact preview failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
           const pending = memoryStore.listProposals({ status: 'pending', limit: 20 })
-          const sections = [formatFactHealth(report), formatPendingProposals(pending, to)]
+          const sections = [formatFactHealth(report), formatPendingProposals(pending, to), compactHint]
             .filter((section) => section !== null)
           return sections.length === 0
             ? null
