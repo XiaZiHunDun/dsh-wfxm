@@ -248,7 +248,9 @@ export function isEligibleForLlmExtract(text: string): boolean {
 export function buildMemoryExtractionPrompt(text: string): string {
   return [
     '你是个人助手的长期记忆提取器。只从下面这句用户原话中提取**具有跨天长期价值**的个人记忆。',
-    '允许提取的类别：个人偏好/习惯、饮食/健康禁忌与旧伤、家庭/宠物等长期背景、团队或个人已敲定的长期规则/固定排期。',
+    '允许提取的类别：个人偏好/习惯、饮食/健康禁忌与旧伤、家庭/子女/宠物/车辆等长期背景、常驻城市/办公地点、团队或个人已敲定的长期规则/固定排期。',
+    '提取要求：1) 保留关键细节（时间、频率、地点、位置、型号、禁忌等），不要漏掉后半句信息；一句话含多个独立长期事实时可拆成 1～3 条。',
+    '2) 常见键名尽量统一：常驻城市/办公地点用 work_location，车辆/充电桩用 vehicle_info 或 vehicle_charging，子女教育/课外安排用 child_schedule，家人健康用 family_health，饮食偏好/禁忌用 diet_preference。',
     '禁止提取：闲聊寒暄、技术/科普问答、一次性任务请求、情绪感叹、未确认的猜测。无长期价值时必须输出 {"candidates":[]}。',
     '只输出一行 JSON，不要任何解释文字：',
     '{"candidates":[{"predicate":"简短英文snake_case键名","value":"忠实精炼的中文陈述","confidence":0.0到1.0}]}',
@@ -275,7 +277,7 @@ export function parseLlmExtractionJson(raw: string): ExtractedMemoryCandidate[] 
   if (!Array.isArray(items)) return []
 
   const out: ExtractedMemoryCandidate[] = []
-  for (const item of items.slice(0, 2)) {
+  for (const item of items.slice(0, 3)) {
     if (typeof item !== 'object' || item === null) continue
     const rec = item as Record<string, unknown>
     const predRaw = typeof rec.predicate === 'string' ? rec.predicate.trim().toLowerCase() : ''
@@ -300,33 +302,26 @@ export function parseLlmExtractionJson(raw: string): ExtractedMemoryCandidate[] 
   return out
 }
 
+/** Utterance signals a state transition / replacement of a previous fact. */
+const UPDATE_SIGNAL_RE = /(?:改用|改为|换成|换了|调去|搬到|搬去|以后常驻|不再|戒了|取消了)/
+
 /**
- * End-to-end auto-capture:
- *   - Fast path: deterministic rules (< 1ms).
- *   - Fallback path: optional async `llmExtract` for natural/indirect speech.
- *   - `direct`   -> `insertFact` or `provider.remember` (agent-rag preference).
- *   - `proposal` -> `insertProposal` (deduped against live facts & pending proposals).
+ * True when two `subject.predicate` titles refer to the same logical slot
+ * (exact match, or one is a prefix extension of the other like
+ * `owner.work_location` and `owner.work_location_city` during an update).
  */
-export async function captureMemoryFromTurn(
+function sameSlotTitle(a: string, b: string, allowPrefix: boolean): boolean {
+  if (a === b) return true
+  if (!allowPrefix) return false
+  return a.startsWith(`${b}_`) || b.startsWith(`${a}_`)
+}
+
+async function persistCandidate(
   store: MemoryStore,
+  candidate: ExtractedMemoryCandidate,
   input: AutoCaptureInput,
   provider?: MemoryProvider | null,
-  options?: AutoCaptureOptions,
 ): Promise<AutoCaptureOutcome> {
-  let candidate = extractMemoryCandidate(input)
-  if (candidate === null && options?.llmExtract != null && isEligibleForLlmExtract(input.text)) {
-    try {
-      const raw = await options.llmExtract(buildMemoryExtractionPrompt(input.text))
-      const extracted = parseLlmExtractionJson(raw)
-      candidate = extracted[0] ?? null
-    } catch {
-      return { action: 'skipped', reason: 'llm-extract-failed' }
-    }
-  }
-  if (candidate === null) {
-    return { action: 'skipped', reason: 'no-candidate' }
-  }
-
   // agent-rag mode: preference direct-writes belong to the provider's store.
   if (
     candidate.tier === 'direct'
@@ -335,26 +330,39 @@ export async function captureMemoryFromTurn(
     && provider.name === 'agent-rag'
   ) {
     const title = `${candidate.subject}.${candidate.predicate}`
-    const existing = await provider.recall({
+    const isUpdate = UPDATE_SIGNAL_RE.test(input.text) || UPDATE_SIGNAL_RE.test(candidate.value)
+    const byTitle = await provider.recall({
       text: title,
       projectId: null,
       limit: 5,
     })
-    if (existing.some((hit) => hit.text === candidate.value)) {
+    const byValue = isUpdate
+      ? await provider.recall({ text: candidate.value, projectId: null, limit: 5 })
+      : []
+    const seen = new Map<string, { id: string; scope: string; title: string; text: string }>()
+    for (const hit of [...byTitle, ...byValue]) {
+      if (!seen.has(hit.id)) seen.set(hit.id, hit)
+    }
+    const candidatesToCheck = [...seen.values()]
+    if (candidatesToCheck.some((hit) => hit.text === candidate.value)) {
       return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
     }
+    const supersedeIds = candidatesToCheck
+      .filter((hit) => hit.scope === 'user' && sameSlotTitle(hit.title, title, isUpdate))
+      .map((hit) => hit.id)
     const stored = await provider.remember({
       scope: 'user',
       kind: 'preference',
       title,
       text: candidate.value,
       confidence: 0.95,
+      ...(supersedeIds.length > 0 ? { supersedes: supersedeIds } : {}),
     })
     if (!stored.written) {
       return { action: 'skipped', tier: 'direct', reason: `provider-rejected: ${stored.reason}` }
     }
     return {
-      action: 'written',
+      action: supersedeIds.length > 0 ? 'superseded' : 'written',
       tier: 'direct',
       reason: candidate.reason,
     }
@@ -440,4 +448,46 @@ export async function captureMemoryFromTurn(
     proposal,
     reason: candidate.reason,
   }
+}
+
+/**
+ * End-to-end auto-capture:
+ *   - Fast path: deterministic rules (< 1ms).
+ *   - Fallback path: optional async `llmExtract` for natural/indirect speech
+ *     (persists up to 3 independent facts from one utterance).
+ *   - `direct`   -> `insertFact` or `provider.remember` (agent-rag preference,
+ *                   with `supersedes` when updating an existing slot).
+ *   - `proposal` -> `insertProposal` (deduped against live facts & pending proposals).
+ */
+export async function captureMemoryFromTurn(
+  store: MemoryStore,
+  input: AutoCaptureInput,
+  provider?: MemoryProvider | null,
+  options?: AutoCaptureOptions,
+): Promise<AutoCaptureOutcome> {
+  const fast = extractMemoryCandidate(input)
+  let candidates: ExtractedMemoryCandidate[] = fast !== null ? [fast] : []
+  if (candidates.length === 0 && options?.llmExtract != null && isEligibleForLlmExtract(input.text)) {
+    try {
+      const raw = await options.llmExtract(buildMemoryExtractionPrompt(input.text))
+      candidates = parseLlmExtractionJson(raw)
+    } catch {
+      return { action: 'skipped', reason: 'llm-extract-failed' }
+    }
+  }
+  if (candidates.length === 0) {
+    return { action: 'skipped', reason: 'no-candidate' }
+  }
+
+  let primary: AutoCaptureOutcome = { action: 'skipped', reason: 'no-candidate' }
+  for (const candidate of candidates) {
+    const out = await persistCandidate(store, candidate, input, provider)
+    if (
+      primary.action === 'skipped'
+      || (primary.action === 'duplicate' && out.action !== 'duplicate' && out.action !== 'skipped')
+    ) {
+      primary = out
+    }
+  }
+  return primary
 }

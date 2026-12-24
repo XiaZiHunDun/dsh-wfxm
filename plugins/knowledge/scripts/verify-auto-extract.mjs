@@ -181,6 +181,65 @@ try {
       && skippedOut.action === 'skipped' && !calledOnKnowledgeQuery
   })
 
+  await check('LLM multi-fact extraction persists multiple candidates and supersedes prior slot on update', async () => {
+    const remembered = []
+    const existing = [
+      { id: 'old-loc-1', scope: 'user', kind: 'preference', title: 'owner.work_location', text: '目前常驻北京朝阳区办公' },
+    ]
+    const provider = {
+      name: 'agent-rag',
+      async recall(input) {
+        if (input.text.includes('work_location') || input.text.includes('上海')) return existing
+        return []
+      },
+      async remember(input) {
+        remembered.push(input)
+        return { written: true, recordId: `rec-${remembered.length}`, reason: 'test' }
+      },
+      async context() { return { text: null, recordIds: [] } },
+      async feedback() { return { accepted: 0, reason: 'test' } },
+      async health() { return { provider: 'agent-rag', ok: true, reason: 'test', degraded: false } },
+      async listForgotten() { return { supported: true, items: [], reason: '' } },
+      async restore() { return { supported: true, restored: [], reason: '' } },
+      async expire() { return { supported: true, forgotten: [], reason: '' } },
+      async compact() { return { supported: true, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' } },
+      async forget() { return { supported: true, deleted: 0, reason: '' } },
+    }
+    const multiOut = await captureMemoryFromTurn(
+      store,
+      { text: '我女儿今年上小学三年级，每周六上午要上钢琴课', projectId: null },
+      provider,
+      {
+        llmExtract: async () => JSON.stringify({
+          candidates: [
+            { predicate: 'child_grade', value: '女儿今年上小学三年级', confidence: 0.92 },
+            { predicate: 'child_schedule', value: '女儿每周六上午要上钢琴课', confidence: 0.95 },
+          ],
+        }),
+      },
+    )
+    const updateOut = await captureMemoryFromTurn(
+      store,
+      { text: '对了，下个月公司把我调去上海张江了，以后常驻上海办公', projectId: null },
+      provider,
+      {
+        llmExtract: async () => JSON.stringify({
+          candidates: [
+            { predicate: 'work_location_city', value: '下个月起调去上海张江，以后常驻上海办公', confidence: 0.95 },
+          ],
+        }),
+      },
+    )
+    return multiOut.action === 'written'
+      && remembered.length === 3
+      && remembered[0].title === 'owner.child_grade'
+      && remembered[1].title === 'owner.child_schedule'
+      && updateOut.action === 'superseded'
+      && Array.isArray(remembered[2].supersedes)
+      && remembered[2].supersedes.length === 1
+      && remembered[2].supersedes[0] === 'old-loc-1'
+  })
+
   store.close()
 } finally {
   rmSync(dir, { recursive: true, force: true })
