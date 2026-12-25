@@ -20,6 +20,15 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/checkout@v4
+        with:
+          repository: XiaZiHunDun/agent-rag
+          path: agent-rag
+
+      - name: Install agent-rag workspace
+        working-directory: agent-rag
+        run: pnpm install --frozen-lockfile
+
       - uses: pnpm/action-setup@v4
         with:
           version: 11.28.5
@@ -49,6 +58,8 @@ jobs:
 
       - name: Verify the tagged commit (same suites as CI)
         run: node scripts/verify-all.mjs --ci
+        env:
+          AGENT_RAG_ROOT: ${{ github.workspace }}/agent-rag
 
       - name: Install pinned dsh for the install smoke
         shell: bash

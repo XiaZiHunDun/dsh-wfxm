@@ -36,6 +36,16 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      # L1 `verify-memory-l1` imports sibling agent-rag sources (docs/35 M4).
+      - uses: actions/checkout@v4
+        with:
+          repository: XiaZiHunDun/agent-rag
+          path: agent-rag
+
+      - name: Install agent-rag workspace
+        working-directory: agent-rag
+        run: pnpm install --frozen-lockfile
+
       # Release tags are the traceability link between a deploy and a commit,
       # so a malformed tag must fail before it is published (docs/16 §6.1).
       - name: Validate release tag
@@ -63,6 +73,8 @@ jobs:
 
       # Host-only suites (real credentials, live Feishu/ops DB) are skipped.
       - run: node scripts/verify-all.mjs --ci
+        env:
+          AGENT_RAG_ROOT: ${{ github.workspace }}/agent-rag
 
       # Butler-layer evidence: the 30-row golden table as a reviewable artifact.
       # The suite already ran inside verify-all; this run exists only to emit the
