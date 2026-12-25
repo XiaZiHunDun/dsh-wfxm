@@ -80,6 +80,8 @@ const SUITES = [
   { name: 'notify', file: 'plugins/notify/scripts/verify-notify.mjs', ci: true },
   { name: 'orchestrator', file: 'plugins/orchestrator/scripts/verify-orchestrator.mjs', ci: true },
   { name: 'decision-golden', file: 'scripts/verify-decision-golden.mjs', ci: true },
+  { name: 'memory-l2-routing', file: 'scripts/verify-memory-l2-routing.mjs', ci: true },
+  { name: 'memory-l1', file: 'scripts/verify-memory-l1.mjs', ci: true },
   { name: 'butler-prompt', file: 'scripts/verify-butler-prompt.mjs', ci: true },
   { name: 'butler-intake', file: 'scripts/verify-butler-intake.mjs', ci: true },
   // S-AO: 纯函数部分（选样/判定/发送输出解析）；真机运行见 manual 的 l3-live。

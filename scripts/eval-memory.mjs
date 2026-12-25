@@ -394,8 +394,13 @@ function printTable(reports, { noise, topK }) {
   }
 }
 
-async function main() {
-  const opts = parseArgs(process.argv.slice(2))
+/** @param {{ noise?: number, topK?: number }} [options] */
+export async function runMemoryBenchmark(options = {}) {
+  const opts = {
+    noise: options.noise ?? 500,
+    topK: options.topK ?? 5,
+    json: false,
+  }
   const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'))
   const cases = fixture.cases
   const reports = []
@@ -404,12 +409,22 @@ async function main() {
   if (ragScore) reports.push(ragScore)
   const ragSalience = await runAgentRagEngine(cases, { ...opts, rankBy: 'salience' })
   if (ragSalience) reports.push(ragSalience)
+  return { fixtureVersion: fixture.version, opts, reports, agentRagPresent: ragScore !== null }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2))
+  const { fixtureVersion, reports } = await runMemoryBenchmark(opts)
 
   if (opts.json) {
-    console.log(JSON.stringify({ version: fixture.version, opts, reports }, null, 2))
+    console.log(JSON.stringify({ version: fixtureVersion, opts, reports }, null, 2))
   } else {
     printTable(reports, opts)
   }
 }
 
-await main()
+const isMain = process.argv[1]
+  && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+if (isMain) {
+  await main()
+}
