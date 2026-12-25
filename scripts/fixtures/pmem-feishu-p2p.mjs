@@ -16,7 +16,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
-import { buildPmemFeishuSteps } from '../lib/pmem-feishu-p2p.mjs'
+import {
+  buildPmemFeishuSteps,
+  judgeAgentRagProjectHit,
+  PMEM_PROJECT_SENTINEL_PORT,
+} from '../lib/pmem-feishu-p2p.mjs'
 import { parseSendOutput } from '../l3-live-lib.mjs'
 
 const fixtureRoot = dirname(fileURLToPath(import.meta.url))
@@ -32,7 +36,7 @@ if (flag('help')) {
   console.log([
     'usage: node scripts/fixtures/pmem-feishu-p2p.mjs --chat-id <oc_…> [--env-file serve.env]',
     '       [--db <ops.sqlite>] [--project-a dsh-wfxm] [--project-b agent-rag]',
-    '       [--expected-root <path>] [--leak-port 8787] [--timeout 120] [--gap 2500] [--json]',
+    '       [--expected-root <path>] [--leak-port 8787] [--no-project-write] [--timeout 120] [--gap 2500] [--json]',
   ].join('\n'))
   process.exit(0)
 }
@@ -73,6 +77,7 @@ const leakPort = option('leak-port', '8787')
 const gapMs = Number(option('gap', '2500'))
 const timeoutMs = Number(option('timeout', '120')) * 1000
 const jsonOutput = flag('json')
+const withProjectScopeWrite = !flag('no-project-write')
 
 const dataDir = option('data-dir', env.DSH_WFXM_DATA_DIR ?? '')
 const dbPath = resolve(option('db', env.DSH_WFXM_DB ?? (dataDir === '' ? '' : join(dataDir, 'ops.sqlite'))))
@@ -84,7 +89,45 @@ const steps = buildPmemFeishuSteps({
   projectB,
   expectedRoot,
   leakPort,
+  withProjectScopeWrite,
 })
+
+function readToken(env) {
+  const direct = env.DSH_WFXM_AGENT_RAG_TOKEN?.trim() ?? ''
+  if (direct !== '') return direct
+  const file = env.DSH_WFXM_AGENT_RAG_TOKEN_FILE?.trim() ?? ''
+  if (file === '' || !existsSync(file)) return ''
+  return readFileSync(file, 'utf8').trim()
+}
+
+async function agentRagRecall(env, { projectId, text }) {
+  const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
+  const token = readToken(env)
+  const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim() ?? 'owner'
+  if (url === '' || token === '') return { ok: false, hits: [], detail: 'agent-rag url/token missing' }
+  const response = await fetch(`${url}/v1/recall`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ ownerId: owner, text, projectId, limit: 8 }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) {
+    return { ok: false, hits: [], detail: `recall HTTP ${response.status}` }
+  }
+  const payload = await response.json()
+  const raw = Array.isArray(payload.hits) ? payload.hits : []
+  const hits = raw.map((entry) => {
+    const record = typeof entry === 'object' && entry !== null && entry.record != null ? entry.record : entry
+    if (typeof record !== 'object' || record === null) return null
+    const text = typeof record.text === 'string' ? record.text : ''
+    const scope = record.scope === 'project' ? 'project' : 'user'
+    return text === '' ? null : { scope, text }
+  }).filter((h) => h !== null)
+  return { ok: true, hits, detail: `${hits.length} hits` }
+}
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
@@ -106,6 +149,7 @@ function send(text) {
 }
 
 const db = new DatabaseSync(dbPath, { readOnly: true })
+const projectAId = db.prepare('select id from projects where name = ? limit 1').get(projectA)?.id ?? null
 const inboxStmt = db.prepare(
   "select id, msg_id, thread_id from inbox where json_extract(content_json, '$.externalMsgId') = ? order by received_at desc limit 1",
 )
@@ -173,14 +217,29 @@ for (const step of steps) {
     }, timeoutMs)
   }
   await waitIdle()
-  const verdict = step.judge({ receipts, route, inbox })
-  results.push({
+  const verdict = await Promise.resolve(step.judge({ receipts, route, inbox }))
+  const row = {
     id: step.id,
     input: step.text,
     ...verdict,
     action: route?.action,
     messageId: sent.messageId,
-  })
+  }
+  results.push(row)
+  if (step.checkAgentRagAfter && withProjectScopeWrite && projectAId !== null) {
+    await sleep(1500)
+    const recalled = await agentRagRecall(env, {
+      projectId: projectAId,
+      text: `集成测试哨兵端口 ${PMEM_PROJECT_SENTINEL_PORT}`,
+    })
+    const ragVerdict = judgeAgentRagProjectHit(recalled.hits, PMEM_PROJECT_SENTINEL_PORT)
+    results.push({
+      id: `${step.id}-rag`,
+      input: 'agent-rag POST /v1/recall (project)',
+      ...ragVerdict,
+      detail: `${ragVerdict.detail}; ${recalled.detail}`,
+    })
+  }
 }
 
 db.close()

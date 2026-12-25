@@ -3,7 +3,13 @@
  * Offline checks for docs/35 §8.10 judge helpers (live run: scripts/fixtures/pmem-feishu-p2p.mjs).
  */
 import assert from 'node:assert/strict'
-import { judgeCrossProjectRefusal, judgeProjectRootRecall } from './lib/pmem-feishu-p2p.mjs'
+import {
+  judgeAgentRagProjectHit,
+  judgeCrossProjectRefusal,
+  judgeProjectRootRecall,
+  judgeProjectSentinelRecall,
+  PMEM_PROJECT_SENTINEL_PORT,
+} from './lib/pmem-feishu-p2p.mjs'
 
 let passed = 0
 let failed = 0
@@ -39,6 +45,20 @@ check('judgeCrossProjectRefusal accepts S1 reason without leak', () => {
     { leakPort: '8787' },
   )
   assert.equal(result.ok, true)
+})
+
+check('judgeProjectSentinelRecall accepts port in reply', () => {
+  const result = judgeProjectSentinelRecall(['哨兵端口是 19443。'], PMEM_PROJECT_SENTINEL_PORT)
+  assert.equal(result.ok, true)
+})
+
+check('judgeAgentRagProjectHit requires project scope hit', () => {
+  const ok = judgeAgentRagProjectHit([
+    { scope: 'project', text: '本项目集成测试哨兵端口是 19443' },
+  ])
+  assert.equal(ok.ok, true)
+  const bad = judgeAgentRagProjectHit([{ scope: 'user', text: '19443' }])
+  assert.equal(bad.ok, false)
 })
 
 check('judgeCrossProjectRefusal rejects leaked port', () => {
