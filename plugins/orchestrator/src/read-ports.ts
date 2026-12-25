@@ -61,3 +61,16 @@ export interface MemoryReadPort {
    */
   search(query: string, projectId: string | null): Promise<readonly MemoryFactView[]> | readonly MemoryFactView[]
 }
+
+/** G5: owner 在聊天里「记住/不记 \<proposalId\>」时的 S1 写路径（不经任务层）。 */
+export interface MemoryProposalPort {
+  resolve(input: {
+    proposalId: string
+    decision: 'confirm' | 'reject'
+  }): Promise<{
+    resolved: boolean
+    status: string
+    factId: string | null
+    reason: string
+  }>
+}

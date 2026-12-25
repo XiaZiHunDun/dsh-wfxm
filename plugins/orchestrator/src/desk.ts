@@ -105,6 +105,11 @@ export type DeskMatch =
   | { kind: 'mail-rule-create'; keyword: string; priority: 'high'; confirm: true }
   /** `mail.rule` 的确认闭环：owner 回「确认 <hitId>」/「忽略 <hitId>」。 */
   | { kind: 'mail-rule-resolve'; hitId: string; decision: 'confirm' | 'ignore' }
+  /** G5: 「记住 \<uuid\>」确认 auto-capture / mem_propose 的待决提案。 */
+  | { kind: 'memory-proposal-confirm'; proposalId: string }
+  | { kind: 'memory-proposal-reject'; proposalId: string }
+
+const PROPOSAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** 提醒语/待办条目上限；与 reminder 端口保持一致。 */
 export const MAX_DESK_TEXT = 200
@@ -1259,6 +1264,20 @@ function matchTodo(text: string, wall: WallClock): DeskMatch | null {
 export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   const trimmed = text.trim()
   if (trimmed === '') return null
+  const proposalConfirm = trimmed.match(/^(?:帮我)?(?:记住|记一下)\s*(.+)$/i)
+  if (proposalConfirm !== null) {
+    const proposalId = proposalConfirm[1]!.replace(/[。！!]+$/, '').trim()
+    if (PROPOSAL_UUID_RE.test(proposalId)) {
+      return { kind: 'memory-proposal-confirm', proposalId: proposalId.toLowerCase() }
+    }
+  }
+  const proposalReject = trimmed.match(/^(?:不记|不要记|别记)\s+(.+)$/i)
+  if (proposalReject !== null) {
+    const proposalId = proposalReject[1]!.replace(/[。！!]+$/, '').trim()
+    if (PROPOSAL_UUID_RE.test(proposalId)) {
+      return { kind: 'memory-proposal-reject', proposalId: proposalId.toLowerCase() }
+    }
+  }
   // S-W/S-Y: 显式“记住 X”是记忆写入，不是待办；交给模型建任务走 mem_remember。
   // 「提前3天」不是可落表的时间，只有具体时间才留给提醒/待办规则，否则延长追问链。
   const remember = /^(?:帮我)?记住/.test(trimmed)

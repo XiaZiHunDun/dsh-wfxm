@@ -162,7 +162,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, taskPort, withReminders = true, withTodos = true, budgets, health, mailRules, queries, queryTools, duplicateWindowMs } = {}) {
+function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, taskPort, withReminders = true, withTodos = true, budgets, health, mailRules, memoryProposals, queries, queryTools, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -202,6 +202,7 @@ function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calend
             ...health === undefined ? {} : { health },
             // Slice S-X: 邮件规则端口由用例注入，证明确认闭环与宿主回执都走它。
             ...mailRules === undefined ? {} : { mailRules },
+            ...memoryProposals === undefined ? {} : { memoryProposals },
             // Slice S-U: 只读查询端口与白名单由用例注入（缺省 = 默认 5 个工具）。
             ...queries === undefined ? {} : { queries },
             ...queryTools === undefined ? {} : { queryTools },
@@ -1693,10 +1694,12 @@ await check('SA: the closed families mirror the unions they describe', () =>
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
     // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
-    && DESK_KINDS.length === 17
+    && DESK_KINDS.length === 19
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
+    && DESK_KINDS.includes('memory-proposal-confirm')
+    && DESK_KINDS.includes('memory-proposal-reject')
     && DESK_KINDS.includes('reminder-cancel-filter')
     && DESK_KINDS.includes('reminder-cancel-text')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
@@ -4640,6 +4643,59 @@ await check('desk: a mail rule sentence parses into mail-rule-create', () => {
     && short.keyword === '发票'
     && blank === null
     && tooLong === null
+})
+
+await check('desk: remember/reject proposal id parses before generic remember guard', () => {
+  const at = new Date('2026-12-16T02:00:00.000Z')
+  const proposalId = 'a012b595-8c2b-4560-9324-343b0cd5f9a7'
+  const confirm = matchDeskAction(`记住 ${proposalId}`, at)
+  const confirmShort = matchDeskAction(`记一下${proposalId}。`, at)
+  const reject = matchDeskAction(`不记 ${proposalId}`, at)
+  const notUuid = matchDeskAction('记住 明天开会要带电脑', at)
+  return confirm?.kind === 'memory-proposal-confirm'
+    && confirm.proposalId === proposalId
+    && confirmShort?.kind === 'memory-proposal-confirm'
+    && reject?.kind === 'memory-proposal-reject'
+    && reject.proposalId === proposalId
+    && notUuid === null
+})
+
+await check('desk: memory proposal confirm resolves through the port without a task', async () => {
+  const proposalId = 'a012b595-8c2b-4560-9324-343b0cd5f9a7'
+  const resolved = []
+  const { host, transport } = makeHost({
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+    memoryProposals: {
+      resolve(input) {
+        resolved.push(input)
+        return Promise.resolve({
+          resolved: true,
+          status: input.decision === 'confirm' ? 'confirmed' : 'rejected',
+          factId: input.decision === 'confirm' ? 'fact_1' : null,
+          reason: 'ok',
+        })
+      },
+    },
+  })
+  await pair(host)
+  const confirm = await say(host, `记住 ${proposalId}`)
+  await host.pump()
+  const reject = await say(host, `不记 ${proposalId}`)
+  await host.pump()
+  const texts = transport.sent.map((item) => item.payload?.text ?? '')
+  const taskCount = host.stores.tasks.listTasks().length
+  host.close()
+  return taskCount === 0
+    && confirm.result.foreground?.action === 'memory-proposal-resolved'
+    && confirm.result.foreground.note === 'desk:memory-proposal-confirm'
+    && confirm.result.foreground.decision === 'confirm'
+    && reject.result.foreground?.action === 'memory-proposal-resolved'
+    && reject.result.foreground.decision === 'reject'
+    && resolved.length === 2
+    && texts.some((text) => text === '已记下。')
+    && texts.some((text) => text === '好的，这条就不记了。')
 })
 
 await check('desk: confirm and ignore commands parse with the hit id', () => {

@@ -34,7 +34,7 @@ import {
 } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
-import type { DeskReadPort, MemoryReadPort } from './read-ports.js'
+import type { DeskReadPort, MemoryProposalPort, MemoryReadPort } from './read-ports.js'
 import { crossProjectMemoryRefusalText, isCrossProjectFactQuestion } from './cross-project-memory.js'
 import { buildDecisionPromptTrace, type ConversationTurn, type DecisionPromptSizes } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
@@ -401,6 +401,16 @@ export type ForegroundOutcome = (
       threadId: string
       note?: FrontDeskNote
     }
+  | {
+      action: 'memory-proposal-resolved'
+      proposalId: string
+      decision: 'confirm' | 'reject'
+      resolved: boolean
+      status: string
+      factId: string | null
+      threadId: string
+      note?: FrontDeskNote
+    }
   | { action: 'none'; reason: FrontDeskReason; note?: FrontDeskNote }
 ) & PromptDecisionMeta
 
@@ -626,6 +636,8 @@ export interface OrchestratorForegroundOptions {
   health?: HealthPort | null
   /** Slice S-X: 邮件规则端口；缺失时前台不提供规则登记/确认动作。 */
   mailRules?: MailRulePort | null
+  /** G5: 「记住/不记 \<proposalId\>」的 S1 确认路径（共享 knowledge `mem_resolve`）。 */
+  memoryProposals?: MemoryProposalPort | null
   /**
    * Slice S-U: 只读查询端口（白名单在 `query-tools.ts`）。缺失时 `query` 仍可
    * 解析，但一律回落「这项查询需要 X 能力，现在还没接上」，绝不编数据。
@@ -983,6 +995,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const budgets = options.budgets ?? null
   const health = options.health ?? null
   const mailRules = options.mailRules ?? null
+  const memoryProposals = options.memoryProposals ?? null
   const mailTodos = options.mailTodos ?? null
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
@@ -1235,13 +1248,54 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
    * Slice CA (FR-B13): S1 原子动作。规则命中时不跑模型，只用端口登记/读取；
    * `note` 统一写 `desk:<kind>`，审计能看出这是规则而不是模型决策。
    */
-  function runDesk(
+  async function runDesk(
     match: DeskMatch,
     result: IngestResult,
     threadId: string,
     todoOwner: string | null,
-  ): ForegroundOutcome {
+  ): Promise<ForegroundOutcome> {
     const note = deskReason(match.kind)
+
+    if (match.kind === 'memory-proposal-confirm' || match.kind === 'memory-proposal-reject') {
+      const decision = match.kind === 'memory-proposal-confirm' ? 'confirm' : 'reject'
+      if (memoryProposals === null) {
+        return {
+          action: 'reply',
+          text: '记忆提案确认暂不可用。',
+          threadId,
+          note: 'desk:memory-proposal-unavailable',
+        }
+      }
+      try {
+        const out = await memoryProposals.resolve({ proposalId: match.proposalId, decision })
+        if (!out.resolved && out.reason.startsWith('proposal is already')) {
+          return {
+            action: 'reply',
+            text: '这条记忆提案已经处理过了。',
+            threadId,
+            note,
+          }
+        }
+        return {
+          action: 'memory-proposal-resolved',
+          proposalId: match.proposalId,
+          decision,
+          resolved: out.resolved,
+          status: out.status,
+          factId: out.factId,
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`memory proposal resolve failed: ${error instanceof Error ? error.message : String(error)}`)
+        return {
+          action: 'reply',
+          text: '没找到这条记忆提案，可能已经处理过了。',
+          threadId,
+          note,
+        }
+      }
+    }
 
     // Slice S-X（`mail.rule`）：只登记规则，**不建待办**；命中后由宿主巡检入队
     // 一条询问，owner 回「确认 <hitId>」才建高优先级待办。
@@ -1745,7 +1799,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     const mailRuleDesk = matchDeskAction(trimmed, clock())
     if (mailRuleDesk !== null
       && (mailRuleDesk.kind === 'mail-rule-create' || mailRuleDesk.kind === 'mail-rule-resolve')) {
-      return runDesk(mailRuleDesk, result, thread.id, result.actor?.id ?? null)
+      return await runDesk(mailRuleDesk, result, thread.id, result.actor?.id ?? null)
     }
 
     // Slice BN: a repeated "提取邮件待办" must hit the port again. Letting the
@@ -1758,7 +1812,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // 端口缺失也到此为止（回"暂不可用"），不落库、不建任务。
     const todoOwner = result.actor?.id ?? null
     const desk = matchDeskAction(trimmed, clock())
-    if (desk !== null) return runDesk(desk, result, thread.id, todoOwner)
+    if (desk !== null) return await runDesk(desk, result, thread.id, todoOwner)
 
     const liveTasks = liveTasksOn(
       tasks,

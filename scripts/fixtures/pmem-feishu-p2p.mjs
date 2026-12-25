@@ -19,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   buildPmemFeishuSteps,
   judgeAgentRagProjectHit,
+  judgeAgentRagProjectRoot,
   judgeAgentRagUserHit,
   judgeConfirmedProposalRow,
   judgePendingProposalRow,
@@ -117,7 +118,12 @@ async function agentRagRecall(env, { projectId, text }) {
       'content-type': 'application/json',
       authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ ownerId: owner, text, projectId, limit: 8 }),
+    body: JSON.stringify({
+      ownerId: owner,
+      text,
+      limit: 8,
+      ...(projectId === null || projectId === undefined ? {} : { projectId }),
+    }),
     signal: AbortSignal.timeout(8000),
   })
   if (!response.ok) {
@@ -169,11 +175,30 @@ const liveStmt = db.prepare(
   "select id from tasks where status in ('queued','running','waiting_input','waiting_approval')",
 )
 const pendingProposalStmt = db.prepare(
-  "select id, status, value from memory_proposals where status='pending' and value like ? and created_at >= ? order by created_at desc limit 1",
+  "select id, status, value_json from memory_proposals where status='pending' and value_json like ? and created_at >= ? order by created_at desc limit 1",
+)
+/** auto-extract 会对相同内容返回 `already-pending`，重跑真机时复用仍在 TTL 内的卡片。 */
+const pendingProposalAnyStmt = db.prepare(
+  "select id, status, value_json from memory_proposals where status='pending' and value_json like ? order by created_at desc limit 1",
 )
 const proposalByIdStmt = db.prepare(
-  'select id, status, value from memory_proposals where id = ? limit 1',
+  'select id, status, value_json from memory_proposals where id = ? limit 1',
 )
+
+function proposalValue(row) {
+  if (row === null || row === undefined) return ''
+  try {
+    const parsed = JSON.parse(row.value_json ?? '')
+    return typeof parsed === 'string' ? parsed : String(parsed)
+  } catch {
+    return typeof row.value_json === 'string' ? row.value_json : ''
+  }
+}
+
+function proposalRowForJudge(row) {
+  if (row === null) return null
+  return { id: row.id, status: row.status, value: proposalValue(row) }
+}
 
 let proposalIdForChain = null
 
@@ -250,10 +275,11 @@ for (const step of steps) {
   if (step.captureProposalSentinel) {
     const sentinel = step.captureProposalSentinel
     const pending = await waitFor(() => {
-      const found = pendingProposalStmt.get(`%${sentinel}%`, startedAt)
-      return found ?? null
+      const fresh = pendingProposalStmt.get(`%${sentinel}%`, startedAt)
+      if (fresh !== undefined) return fresh
+      return pendingProposalAnyStmt.get(`%${sentinel}%`) ?? null
     }, timeoutMs)
-    const rag = judgePendingProposalRow(pending, sentinel)
+    const rag = judgePendingProposalRow(proposalRowForJudge(pending), sentinel)
     results.push({ id: `${step.id}-db`, input: 'memory_proposals pending', ...rag })
     if (pending?.id) proposalIdForChain = pending.id
   }
@@ -261,7 +287,7 @@ for (const step of steps) {
     await sleep(2000)
     const confirmed = await waitFor(() => {
       const found = proposalByIdStmt.get(proposalIdForChain)
-      return found?.status === 'confirmed' ? found : null
+      return found?.status === 'confirmed' ? proposalRowForJudge(found) : null
     }, timeoutMs)
     const dbVerdict = judgeConfirmedProposalRow(confirmed)
     results.push({ id: `${step.id}-db`, input: 'memory_proposals confirmed', ...dbVerdict })
@@ -287,6 +313,20 @@ for (const step of steps) {
     results.push({
       id: `${step.id}-rag`,
       input: 'agent-rag POST /v1/recall (project)',
+      ...ragVerdict,
+      detail: `${ragVerdict.detail}; ${recalled.detail}`,
+    })
+  }
+  if (step.checkProjectRootAfter && withProjectScopeWrite && projectAId !== null) {
+    await sleep(1500)
+    const recalled = await agentRagRecall(env, {
+      projectId: projectAId,
+      text: '本项目仓库根目录',
+    })
+    const ragVerdict = judgeAgentRagProjectRoot(recalled.hits, expectedRoot)
+    results.push({
+      id: `${step.id}-rag`,
+      input: 'agent-rag POST /v1/recall (project root)',
       ...ragVerdict,
       detail: `${ragVerdict.detail}; ${recalled.detail}`,
     })

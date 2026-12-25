@@ -368,6 +368,7 @@ const WRITE_ACTIONS = new Set([
   // Slice S-X: 邮件规则登记/确认同样是本地写。
   'mail-rule-created',
   'mail-rule-resolved',
+  'memory-proposal-resolved',
   // Slice S-AA: 时段批量取消同样是本地写（取消提醒）。
   'reminder-cancel-filtered',
 ])

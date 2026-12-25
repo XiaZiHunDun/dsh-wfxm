@@ -185,6 +185,7 @@ const TURN_ROUTE_ACTION: Record<ForegroundOutcome['action'], RouteAction> = {
   // Slice S-X: 登记邮件规则、答复一条命中都算接受了请求。
   'mail-rule-created': 'accept',
   'mail-rule-resolved': 'accept',
+  'memory-proposal-resolved': 'accept',
   none: 'ignore',
 }
 
@@ -3086,6 +3087,21 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
         threadId: turn.threadId,
         replyToMsgId,
         dedupeKey: `mail-rule-ack:${turn.hitId}`,
+      })
+    }
+
+    if (turn.action === 'memory-proposal-resolved') {
+      const text = !turn.resolved
+        ? `这条记忆没能记下（${turn.status}）。`
+        : turn.decision === 'reject'
+          ? '好的，这条就不记了。'
+          : '已记下。'
+      gateway.enqueueOutbox({
+        topic: 'say',
+        payload: { text },
+        threadId: turn.threadId,
+        replyToMsgId,
+        dedupeKey: `memory-proposal-ack:${turn.proposalId}:${turn.decision}`,
       })
     }
 

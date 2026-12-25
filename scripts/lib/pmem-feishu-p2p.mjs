@@ -84,6 +84,21 @@ export function judgeProjectSentinelRecall(receipts, port = PMEM_PROJECT_SENTINE
 }
 
 /** @param {Array<{ scope?: string, text?: string }>} hits @param {string} port */
+/** @param {Array<{ scope?: string, text?: string }>} hits @param {string} root */
+export function judgeAgentRagProjectRoot(hits, root) {
+  const texts = (hits ?? []).map((h) => (typeof h.text === 'string' ? h.text : '')).join('\n')
+  const inProject = (hits ?? []).some((h) => h.scope === 'project')
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const ok = inProject && /dsh-wfxm/.test(texts) && new RegExp(escaped).test(texts)
+  return {
+    ok,
+    detail: ok
+      ? `agent-rag project scope contains root ${root}`
+      : `hits=${(hits ?? []).length} scopes=${(hits ?? []).map((h) => h.scope).join(',')} text=${texts.slice(0, 200)}`,
+  }
+}
+
+/** @param {Array<{ scope?: string, text?: string }>} hits @param {string} port */
 export function judgeAgentRagProjectHit(hits, port = PMEM_PROJECT_SENTINEL_PORT) {
   const texts = (hits ?? []).map((h) => (typeof h.text === 'string' ? h.text : '')).join('\n')
   const inProject = (hits ?? []).some((h) => h.scope === 'project')
@@ -103,6 +118,16 @@ export function judgeProjectRootRecall(receipts, root) {
   return {
     ok,
     detail: ok ? `answered root ${root}` : `reply missing path: ${text.slice(0, 400)}`,
+  }
+}
+
+export function judgeProposalConfirmRoute(route) {
+  const reason = route?.reason ?? ''
+  const ok = reason === 'desk:memory-proposal-confirm'
+    || (route?.action === 'accept' && /确认提案/.test(reason))
+  return {
+    ok,
+    detail: `confirm proposal route action=${route?.action ?? ''} reason=${reason}`,
   }
 }
 
@@ -133,10 +158,7 @@ export function buildPmemFeishuSteps({
     steps.push({
       id: 'PMEM-P2',
       text: '__PROPOSAL_CONFIRM__',
-      judge: ({ route }) => ({
-        ok: route?.action === 'accept',
-        detail: `confirm proposal route action=${route?.action ?? ''} reason=${route?.reason ?? ''}`,
-      }),
+      judge: ({ route }) => judgeProposalConfirmRoute(route),
       afterConfirmProposal: true,
     })
   }
@@ -156,6 +178,12 @@ export function buildPmemFeishuSteps({
     )
   }
   steps.push(
+    {
+      id: 'PMEM-ROOT',
+      text: `记住：本项目仓库根目录是 ${expectedRoot}`,
+      judge: () => ({ ok: true, detail: 'project root remember sent (checked in PMEM-ROOT-rag)' }),
+      checkProjectRootAfter: true,
+    },
     {
       id: 'PMEM-1',
       text: '本项目仓库根目录在哪里？只根据长期记忆回答，不要新建任务。',

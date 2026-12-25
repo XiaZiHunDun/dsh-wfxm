@@ -21,6 +21,7 @@ import { searchSessions } from './session-search.js'
 import { defaultCapabilityRoot, syncCapabilities } from './capabilities.js'
 import { registerCapabilityTools } from './capability-tools.js'
 import { agentRagPreferenceTarget } from './agent-rag-scope.js'
+import { resolveMemoryProposal } from './resolve-proposal.js'
 import {
   CAPABILITIES_ADMIN_PATH,
   createBearerAuthorizer,
@@ -963,110 +964,16 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }],
     },
     async execute(args) {
-      const at = now()
-      deps.store.expireProposals(at.toISOString())
-      const proposal = deps.store.getProposal(args.id)
-      if (proposal === null) {
-        throw new MemoryError('not-found', `proposal ${JSON.stringify(args.id)} does not exist`)
-      }
-      if (proposal.status !== 'pending') {
-        return {
-          resolved: false,
-          status: proposal.status,
-          factId: proposal.factId,
-          superseded: false,
-          reason: `proposal is already ${proposal.status}`,
-        }
-      }
-      if (args.decision === 'reject') {
-        deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
-        return {
-          resolved: true,
-          status: 'rejected',
-          factId: null,
-          superseded: false,
-          reason: 'owner declined',
-        }
-      }
-
-      const fact = factOf(proposal)
-      if (fact.kind === 'preference' && providerName === 'agent-rag') {
-        const { scope, projectId } = agentRagPreferenceTarget({
-          scope: fact.scope === 'project' ? 'project' : 'global',
-          ...(fact.projectId === null ? {} : { projectId: fact.projectId }),
-          subject: fact.subject,
-        })
-        const title = `${fact.subject}.${fact.predicate}`
-        const stored = await provider.remember({
-          scope,
-          ...(projectId === null ? {} : { projectId }),
-          kind: 'preference',
-          title,
-          text: fact.value,
-          ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
-        })
-        if (!stored.written) {
-          deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
-          return {
-            resolved: false,
-            status: 'rejected',
-            factId: null,
-            superseded: false,
-            reason: stored.reason,
-          }
-        }
-        deps.store.resolveProposal(proposal.id, 'confirmed', {
-          ...(stored.recordId === null ? {} : { factId: stored.recordId }),
-          at: at.toISOString(),
-        })
-        return {
-          resolved: true,
-          status: 'confirmed',
-          factId: stored.recordId,
-          superseded: false,
-          reason: 'stored in agent-rag',
-        }
-      }
-      assertDshFactKind(fact.kind, providerName)
-      const gate = await gateFact(fact, {
-        ...deps.probe === undefined ? {} : { probe: deps.probe },
-        ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
-      })
-      if (gate.decision === 'reject') {
-        deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
-        return {
-          resolved: false,
-          status: 'rejected',
-          factId: null,
-          superseded: false,
-          reason: gate.reason,
-        }
-      }
-
-      const stored = deps.store.insertFact({
-        ...fact,
-        evidence: fact.evidence === null
-          ? null
-          : { ...fact.evidence, verification: gate.verification },
-      })
-      let superseded = false
-      if (proposal.supersedes !== null) {
-        const target = deps.store.getFact(proposal.supersedes)
-        if (target !== null && target.supersededBy === null) {
-          superseded = deps.store.supersedeFact(target.id, stored.id)
-        }
-      }
-      deps.store.resolveProposal(proposal.id, 'confirmed', {
-        factId: stored.id,
-        at: at.toISOString(),
-      })
-      return {
-        resolved: true,
-        status: 'confirmed',
-        factId: stored.id,
-        superseded,
-        reason: gate.reason,
-      }
+      return resolveMemoryProposal(
+        {
+          store: deps.store,
+          provider,
+          ...deps.probe === undefined ? {} : { probe: deps.probe },
+          ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
+          now,
+        },
+        args,
+      )
     },
   }))
 

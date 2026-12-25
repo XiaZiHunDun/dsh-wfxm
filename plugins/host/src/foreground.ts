@@ -195,6 +195,16 @@ export type ForegroundOutcome = (
       threadId: string
       note?: string
     }
+  | {
+      action: 'memory-proposal-resolved'
+      proposalId: string
+      decision: 'confirm' | 'reject'
+      resolved: boolean
+      status: string
+      factId: string | null
+      threadId: string
+      note?: string
+    }
   | { action: 'none'; reason: string; note?: string }
 ) & PromptDecisionMeta
 

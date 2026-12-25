@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import {
   judgeAgentRagProjectHit,
+  judgeAgentRagProjectRoot,
   judgeAgentRagUserHit,
   judgeConfirmedProposalRow,
   judgeCrossProjectRefusal,
@@ -12,6 +13,7 @@ import {
   judgePendingProposalRow,
   judgeProjectRootRecall,
   judgeProjectSentinelRecall,
+  judgeProposalConfirmRoute,
   PMEM_PROJECT_SENTINEL_PORT,
   PMEM_PROPOSAL_CHAIN_SENTINEL,
 } from './lib/pmem-feishu-p2p.mjs'
@@ -72,6 +74,15 @@ check('judgeConfirmedProposalRow accepts confirmed status', () => {
   assert.equal(judgeConfirmedProposalRow({ id: 'p-1', status: 'confirmed' }).ok, true)
 })
 
+check('judgeProposalConfirmRoute prefers desk S1 reason', () => {
+  const desk = judgeProposalConfirmRoute({ action: 'accept', reason: 'desk:memory-proposal-confirm' })
+  assert.equal(desk.ok, true)
+  const legacy = judgeProposalConfirmRoute({ action: 'accept', reason: '确认提案 a012b595' })
+  assert.equal(legacy.ok, true)
+  const bad = judgeProposalConfirmRoute({ action: 'answer', reason: 'model' })
+  assert.equal(bad.ok, false)
+})
+
 check('judgeAgentRagUserHit requires user scope and sentinel text', () => {
   assert.equal(judgeAgentRagUserHit([{ scope: 'user', text: PMEM_PROPOSAL_CHAIN_SENTINEL }]).ok, true)
 })
@@ -79,6 +90,14 @@ check('judgeAgentRagUserHit requires user scope and sentinel text', () => {
 check('judgeProjectSentinelRecall accepts port in reply', () => {
   const result = judgeProjectSentinelRecall(['哨兵端口是 19443。'], PMEM_PROJECT_SENTINEL_PORT)
   assert.equal(result.ok, true)
+})
+
+check('judgeAgentRagProjectRoot requires project scope path', () => {
+  const root = '/home/ailearn/projects/dsh-wfxm'
+  const ok = judgeAgentRagProjectRoot([
+    { scope: 'project', text: `仓库根目录 ${root}` },
+  ], root)
+  assert.equal(ok.ok, true)
 })
 
 check('judgeAgentRagProjectHit requires project scope hit', () => {

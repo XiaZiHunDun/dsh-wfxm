@@ -88,6 +88,8 @@ export type {
   ProposalStatus,
 } from './proposals.js'
 export { PROPOSAL_TTL_DAYS, formatPendingProposals, proposalExpiry } from './proposals.js'
+export { createMemoryProposalPort, resolveMemoryProposal } from './resolve-proposal.js'
+export type { MemoryResolveDeps, MemoryResolveResult } from './resolve-proposal.js'
 export type {
   AutoCaptureInput,
   AutoCaptureOptions,
