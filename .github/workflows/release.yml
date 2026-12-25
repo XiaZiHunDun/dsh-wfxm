@@ -29,13 +29,16 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: actions/checkout@v4
-        with:
-          repository: XiaZiHunDun/agent-rag
-          path: agent-rag
+      - name: Checkout agent-rag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/XiaZiHunDun/agent-rag.git" "$RUNNER_TEMP/agent-rag"
+          echo "AGENT_RAG_ROOT=$RUNNER_TEMP/agent-rag" >> "$GITHUB_ENV"
 
       - name: Install agent-rag workspace
-        working-directory: agent-rag
+        working-directory: ${{ runner.temp }}/agent-rag
         run: pnpm install --frozen-lockfile
 
       - name: Validate version and tag
@@ -58,8 +61,6 @@ jobs:
 
       - name: Verify the tagged commit (same suites as CI)
         run: node scripts/verify-all.mjs --ci
-        env:
-          AGENT_RAG_ROOT: ${{ github.workspace }}/agent-rag
 
       - name: Install pinned dsh for the install smoke
         shell: bash

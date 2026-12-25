@@ -36,14 +36,17 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      # L1 `verify-memory-l1` imports sibling agent-rag sources (docs/35 M4).
-      - uses: actions/checkout@v4
-        with:
-          repository: XiaZiHunDun/agent-rag
-          path: agent-rag
+      # L1 `verify-memory-l1` (docs/35 M4) — clone outside workspace so release-artifact git stays clean.
+      - name: Checkout agent-rag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/XiaZiHunDun/agent-rag.git" "$RUNNER_TEMP/agent-rag"
+          echo "AGENT_RAG_ROOT=$RUNNER_TEMP/agent-rag" >> "$GITHUB_ENV"
 
       - name: Install agent-rag workspace
-        working-directory: agent-rag
+        working-directory: ${{ runner.temp }}/agent-rag
         run: pnpm install --frozen-lockfile
 
       # Release tags are the traceability link between a deploy and a commit,
@@ -73,8 +76,6 @@ jobs:
 
       # Host-only suites (real credentials, live Feishu/ops DB) are skipped.
       - run: node scripts/verify-all.mjs --ci
-        env:
-          AGENT_RAG_ROOT: ${{ github.workspace }}/agent-rag
 
       # Butler-layer evidence: the 30-row golden table as a reviewable artifact.
       # The suite already ran inside verify-all; this run exists only to emit the
