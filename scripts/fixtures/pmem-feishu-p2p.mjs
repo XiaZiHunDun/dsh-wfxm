@@ -16,6 +16,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
@@ -57,6 +58,10 @@ function fail(message) {
 function loadEnvFile(path) {
   const env = { ...process.env }
   delete env.LD_LIBRARY_PATH
+  // lark-cli resolves ~/.lark-cli and ~/.local/share/lark-cli from HOME; agent shells
+  // sometimes omit or mis-set it, which surfaces as config not_configured.
+  const home = env.HOME?.trim()
+  if (home === undefined || home === '') env.HOME = homedir()
   if (path === '') return env
   if (!existsSync(path)) fail(`env 文件不存在：${path}`)
   for (const line of readFileSync(path, 'utf8').split('\n')) {
