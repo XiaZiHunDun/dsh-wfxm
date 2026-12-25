@@ -90,7 +90,7 @@ const policy = {
   autoEnable: false,
 }
 
-await check('migration creates capability_proposals and bumps memory to v9', () => {
+await check('migration creates capability_proposals and bumps memory to v10', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
@@ -101,7 +101,7 @@ await check('migration creates capability_proposals and bumps memory to v9', () 
     .get()
     .version
   db.close()
-  return names.includes('capability_proposals') && version === 9
+  return names.includes('capability_proposals') && version === 10
 })
 
 const source = join(base, 'source', 'demo-skill')
