@@ -486,6 +486,62 @@ await check('agent-rag provider rejects kind=preference on propose/resolve', asy
   return proposeRejected && remember.written === true && remember.factId === 'rag-owner.reply-style'
 })
 
+await check('agent-rag mem_resolve confirm writes project convention proposal as convention kind', async () => {
+  const local = createMemoryStore(join(dir, 'conv-resolve-agent.sqlite'))
+  const remembered = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: 'rag-conv-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: local,
+    probe: createPathProbe(),
+    now: () => now,
+    provider,
+  })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = '11111111-1111-1111-1111-111111111111'
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'convention',
+      value: '本项目默认监听端口 8081',
+      kind: 'environment',
+      source: 'inferred',
+      scope: 'project',
+      projectId: projId,
+      confidence: 0.7,
+      evidence: {
+        probe: 'user-utterance',
+        value: '本项目默认监听端口 8081',
+        observedAt: now.toISOString(),
+        fingerprint: 'test',
+      },
+    }, now).fact,
+    reason: 'auto-capture:implicit-project-convention',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const value = await agentTools.get('mem_resolve').execute({ id: pending.id, decision: 'confirm' })
+  const factsLeft = local.liveFacts({ scope: 'project', projectId: projId })
+  local.close()
+  return value.resolved === true
+    && value.status === 'confirmed'
+    && value.factId === 'rag-conv-1'
+    && remembered.length === 1
+    && remembered[0].kind === 'convention'
+    && remembered[0].scope === 'project'
+    && remembered[0].projectId === projId
+    && factsLeft.length === 0
+})
+
 await check('agent-rag mem_resolve confirm writes preference proposal to provider', async () => {
   const local = createMemoryStore(join(dir, 'pref-resolve-agent.sqlite'))
   const remembered = []

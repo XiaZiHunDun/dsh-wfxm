@@ -3,8 +3,8 @@
  */
 
 import { agentRagPreferenceTarget } from './agent-rag-scope.js'
-import { MemoryError, prepareFact, type FactKind } from './facts.js'
-import type { MemoryProvider } from './memory-provider.js'
+import { MemoryError, prepareFact, type FactKind, type PreparedFact } from './facts.js'
+import type { MemoryProvider, MemoryRememberInput } from './memory-provider.js'
 import type { MemoryProposal } from './proposals.js'
 import type { MemoryStore } from './store.js'
 import { gateFact, type FactProbe } from './verify.js'
@@ -16,6 +16,54 @@ function assertDshFactKind(kind: FactKind, provider: MemoryProvider['name']): vo
   if (kind === 'preference' && provider === 'agent-rag') {
     throw new MemoryError('invalid-fact', PREFERENCE_OWNER_MESSAGE)
   }
+}
+
+/**
+ * G5 confirm → agent-rag (docs/36 P0): preferences and project conventions must
+ * land in the recall/inject正本. Conventions are filed as `kind=environment` +
+ * `scope=project` proposals without probe evidence; on confirm they become
+ * agent-rag `kind=convention`. Probe-backed environment facts stay in
+ * `memory_facts` until MemoryService supports `kind=environment` (36 A.4 甲).
+ */
+function agentRagConfirmWrite(
+  fact: PreparedFact,
+  providerName: MemoryProvider['name'],
+): MemoryRememberInput | null {
+  if (providerName !== 'agent-rag') return null
+  const title = `${fact.subject}.${fact.predicate}`
+  if (fact.kind === 'preference') {
+    const { scope, projectId } = agentRagPreferenceTarget({
+      scope: fact.scope === 'project' ? 'project' : 'global',
+      ...(fact.projectId === null ? {} : { projectId: fact.projectId }),
+      subject: fact.subject,
+    })
+    return {
+      scope,
+      ...(projectId === null ? {} : { projectId }),
+      kind: 'preference',
+      title,
+      text: fact.value,
+      ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
+    }
+  }
+  const conventionEvidence =
+    fact.evidence === null || fact.evidence.probe === 'user-utterance'
+  if (
+    fact.kind === 'environment'
+    && fact.scope === 'project'
+    && fact.projectId !== null
+    && (fact.predicate === 'convention' || conventionEvidence)
+  ) {
+    return {
+      scope: 'project',
+      projectId: fact.projectId,
+      kind: 'convention',
+      title,
+      text: fact.value,
+      ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
+    }
+  }
+  return null
 }
 
 function factOf(proposal: MemoryProposal) {
@@ -93,20 +141,9 @@ export async function resolveMemoryProposal(
   }
 
   const fact = factOf(proposal)
-  if (fact.kind === 'preference' && providerName === 'agent-rag' && provider.remember != null) {
-    const { scope, projectId } = agentRagPreferenceTarget({
-      scope: fact.scope === 'project' ? 'project' : 'global',
-      ...(fact.projectId === null ? {} : { projectId: fact.projectId }),
-      subject: fact.subject,
-    })
-    const stored = await provider.remember({
-      scope,
-      ...(projectId === null ? {} : { projectId }),
-      kind: 'preference',
-      title: `${fact.subject}.${fact.predicate}`,
-      text: fact.value,
-      ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
-    })
+  const ragWrite = agentRagConfirmWrite(fact, providerName)
+  if (ragWrite !== null && 'remember' in provider && typeof provider.remember === 'function') {
+    const stored = await provider.remember(ragWrite)
     if (!stored.written) {
       deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
       return {
