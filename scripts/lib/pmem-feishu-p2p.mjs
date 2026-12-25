@@ -180,7 +180,7 @@ export function buildPmemFeishuSteps({
         id: 'PMEM-R0',
         agentRagRemember: {
           scope: 'project',
-          kind: 'environment',
+          kind: 'convention',
           title: '集成测试哨兵端口',
           text: `本项目集成测试哨兵端口是 ${sentinelPort}`,
         },
@@ -199,7 +199,7 @@ export function buildPmemFeishuSteps({
       id: 'PMEM-ROOT',
       agentRagRemember: {
         scope: 'project',
-        kind: 'environment',
+        kind: 'convention',
         title: '仓库根目录',
         text: `本项目仓库根目录是 ${expectedRoot}`,
       },
