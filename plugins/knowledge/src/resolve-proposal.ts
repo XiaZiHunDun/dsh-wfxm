@@ -2,6 +2,7 @@
  * G5: resolve a pending memory proposal (shared by mem_resolve tool and S1 desk).
  */
 
+import { environmentFactsForAgentRag } from './agent-rag-environment.js'
 import { agentRagPreferenceTarget } from './agent-rag-scope.js'
 import { MemoryError, prepareFact, type FactKind, type PreparedFact } from './facts.js'
 import type { MemoryProvider, MemoryRememberInput } from './memory-provider.js'
@@ -22,8 +23,8 @@ function assertDshFactKind(kind: FactKind, provider: MemoryProvider['name']): vo
  * G5 confirm → agent-rag (docs/36 P0): preferences and project conventions must
  * land in the recall/inject正本. Conventions are filed as `kind=environment` +
  * `scope=project` proposals without probe evidence; on confirm they become
- * agent-rag `kind=convention`. Probe-backed environment facts stay in
- * `memory_facts` until MemoryService supports `kind=environment` (36 A.4 甲).
+ * agent-rag `kind=convention`. Probe-backed environment facts use
+ * agent-rag `kind=environment` + probe `facts` (36 A.4 甲).
  */
 function agentRagConfirmWrite(
   fact: PreparedFact,
@@ -60,6 +61,23 @@ function agentRagConfirmWrite(
       kind: 'convention',
       title,
       text: fact.value,
+      ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
+    }
+  }
+  const probeFacts = environmentFactsForAgentRag(fact)
+  if (
+    fact.kind === 'environment'
+    && fact.scope === 'project'
+    && fact.projectId !== null
+    && probeFacts !== null
+  ) {
+    return {
+      scope: 'project',
+      projectId: fact.projectId,
+      kind: 'environment',
+      title,
+      text: fact.value,
+      facts: probeFacts,
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
     }
   }
@@ -143,7 +161,42 @@ export async function resolveMemoryProposal(
   const fact = factOf(proposal)
   const ragWrite = agentRagConfirmWrite(fact, providerName)
   if (ragWrite !== null && 'remember' in provider && typeof provider.remember === 'function') {
-    const stored = await provider.remember(ragWrite)
+    let writePayload = ragWrite
+    if (ragWrite.kind === 'environment') {
+      const gate = await gateFact(fact, {
+        ...deps.probe === undefined ? {} : { probe: deps.probe },
+        ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
+      })
+      if (gate.decision === 'reject') {
+        deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
+        return {
+          resolved: false,
+          status: 'rejected',
+          factId: null,
+          superseded: false,
+          reason: gate.reason,
+        }
+      }
+      const verified = {
+        ...fact,
+        evidence: fact.evidence === null
+          ? null
+          : { ...fact.evidence, verification: gate.verification },
+      }
+      const probeFacts = environmentFactsForAgentRag(verified)
+      if (probeFacts === null) {
+        deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
+        return {
+          resolved: false,
+          status: 'rejected',
+          factId: null,
+          superseded: false,
+          reason: 'environment proposal missing probe evidence',
+        }
+      }
+      writePayload = { ...ragWrite, facts: probeFacts }
+    }
+    const stored = await provider.remember(writePayload)
     if (!stored.written) {
       deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
       return {
@@ -205,5 +258,90 @@ export async function resolveMemoryProposal(
     factId: stored.id,
     superseded,
     reason: gate.reason,
+  }
+}
+
+export interface AgentRagProposalReconcileResult {
+  scanned: number
+  fixed: number
+  stillOrphaned: number
+  errors: string[]
+}
+
+/**
+ * docs/36 A.6: retry agent-rag writes for proposals already marked confirmed
+ * but missing `fact_id` (crash window or historical drift).
+ */
+export async function reconcileAgentRagConfirmedProposals(
+  deps: MemoryResolveDeps,
+  options?: { limit?: number },
+): Promise<AgentRagProposalReconcileResult> {
+  const provider = deps.provider
+  if (
+    provider === undefined
+    || provider.name !== 'agent-rag'
+    || !('remember' in provider)
+    || typeof provider.remember !== 'function'
+  ) {
+    return { scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] }
+  }
+  const now = deps.now ?? (() => new Date())
+  const at = now().toISOString()
+  const orphans = deps.store
+    .listProposals({ status: 'confirmed', limit: options?.limit ?? 100 })
+    .filter((row) => row.factId === null)
+  let fixed = 0
+  const errors: string[] = []
+  for (const proposal of orphans) {
+    const fact = factOf(proposal)
+    const ragWrite = agentRagConfirmWrite(fact, provider.name)
+    if (ragWrite === null) {
+      errors.push(`${proposal.id}: not an agent-rag confirm payload`)
+      continue
+    }
+    try {
+      let writePayload = ragWrite
+      if (ragWrite.kind === 'environment') {
+        const gate = await gateFact(fact, {
+          ...deps.probe === undefined ? {} : { probe: deps.probe },
+          ...deps.predicates === undefined ? {} : { predicates: deps.predicates },
+        })
+        if (gate.decision === 'reject') {
+          errors.push(`${proposal.id}: ${gate.reason}`)
+          continue
+        }
+        const verified = {
+          ...fact,
+          evidence: fact.evidence === null
+            ? null
+            : { ...fact.evidence, verification: gate.verification },
+        }
+        const probeFacts = environmentFactsForAgentRag(verified)
+        if (probeFacts === null) {
+          errors.push(`${proposal.id}: environment proposal missing probe evidence`)
+          continue
+        }
+        writePayload = { ...ragWrite, facts: probeFacts }
+      }
+      const stored = await provider.remember(writePayload)
+      if (!stored.written || stored.recordId === null) {
+        errors.push(`${proposal.id}: ${stored.reason}`)
+        continue
+      }
+      const patched = deps.store.attachConfirmedProposalFactId(proposal.id, stored.recordId)
+      if (!patched) {
+        errors.push(`${proposal.id}: could not attach fact_id (proposal state changed)`)
+        continue
+      }
+      fixed += 1
+    } catch (error) {
+      errors.push(`${proposal.id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return {
+    scanned: orphans.length,
+    fixed,
+    stillOrphaned: orphans.length - fixed,
+    errors,
   }
 }

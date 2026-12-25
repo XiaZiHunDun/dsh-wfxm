@@ -87,6 +87,8 @@ export interface MemoryFactView {
   source: string
   /** ISO-ish date of the fact, shown next to the source when present. */
   at?: string
+  /** When set, used by the host MemoryAssembler ledger (docs/36). */
+  recordId?: string
 }
 
 export interface ContextPackInput {

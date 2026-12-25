@@ -88,8 +88,16 @@ export type {
   ProposalStatus,
 } from './proposals.js'
 export { PROPOSAL_TTL_DAYS, formatPendingProposals, proposalExpiry } from './proposals.js'
-export { createMemoryProposalPort, resolveMemoryProposal } from './resolve-proposal.js'
-export type { MemoryResolveDeps, MemoryResolveResult } from './resolve-proposal.js'
+export {
+  createMemoryProposalPort,
+  reconcileAgentRagConfirmedProposals,
+  resolveMemoryProposal,
+} from './resolve-proposal.js'
+export type {
+  AgentRagProposalReconcileResult,
+  MemoryResolveDeps,
+  MemoryResolveResult,
+} from './resolve-proposal.js'
 export type {
   AutoCaptureInput,
   AutoCaptureOptions,
@@ -135,6 +143,7 @@ export type {
   MemoryRestoreResult,
   MemoryScope,
   DeskMemoryReadPort,
+  DeskMemoryReadSearchOptions,
   DeskMemoryView,
 } from './memory-provider.js'
 export {
@@ -151,6 +160,20 @@ export {
   recallFacts,
   renderMemoryFacts,
 } from './memory-provider.js'
+export {
+  assembleButlerMemoryView,
+  assembleTaskMemoryView,
+  finalizeTaskMemoryContext,
+  wrapMemoryReadPortWithLedger,
+} from './memory-assembler.js'
+export type { AssembleButlerInput, AssembleTaskInput } from './memory-assembler.js'
+export {
+  mergeInjectedMemoryRecordIds,
+  resolveDeskRecordIdsForTask,
+  takePendingDeskMemoryRecordIds,
+  turnLedgerKeyFromMsgId,
+} from './memory-turn-ledger.js'
+export type { WrapMemoryReadPortOptions } from './memory-assembler.js'
 export { createAgentRagProvider } from './agent-rag-provider.js'
 export type { ContextBudget } from './budget.js'
 export { DEFAULT_CONTEXT_BUDGET, readContextBudget } from './budget.js'

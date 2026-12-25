@@ -179,6 +179,8 @@ export interface ExecutorTaskRef {
    * message, attempt rows and the Verifier. Absent means no trace.
    */
   correlationId?: string | null
+  /** Gateway inbound msg id (T-D8); keys the butler memory turn ledger. */
+  originMsgId?: string | null
   projectId?: string | null
   /** Slice CH (O1): explicit expert from `/expert`; absent = route in the executor. */
   expert?: string | null

@@ -20,7 +20,7 @@ import { FileRefError, readFileSnippet } from './file-ref.js'
 import { searchSessions } from './session-search.js'
 import { defaultCapabilityRoot, syncCapabilities } from './capabilities.js'
 import { registerCapabilityTools } from './capability-tools.js'
-import { agentRagPreferenceTarget } from './agent-rag-scope.js'
+import { environmentFactsForAgentRag } from './agent-rag-environment.js'
 import { resolveMemoryProposal } from './resolve-proposal.js'
 import {
   CAPABILITIES_ADMIN_PATH,
@@ -79,6 +79,10 @@ export const MEMORY_TOOL_PORT = 'Memory'
  */
 const PREFERENCE_OWNER_MESSAGE =
   'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment facts only.'
+
+/** docs/36 §4.2 L3：任务层不得直写 preference（宿主 S1 / 会话投影 / G5 confirm 除外）。 */
+const TASK_PREFERENCE_WRITE_MESSAGE =
+  'kind=preference cannot be written from a task (mem_remember). Record it in owner chat (S1), session report, or confirm a G5 proposal with mem_resolve; use mem_remember only for probe-verified environment facts.'
 
 /** dsh owns preferences only in the default `local` deployment (Slice BR). */
 function assertDshFactKind(kind: FactKind, provider: MemoryProviderName = 'local'): void {
@@ -580,12 +584,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   register(defineTool({
     name: 'mem_remember',
-    description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference writes a local fact in the default deployment; when the agent-rag provider is active it is recorded there instead (dsh owns preferences only in local mode). Pass `supersedes` to replace an existing fact; rows are never deleted.',
+    description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference is allowed only in local provider mode; with agent-rag active tasks must not write preferences here (use owner chat / mem_resolve on a proposal instead). Pass `supersedes` to replace an existing fact; rows are never deleted.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The asserted value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = owner-stated, stored locally by default or in agent-rag when that provider is active.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = local provider only (agent-rag rejects task writes).' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
       projectId: { type: 'string', description: 'Required when scope=project.' },
@@ -608,44 +612,11 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
     async execute(args) {
       const kind = args.kind as FactKind
       if (kind === 'preference' && providerName === 'agent-rag') {
-        // F23 (docs/35 L2): the same explicit "记住 X" reaches this tool once
-        // via the front desk task AND once via host auto-capture; without a
-        // pre-check two identical records land in agent-rag. Recall-first dedup.
-        const { scope, projectId } = agentRagPreferenceTarget({
-          scope: args.scope as string | undefined,
-          projectId: args.projectId as string | undefined,
-          subject: args.subject as string | undefined,
-        })
-        const title = `${args.subject}.${args.predicate}`
-        const existing = await provider.recall({
-          text: title,
-          projectId,
-          limit: 5,
-        })
-        const dup = existing.find((hit) => hit.title === title && hit.text === args.value)
-        if (dup !== undefined) {
-          return {
-            written: true,
-            decision: 'allow',
-            reason: 'already-recorded (dedup)',
-            factId: dup.id,
-            superseded: false,
-            redactions: 0,
-          }
-        }
-        const stored = await provider.remember({
-          scope,
-          ...projectId === null ? {} : { projectId },
-          kind: 'preference',
-          title: `${args.subject}.${args.predicate}`,
-          text: args.value,
-          ...args.confidence === undefined ? {} : { confidence: args.confidence },
-        })
         return {
-          written: stored.written,
-          decision: stored.written ? 'allow' : 'reject',
-          reason: stored.reason,
-          factId: stored.recordId,
+          written: false,
+          decision: 'reject',
+          reason: TASK_PREFERENCE_WRITE_MESSAGE,
+          factId: null,
           superseded: false,
           redactions: 0,
         }
@@ -693,12 +664,43 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         }
       }
 
-      const stored = deps.store.insertFact({
+      const verifiedFact = {
         ...prepared.fact,
         evidence: prepared.fact.evidence === null
           ? null
           : { ...prepared.fact.evidence, verification: gate.verification },
-      })
+      }
+      if (
+        kind === 'environment'
+        && providerName === 'agent-rag'
+        && 'remember' in provider
+        && typeof provider.remember === 'function'
+        && verifiedFact.scope === 'project'
+        && verifiedFact.projectId !== null
+      ) {
+        const facts = environmentFactsForAgentRag(verifiedFact)
+        if (facts !== null) {
+          const stored = await provider.remember({
+            scope: 'project',
+            projectId: verifiedFact.projectId,
+            kind: 'environment',
+            title: `${verifiedFact.subject}.${verifiedFact.predicate}`,
+            text: verifiedFact.value,
+            facts,
+            ...(verifiedFact.confidence === null ? {} : { confidence: verifiedFact.confidence }),
+          })
+          return {
+            written: stored.written,
+            decision: stored.written ? 'allow' : 'reject',
+            reason: stored.reason,
+            factId: stored.recordId,
+            superseded: false,
+            redactions: prepared.redactions.length,
+          }
+        }
+      }
+
+      const stored = deps.store.insertFact(verifiedFact)
       const superseded = args.supersedes === undefined
         ? false
         : deps.store.supersedeFact(args.supersedes, stored.id)

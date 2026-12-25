@@ -32,6 +32,8 @@ export interface MemoryContextInput {
   goal?: string
   projectId?: string | null
   maxChars?: number
+  /** Ids already shown in the butler turn ledger (docs/36 §4.3 TaskView). */
+  omitRecordIds?: readonly string[]
 }
 
 export interface MemoryContextBlock {
@@ -71,6 +73,7 @@ export interface MemoryRememberInput {
   kind: string
   title: string
   text: string
+  facts?: Record<string, string | number | boolean | null>
   tags?: string[]
   supersedes?: string[]
   confidence?: number
@@ -344,11 +347,22 @@ export interface DeskMemoryView {
   text: string
   source: string
   at?: string
+  /** Full agent-rag record id or local fact id when known (docs/36 MemoryAssembler). */
+  recordId?: string
+}
+
+export interface DeskMemoryReadSearchOptions {
+  /** Persistent turn ledger key, e.g. `msg:<gatewayMsgId>` (docs/36 §4.3). */
+  ledgerKey?: string
 }
 
 /** 结构同形副本（AR32）：orchestrator 侧声明端口，这里只实现，不互相 import。 */
 export interface DeskMemoryReadPort {
-  search(query: string, projectId: string | null): Promise<readonly DeskMemoryView[]> | readonly DeskMemoryView[]
+  search(
+    query: string,
+    projectId: string | null,
+    options?: DeskMemoryReadSearchOptions,
+  ): Promise<readonly DeskMemoryView[]> | readonly DeskMemoryView[]
 }
 
 /**
@@ -370,6 +384,7 @@ export function createMemoryReadPort(store: MemoryStore): DeskMemoryReadPort {
         text: `${fact.subject} / ${fact.predicate} = ${fact.value}`,
         source: `${fact.kind}:${fact.id.slice(0, 8)}`,
         at: fact.createdAt.slice(0, 10),
+        recordId: fact.id,
       }))
     },
   }
@@ -479,6 +494,7 @@ export function createProviderMemoryReadPort(
       const views: DeskMemoryView[] = hits.map((hit) => ({
         text: `${hit.title} = ${hit.text}`,
         source: `${hit.kind}:${hit.id.slice(0, 8)}`,
+        recordId: hit.id,
       }))
       const room = Math.min(2, DESK_MEMORY_LIMIT - views.length)
       if (room > 0 && sessionStore !== null) {
@@ -497,7 +513,14 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
 
     async context(input = {}) {
       const context = projectMemoryContext(store, { projectId: input.projectId ?? null })
-      return renderMemoryFacts(context.facts, input.maxChars ?? DEFAULT_MEMORY_CHARS)
+      const omit = new Set(
+        (input.omitRecordIds ?? [])
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      )
+      const facts = omit.size === 0
+        ? context.facts
+        : context.facts.filter((fact) => !omit.has(fact.id))
+      return renderMemoryFacts(facts, input.maxChars ?? DEFAULT_MEMORY_CHARS)
     },
 
     async recall(input) {

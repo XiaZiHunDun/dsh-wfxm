@@ -67,6 +67,7 @@ export type {
   DeskTaskBinding,
   DeskTaskView,
   MemoryReadPort,
+  MemoryReadSearchOptions,
 } from './read-ports.js'
 export { collectMaterials, MAX_MATERIALS, MAX_MATERIAL_NAME, MAX_MATERIAL_PATH } from './materials.js'
 export type { ThreadMaterialView } from './materials.js'

@@ -143,12 +143,15 @@ export function createAgentRagProvider(
 
     async context(input = {}): Promise<MemoryContextBlock> {
       try {
+        const excludeRecordIds = (input.omitRecordIds ?? [])
+          .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
         const payload = await call('/v1/context', {
           ...input.goal === undefined || input.goal.trim() === '' ? {} : { goal: input.goal },
           ...input.projectId === null || input.projectId === undefined
             ? {}
             : { projectId: input.projectId },
           maxChars: input.maxChars ?? config.maxChars,
+          ...excludeRecordIds.length === 0 ? {} : { excludeRecordIds },
         })
         const text = typeof payload.text === 'string' && payload.text.trim() !== ''
           ? payload.text.trim()
@@ -189,6 +192,7 @@ export function createAgentRagProvider(
         kind: input.kind,
         title: input.title,
         text: input.text,
+        ...input.facts === undefined ? {} : { facts: input.facts },
         ...input.tags === undefined ? {} : { tags: input.tags },
         ...input.supersedes === undefined ? {} : { supersedes: input.supersedes },
         ...input.confidence === undefined ? {} : { confidence: input.confidence },

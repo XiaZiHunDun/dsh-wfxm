@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -549,13 +549,14 @@ async function main() {
           // Slice S-BF：诊断任务给更宽的墙钟，其余模式沿用 executorTimeoutMs。
           modeTimeoutMs: { diagnose: config.diagnoseTimeoutMs },
           memoryContext: async (task) => {
-            const block = await memoryProvider.context({
+            const pending = takePendingDeskMemoryRecordIds()
+            const deskIds = resolveDeskRecordIdsForTask(stores?.memory, task.originMsgId ?? null, pending)
+            const block = await assembleTaskMemoryView(memoryProvider, {
               goal: task.intent,
               projectId: task.projectId ?? null,
+              omitRecordIds: deskIds,
             })
-            return block.text === null
-              ? null
-              : { text: block.text, recordIds: block.recordIds }
+            return finalizeTaskMemoryContext(block, deskIds)
           },
           // Slice BK (I5): tokens always recorded; USD only when prices are set.
           // Slice CC (M8): null = unlimited; the executor kills on overrun.
@@ -1010,9 +1011,12 @@ async function main() {
               // 带来源与日期；管家只拿到 ⑥ 的只读端口，写入属任务层 memory_write。
               // docs/35 M2: delegate to the active MemoryProvider so agent-rag
               // recall reaches the desk; local stays synchronous SQLite.
-              memory: memoryProvider.name === 'agent-rag'
-                ? createProviderMemoryReadPort(memoryProvider, { sessionStore: stores.memory })
-                : createMemoryReadPort(stores.memory),
+              memory: wrapMemoryReadPortWithLedger(
+                memoryProvider.name === 'agent-rag'
+                  ? createProviderMemoryReadPort(memoryProvider, { sessionStore: stores.memory })
+                  : createMemoryReadPort(stores.memory),
+                { persistTurnLedger: stores.memory },
+              ),
               logger: { warn: (message) => log('front:warn', message) },
               // Slice S-BQ (docs/25 E-2): 每轮模型决策的注入体积落
               // `frontdesk_context`，`usage-report` 据此做「节省 vs 注入」对账。
@@ -1771,10 +1775,28 @@ async function main() {
           // they ride the same read-only section so a forgotten proposal is
           // visible once a day without blocking the patrol.
           memoryStore.expireProposals(to.toISOString())
+          let reconcileHint = null
+          if (memoryProvider?.name === 'agent-rag') {
+            try {
+              const reconcile = await reconcileAgentRagConfirmedProposals({
+                store: memoryStore,
+                provider: memoryProvider,
+                probe: createPathProbe(),
+              })
+              if (reconcile.fixed > 0) {
+                reconcileHint = `G5 对账：已补写 ${reconcile.fixed} 条 confirmed 提案到 agent-rag`
+              } else if (reconcile.scanned > 0 && reconcile.errors.length > 0) {
+                log('patrol:warn', `G5 reconcile: ${reconcile.errors.slice(0, 3).join('; ')}`)
+              }
+            } catch (error) {
+              log('patrol:warn', `G5 reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
           // docs/35 M5: prune expired session turns (30d retention) and preview
           // memory bloat without mutating live records automatically.
           try {
             pruneSessionTurns(memoryStore, { now: to })
+            memoryStore.pruneTurnLedgers(new Date(to.getTime() - 7 * 86_400_000).toISOString())
           } catch (error) {
             log('patrol:warn', `session prune failed: ${error instanceof Error ? error.message : String(error)}`)
           }
@@ -1790,7 +1812,7 @@ async function main() {
             }
           }
           const pending = memoryStore.listProposals({ status: 'pending', limit: 20 })
-          const sections = [formatFactHealth(report), formatPendingProposals(pending, to), compactHint]
+          const sections = [formatFactHealth(report), formatPendingProposals(pending, to), reconcileHint, compactHint]
             .filter((section) => section !== null)
           return sections.length === 0
             ? null

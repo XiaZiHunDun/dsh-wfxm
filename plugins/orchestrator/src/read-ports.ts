@@ -53,13 +53,22 @@ export interface DeskReadPort {
   pauseReason?(taskId: string): string | null
 }
 
+export interface MemoryReadSearchOptions {
+  /** Turn ledger key for MemoryAssembler persistence (docs/36 §4.3). */
+  ledgerKey?: string
+}
+
 /** ⑥ 的记忆召回端口（docs/23 §3.5 `MemoryPort` 的只读子集）。 */
 export interface MemoryReadPort {
   /**
    * 与当前问题相关的事实；`projectId` 为 null 时只读全局事实。
    * 异步以便 `agent-rag` 等网络后端接入；同步实现也可返回 Promise。
    */
-  search(query: string, projectId: string | null): Promise<readonly MemoryFactView[]> | readonly MemoryFactView[]
+  search(
+    query: string,
+    projectId: string | null,
+    options?: MemoryReadSearchOptions,
+  ): Promise<readonly MemoryFactView[]> | readonly MemoryFactView[]
 }
 
 /** 显式「记住 X」S1 直写（与 auto-capture direct 同门；不经任务层 / headless）。 */

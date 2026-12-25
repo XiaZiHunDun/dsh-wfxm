@@ -169,6 +169,13 @@ export interface MemoryStore {
     status: 'confirmed' | 'rejected' | 'expired',
     options?: { factId?: string | null; at?: string },
   ): boolean
+  /** G5 reconcile (docs/36 A.6): backfill agent-rag `recordId` on confirmed orphans. */
+  attachConfirmedProposalFactId(id: string, factId: string): boolean
+  /** docs/36 §4.3: butler recall ids for one inbound turn (`turn_key` e.g. `msg:<id>`). */
+  upsertTurnLedger(turnKey: string, recordIds: readonly string[], at: string): void
+  getTurnLedger(turnKey: string): string[] | null
+  /** Drop ledger rows older than `before` (ISO). */
+  pruneTurnLedgers(before: string): number
   addEdge(input: { fromFactId: string; relation: string; toFactId: string }): MemoryEdge
   edgesOf(factId: string): MemoryEdge[]
   /** docs/25 D-1: idempotent transcript indexing. */
@@ -576,6 +583,23 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     `UPDATE memory_proposals SET status = ?, fact_id = ?, resolved_at = ?
       WHERE id = ? AND status = 'pending'`,
   )
+  const attachConfirmedProposalFactIdStmt = db.prepare(
+    `UPDATE memory_proposals SET fact_id = ?
+      WHERE id = ? AND status = 'confirmed' AND fact_id IS NULL`,
+  )
+  const upsertTurnLedgerStmt = db.prepare(`
+    INSERT INTO memory_turn_ledger(turn_key, record_ids_json, created_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(turn_key) DO UPDATE SET
+      record_ids_json = excluded.record_ids_json,
+      created_at = excluded.created_at
+  `)
+  const selectTurnLedgerStmt = db.prepare(
+    'SELECT record_ids_json FROM memory_turn_ledger WHERE turn_key = ?',
+  )
+  const pruneTurnLedgersStmt = db.prepare(
+    'DELETE FROM memory_turn_ledger WHERE created_at < ?',
+  )
 
   // docs/25 D-1: transcript index. The FTS table is kept in sync by triggers.
   const upsertSessionTurnStmt = db.prepare(`
@@ -941,6 +965,30 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         options?.at ?? new Date().toISOString(),
         id,
       ).changes > 0
+    },
+    attachConfirmedProposalFactId(id, factId) {
+      return attachConfirmedProposalFactIdStmt.run(factId, id).changes > 0
+    },
+    upsertTurnLedger(turnKey, recordIds, at) {
+      const key = turnKey.trim()
+      if (key === '') return
+      upsertTurnLedgerStmt.run(key, JSON.stringify([...recordIds]), at)
+    },
+    getTurnLedger(turnKey) {
+      const key = turnKey.trim()
+      if (key === '') return null
+      const row = selectTurnLedgerStmt.get(key) as { record_ids_json: string } | undefined
+      if (row === undefined) return null
+      try {
+        const parsed = JSON.parse(row.record_ids_json) as unknown
+        if (!Array.isArray(parsed)) return null
+        return parsed.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+      } catch {
+        return null
+      }
+    },
+    pruneTurnLedgers(before) {
+      return pruneTurnLedgersStmt.run(before).changes
     },
     addEdge(input) {
       const edge: MemoryEdge = { id: randomUUID(), ...input }

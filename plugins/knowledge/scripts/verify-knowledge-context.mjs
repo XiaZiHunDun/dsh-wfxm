@@ -15,6 +15,11 @@ import {
   createMemoryStore,
   createPathProbe,
   createProviderMemoryReadPort,
+  mergeInjectedMemoryRecordIds,
+  takePendingDeskMemoryRecordIds,
+  assembleTaskMemoryView,
+  finalizeTaskMemoryContext,
+  wrapMemoryReadPortWithLedger,
   prepareFact,
   readContextBudget,
   readFileSnippet,
@@ -283,6 +288,50 @@ await check('provider memory read port adapts async agent-rag recall with timeou
     && projectViews[1].text.includes('pnpm')
     && globalViews.length === 1 && globalViews[0].text.includes('pnpm')
     && timeoutMessage.includes('timed out')
+})
+
+await check('assembleTaskMemoryView omits desk ids and finalize merges injected ids', async () => {
+  const provider = {
+    name: 'local',
+    async context(input) {
+      const ids = ['desk-1', 'task-only']
+      const omit = new Set(input.omitRecordIds ?? [])
+      const kept = ids.filter((id) => !omit.has(id))
+      return { text: kept.length === 0 ? null : `ids:${kept.join(',')}`, recordIds: kept, degradedReason: null }
+    },
+    recall: async () => [],
+    remember: async () => ({ written: false, recordId: null, reason: '' }),
+    feedback: async () => ({ accepted: 0, reason: '' }),
+    health: async () => ({ provider: 'local', ok: true, reason: '', degraded: false }),
+    listForgotten: async () => ({ supported: false, items: [], reason: '' }),
+    restore: async () => ({ supported: false, restored: [], reason: '' }),
+    expire: async () => ({ supported: false, forgotten: [], reason: '' }),
+    compact: async () => ({ supported: false, summary: '', total: 0, kept: 0, dropped: 0, applied: false, supersededIds: [], reason: '' }),
+    forget: async () => ({ supported: false, deleted: 0, reason: '' }),
+  }
+  const block = await assembleTaskMemoryView(provider, {
+    goal: 'x',
+    projectId: null,
+    omitRecordIds: ['desk-1'],
+  })
+  const finalized = finalizeTaskMemoryContext(block, ['desk-1'])
+  return block.recordIds.join(',') === 'task-only'
+    && block.text === 'ids:task-only'
+    && finalized?.recordIds.join(',') === 'desk-1,task-only'
+})
+
+await check('MemoryAssembler ledger records desk recall ids and merges task injected ids', async () => {
+  const inner = {
+    search() {
+      return [{ text: 'a', source: 'fact:abcd1234', recordId: 'rec-desk-1' }]
+    },
+  }
+  const port = wrapMemoryReadPortWithLedger(inner)
+  await port.search('q', null)
+  const desk = takePendingDeskMemoryRecordIds()
+  const merged = mergeInjectedMemoryRecordIds(['rec-task-1', 'rec-desk-1'], desk)
+  return desk.length === 1 && desk[0] === 'rec-desk-1'
+    && merged.length === 2 && merged[0] === 'rec-desk-1' && merged[1] === 'rec-task-1'
 })
 
 rmSync(dir, { recursive: true, force: true })

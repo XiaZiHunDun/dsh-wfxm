@@ -22,6 +22,7 @@ import {
   prepareFact,
   projectMemoryContext,
   registerMemoryTools,
+  reconcileAgentRagConfirmedProposals,
   memoryDbPath,
 } from '../lib/index.js'
 // Cross-module acceptance only: the real port must satisfy ①'s resolver (11 §5.3.1).
@@ -105,8 +106,9 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('capabilities')
     && names.includes('capability_audit')
     && names.includes('capability_proposals')
+    && names.includes('memory_turn_ledger')
     && names.includes('schema_migrations')
-    && version.version === 9
+    && version.version === 10
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -483,7 +485,7 @@ await check('agent-rag provider rejects kind=preference on propose/resolve', asy
     source: 'user-confirmed',
   })
   local.close()
-  return proposeRejected && remember.written === true && remember.factId === 'rag-owner.reply-style'
+  return proposeRejected && remember.written === false && remember.decision === 'reject'
 })
 
 await check('agent-rag mem_resolve confirm writes project convention proposal as convention kind', async () => {
@@ -542,6 +544,109 @@ await check('agent-rag mem_resolve confirm writes project convention proposal as
     && factsLeft.length === 0
 })
 
+await check('memory_turn_ledger stores and resolves desk record ids by msg key', () => {
+  const s = createMemoryStore(join(dir, 'turn-ledger.sqlite'))
+  const at = now.toISOString()
+  s.upsertTurnLedger('msg:inbound-1', ['rec-a', 'rec-b'], at)
+  const ids = s.getTurnLedger('msg:inbound-1')
+  s.close()
+  return ids !== null && ids.length === 2 && ids[0] === 'rec-a' && ids[1] === 'rec-b'
+})
+
+await check('reconcile retries confirmed agent-rag proposals missing fact_id', async () => {
+  const local = createMemoryStore(join(dir, 'conv-reconcile-agent.sqlite'))
+  const remembered = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: 'rag-reconcile-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const projId = '22222222-2222-2222-2222-222222222222'
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'convention',
+      value: '提交前跑 verify-knowledge',
+      kind: 'environment',
+      source: 'user-confirmed',
+      scope: 'project',
+      projectId: projId,
+      confidence: null,
+      evidence: {
+        probe: 'user-utterance',
+        value: '提交前跑 verify-knowledge',
+        observedAt: now.toISOString(),
+        fingerprint: 'reconcile-test',
+      },
+    }, now).fact,
+    reason: 'test orphan',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  local.resolveProposal(pending.id, 'confirmed', { at: now.toISOString() })
+  const result = await reconcileAgentRagConfirmedProposals({
+    store: local,
+    provider,
+    probe: createPathProbe(),
+    now: () => now,
+  })
+  const row = local.getProposal(pending.id)
+  local.close()
+  return result.scanned === 1
+    && result.fixed === 1
+    && row?.factId === 'rag-reconcile-1'
+    && remembered.length === 1
+    && remembered[0].kind === 'convention'
+})
+
+await check('agent-rag mem_remember writes probed environment to provider', async () => {
+  const local = createMemoryStore(join(dir, 'env-remember-agent.sqlite'))
+  const remembered = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: 'rag-env-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: local,
+    probe: createPathProbe(),
+    now: () => now,
+    provider,
+  })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = '33333333-3333-3333-3333-333333333333'
+  const value = await agentTools.get('mem_remember').execute({
+    subject: 'workspace',
+    predicate: 'path',
+    value: existingPath,
+    kind: 'environment',
+    source: 'observed',
+    scope: 'project',
+    projectId: projId,
+    probe: 'path',
+  })
+  const factsLeft = local.liveFacts({ scope: 'project', projectId: projId })
+  local.close()
+  return value.written === true
+    && value.factId === 'rag-env-1'
+    && remembered.length === 1
+    && remembered[0].kind === 'environment'
+    && remembered[0].facts?.probe === 'path'
+    && remembered[0].facts?.verification === 'match'
+    && factsLeft.length === 0
+})
+
 await check('agent-rag mem_resolve confirm writes preference proposal to provider', async () => {
   const local = createMemoryStore(join(dir, 'pref-resolve-agent.sqlite'))
   const remembered = []
@@ -586,111 +691,29 @@ await check('agent-rag mem_resolve confirm writes preference proposal to provide
     && remembered[0].text.includes('proposal-chain-beta')
 })
 
-await check('mem_remember preference dedups against provider recall (F23 double-write)', async () => {
-  const local = createMemoryStore(join(dir, 'pref-dedup.sqlite'))
-  const stored = []
-  const provider = {
-    name: 'agent-rag',
-    context: async () => ({ text: null, recordIds: [] }),
-    recall: async ({ text }) => stored.filter((r) => r.title === text),
-    remember: async (input) => {
-      const rec = {
-        id: `rag-${input.title}-${stored.length}`,
-        scope: 'user',
-        kind: 'preference',
-        title: input.title,
-        text: input.text,
-      }
-      stored.push(rec)
-      return { written: true, recordId: rec.id, reason: 'stub' }
-    },
-    feedback: async () => ({ accepted: 1, reason: 'stub' }),
-  }
-  const harness = makeCtx()
-  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
-  const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
-  const args = {
-    subject: 'owner',
-    predicate: 'package_manager',
-    value: 'pnpm',
-    kind: 'preference',
-    source: 'user-confirmed',
-  }
-  const first = await tools.get('mem_remember').execute(args)
-  const second = await tools.get('mem_remember').execute(args)
-  local.close()
-  return first.written === true
-    && second.written === true
-    && second.reason === 'already-recorded (dedup)'
-    && stored.length === 1
-})
-
-await check('mem_remember preference uses project scope in agent-rag', async () => {
-  const local = createMemoryStore(join(dir, 'pref-project.sqlite'))
-  const remembers = []
+await check('agent-rag mem_remember rejects kind=preference (docs/36 L3 task write gate)', async () => {
+  const local = createMemoryStore(join(dir, 'pref-reject.sqlite'))
   const provider = {
     name: 'agent-rag',
     context: async () => ({ text: null, recordIds: [] }),
     recall: async () => [],
-    remember: async (input) => {
-      remembers.push(input)
-      return { written: true, recordId: 'rag-proj-1', reason: 'stub' }
-    },
-    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+    remember: async () => ({ written: false, recordId: null, reason: 'should-not-call' }),
+    feedback: async () => ({ accepted: 0, reason: 'stub' }),
   }
   const harness = makeCtx()
   registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
   const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
   const result = await tools.get('mem_remember').execute({
-    subject: 'demo',
-    predicate: 'port',
-    value: '8787',
+    subject: 'owner',
+    predicate: 'package_manager',
+    value: 'pnpm',
     kind: 'preference',
     source: 'user-confirmed',
-    scope: 'project',
-    projectId: 'dsh-wfxm',
   })
   local.close()
-  return result.written === true
-    && remembers.length === 1
-    && remembers[0].scope === 'project'
-    && remembers[0].projectId === 'dsh-wfxm'
-})
-
-await check('mem_remember defaults project scope for non-owner subject when task has projectId', async () => {
-  const local = createMemoryStore(join(dir, 'pref-default-project.sqlite'))
-  const remembers = []
-  const provider = {
-    name: 'agent-rag',
-    context: async () => ({ text: null, recordIds: [] }),
-    recall: async () => [],
-    remember: async (input) => {
-      remembers.push(input)
-      return { written: true, recordId: 'rag-def-1', reason: 'stub' }
-    },
-    feedback: async () => ({ accepted: 1, reason: 'stub' }),
-  }
-  const saved = process.env.DSH_WFXM_PROJECT_ID
-  process.env.DSH_WFXM_PROJECT_ID = '309441b8-29aa-4fda-8b3f-5348867bc692'
-  try {
-    const harness = makeCtx()
-    registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
-    const tools = new Map(harness.registered.map((tool) => [tool.name, tool]))
-    const result = await tools.get('mem_remember').execute({
-      subject: 'dsh-wfxm',
-      predicate: 'package_manager',
-      value: 'pnpm',
-      kind: 'preference',
-      source: 'user-confirmed',
-    })
-    return result.written === true
-      && remembers.length === 1
-      && remembers[0].scope === 'project'
-      && remembers[0].projectId === '309441b8-29aa-4fda-8b3f-5348867bc692'
-  } finally {
-    if (saved === undefined) delete process.env.DSH_WFXM_PROJECT_ID
-    else process.env.DSH_WFXM_PROJECT_ID = saved
-  }
+  return result.written === false
+    && result.decision === 'reject'
+    && /mem_remember/.test(result.reason)
 })
 
 await check('mem_remember writes a verified path fact', async () => {
@@ -1235,7 +1258,7 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 9
+  return version.version === 10
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
     && upgraded?.verifyCmd === null
@@ -1489,6 +1512,33 @@ await check('管家只读端口：全局 ∪ 本项目、带来源、只读且�
     && Object.keys(port).join(',') === 'search'
 })
 
+await check('local provider context omits desk ledger ids from text and recordIds', async () => {
+  const s = createMemoryStore(join(dir, 'context-omit.sqlite'))
+  const keep = seedFact(s, {
+    subject: 'owner',
+    predicate: 'style',
+    value: 'concise',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  const drop = seedFact(s, {
+    subject: 'host',
+    predicate: 'os',
+    value: 'linux',
+    kind: 'environment',
+    source: 'observed',
+    scope: 'global',
+    evidence: { probe: 'os', value: 'linux' },
+  })
+  const provider = createLocalMemoryProvider({ store: s })
+  const block = await provider.context({ omitRecordIds: [drop.id] })
+  s.close()
+  return block.recordIds.length === 1
+    && block.recordIds[0] === keep.id
+    && block.text.includes('concise')
+    && !block.text.includes('linux')
+})
+
 await check('agent-rag provider maps context/recall/remember/feedback over HTTP', async () => {
   const calls = []
   const fakeFetch = async (url, init) => {
@@ -1523,8 +1573,12 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
   const stored = await provider.remember({ scope: 'user', kind: 'preference', title: 't', text: 'v' })
   const feedback = await provider.feedback({ recordIds: ['u1'], action: 'adopted', note: 'ok' })
   await provider.feedback({ recordIds: ['p1'], action: 'ignored' })
+  const withOmit = await provider.context({ goal: '发布', projectId: 'prj', omitRecordIds: ['u1'] })
+  const omitCall = calls.find((item) => item.body.excludeRecordIds !== undefined)
   return block.text === '## memory\n- release branch'
     && block.recordIds.join(',') === 'u1,p1'
+    && withOmit.text === '## memory\n- release branch'
+    && omitCall?.body.excludeRecordIds.join(',') === 'u1'
     && hits.length === 1
     && hits[0].id === 'r1'
     && stored.recordId === 'new-1'

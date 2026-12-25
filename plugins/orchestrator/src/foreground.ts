@@ -1912,9 +1912,11 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     let facts: readonly MemoryFactView[] = []
     if (memory !== null) {
       try {
+        const msgId = typeof result.inbox.msgId === 'string' ? result.inbox.msgId.trim() : ''
         facts = await memory.search(
           trimmed,
           result.project?.memoryProjectId ?? result.project?.projectId ?? null,
+          msgId === '' ? undefined : { ledgerKey: `msg:${msgId}` },
         )
       } catch (error) {
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
