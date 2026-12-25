@@ -181,9 +181,14 @@ export {
 } from './agent-rag-provider.js'
 export {
   checkAgentRagOpsHealth,
+  formatAgentRagCorpusSnapshot,
   formatAgentRagOpsHealth,
+  snapshotAgentRagCorpusHealth,
 } from './agent-rag-ops-health.js'
-export type { AgentRagOpsHealthReport } from './agent-rag-ops-health.js'
+export type {
+  AgentRagCorpusHealthSnapshot,
+  AgentRagOpsHealthReport,
+} from './agent-rag-ops-health.js'
 export type { ContextBudget } from './budget.js'
 export { DEFAULT_CONTEXT_BUDGET, readContextBudget } from './budget.js'
 export type { FileSnippet, FileSnippetInput } from './file-ref.js'

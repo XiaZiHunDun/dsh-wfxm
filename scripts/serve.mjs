@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkAgentRagOpsHealth, checkFacts, createAgentRagRecordProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagOpsHealth, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createAgentRagRecordProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagCorpusSnapshot, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, snapshotAgentRagCorpusHealth, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1798,13 +1798,15 @@ async function main() {
             try {
               const ragConfig = readMemoryProviderConfig(process.env)
               if (ragConfig.agentRag !== null) {
-                const ops = await checkAgentRagOpsHealth({
+                const snapshot = await snapshotAgentRagCorpusHealth({
                   store: memoryStore,
                   recordExists: createAgentRagRecordProbe(ragConfig.agentRag),
+                  now: to,
                 })
-                agentRagOpsHint = formatAgentRagOpsHealth(ops)
-                agentRagSplit = ops.localSplitCount
-                agentRagDrift = ops.proposalDriftCount
+                const digest = formatAgentRagCorpusSnapshot(snapshot)
+                agentRagOpsHint = digest.startsWith('agent-rag corpus: ok') ? null : digest
+                agentRagSplit = snapshot.localPreferenceSplit
+                agentRagDrift = snapshot.proposalDrift
               }
             } catch (error) {
               log('patrol:warn', `agent-rag ops health failed: ${error instanceof Error ? error.message : String(error)}`)

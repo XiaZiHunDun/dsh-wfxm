@@ -28,10 +28,13 @@ import {
   createCapabilitiesAdminRoutes,
   type AdminRoute,
 } from './web/capabilities-admin.js'
+import { createAgentRagRecordProbe } from './agent-rag-provider.js'
+import { snapshotAgentRagCorpusHealth, type AgentRagCorpusHealthSnapshot } from './agent-rag-ops-health.js'
 import {
   DEFAULT_MEMORY_CHARS,
   createLocalMemoryProvider,
   createMemoryProvider,
+  readMemoryProviderConfig,
   renderMemoryFacts,
   type MemoryProvider,
   type MemoryProviderName,
@@ -135,6 +138,7 @@ export interface MemoryToolsDeps {
   provider?: MemoryProvider
   /** Injected for tests; defaults to `process.env`. */
   env?: NodeJS.ProcessEnv
+  fetchImpl?: typeof fetch
 }
 
 /** Same ops database as governance/svcops (single `ops.sqlite`, docs/15 §二). */
@@ -238,6 +242,21 @@ const HEALTH_SCHEMA = {
     findings: { type: 'array', required: true, items: FINDING_SCHEMA },
     reviewCandidates: { type: 'array', required: true, items: CANDIDATE_SCHEMA },
     probeUnavailable: { type: 'integer', required: true },
+    agentRagCorpus: {
+      oneOf: [{ type: 'null' }, {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          localPreferenceSplit: { type: 'integer', required: true },
+          proposalDrift: { type: 'integer', required: true },
+          confirmedWithoutFactId: { type: 'integer', required: true },
+          localSplitSample: { type: 'array', required: true, items: { type: 'string' } },
+          proposalDriftSample: { type: 'array', required: true, items: { type: 'string' } },
+          orphanProposalIds: { type: 'array', required: true, items: { type: 'string' } },
+        },
+      }],
+      required: true,
+    },
   },
 } as const
 
@@ -483,6 +502,7 @@ function renderHealth(report: {
   findings: Array<{ check: string; subject: string; predicate: string; detail: string }>
   reviewCandidates: Array<{ subject: string; predicate: string; ageDays: number }>
   probeUnavailable: number
+  agentRagCorpus: AgentRagCorpusHealthSnapshot | null
 }): string {
   const head = `fact health: ${report.status} — ${report.scanned} live fact(s) @ ${report.checkedAt}`
   const counts = `conflict ${report.counts.conflict} / expired ${report.counts.expired} / no-source ${report.counts['no-source']} / orphan ${report.counts.orphan} / stale ${report.counts.stale}`
@@ -495,7 +515,25 @@ function renderHealth(report: {
   if (report.probeUnavailable > 0) {
     lines.push(`probe unavailable for ${report.probeUnavailable} environment fact(s); not treated as stale`)
   }
+  if (report.agentRagCorpus !== null) {
+    lines.push(formatAgentRagCorpusLines(report.agentRagCorpus))
+  }
   return lines.join('\n')
+}
+
+function formatAgentRagCorpusLines(snapshot: AgentRagCorpusHealthSnapshot): string {
+  const parts: string[] = []
+  if (snapshot.localPreferenceSplit > 0) {
+    parts.push(`${snapshot.localPreferenceSplit} local preference split`)
+  }
+  if (snapshot.confirmedWithoutFactId > 0) {
+    parts.push(`${snapshot.confirmedWithoutFactId} confirmed without fact_id`)
+  }
+  if (snapshot.proposalDrift > 0) {
+    parts.push(`${snapshot.proposalDrift} fact_id drift`)
+  }
+  if (parts.length === 0) return 'agent-rag corpus: ok'
+  return `agent-rag corpus: ${parts.join('; ')}`
 }
 
 /**
@@ -981,18 +1019,48 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   register(defineTool({
     name: 'mem_health',
-    description: 'Run the fact health check (A2): conflicts / expired / no-source / orphan / stale, plus the review candidates that have not been injected for 30 days (D19-4). Read-only; staleness is reported, never auto-superseded.',
+    description: 'Run the fact health check (A2): conflicts / expired / no-source / orphan / stale, plus review candidates (D19-4). When provider=agent-rag, also reports corpus split / G5 orphan proposals / fact_id drift (docs/36 O2). Read-only.',
     parameters: {},
     output: {
       schema: HEALTH_SCHEMA,
       render: (_args, value) => [{ type: 'text', text: renderHealth(value) }],
     },
     async execute() {
-      return checkFacts({
+      const at = now()
+      const base = await checkFacts({
         store: deps.store,
-        now: now(),
+        now: at,
         ...deps.probe === undefined ? {} : { probe: deps.probe },
       })
+      let agentRagCorpus: AgentRagCorpusHealthSnapshot | null = null
+      if (providerName === 'agent-rag') {
+        const ragConfig = readMemoryProviderConfig(deps.env ?? process.env)
+        if (ragConfig.agentRag !== null) {
+          agentRagCorpus = await snapshotAgentRagCorpusHealth({
+            store: deps.store,
+            recordExists: createAgentRagRecordProbe(ragConfig.agentRag, deps.fetchImpl),
+            now: at,
+          })
+        }
+      }
+      const corpusWarn = agentRagCorpus !== null
+        && (agentRagCorpus.localPreferenceSplit > 0
+          || agentRagCorpus.proposalDrift > 0
+          || agentRagCorpus.confirmedWithoutFactId > 0)
+      return {
+        ...base,
+        status: base.status === 'warn' || corpusWarn ? 'warn' : 'ok',
+        agentRagCorpus: agentRagCorpus === null
+          ? null
+          : {
+            localPreferenceSplit: agentRagCorpus.localPreferenceSplit,
+            proposalDrift: agentRagCorpus.proposalDrift,
+            confirmedWithoutFactId: agentRagCorpus.confirmedWithoutFactId,
+            localSplitSample: [...agentRagCorpus.localSplitSample],
+            proposalDriftSample: [...agentRagCorpus.proposalDriftSample],
+            orphanProposalIds: [...agentRagCorpus.orphanProposalIds],
+          },
+      }
     },
   }))
 

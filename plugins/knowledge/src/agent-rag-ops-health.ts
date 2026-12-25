@@ -56,6 +56,58 @@ export async function checkAgentRagOpsHealth(
   }
 }
 
+export interface AgentRagCorpusHealthSnapshot {
+  localPreferenceSplit: number
+  proposalDrift: number
+  confirmedWithoutFactId: number
+  localSplitSample: readonly string[]
+  proposalDriftSample: readonly string[]
+  orphanProposalIds: readonly string[]
+}
+
+export async function snapshotAgentRagCorpusHealth(
+  options: AgentRagOpsHealthOptions & { orphanProposalLimit?: number },
+): Promise<AgentRagCorpusHealthSnapshot> {
+  const ops = await checkAgentRagOpsHealth(options)
+  const orphanLimit = options.orphanProposalLimit ?? 20
+  const orphanProposalIds = options.store
+    .listProposals({ status: 'confirmed', limit: orphanLimit })
+    .filter((row) => row.factId === null)
+    .map((row) => row.id)
+  return {
+    localPreferenceSplit: ops.localSplitCount,
+    proposalDrift: ops.proposalDriftCount,
+    confirmedWithoutFactId: orphanProposalIds.length,
+    localSplitSample: ops.localSplitSample,
+    proposalDriftSample: ops.proposalDriftSample,
+    orphanProposalIds,
+  }
+}
+
+export function formatAgentRagCorpusSnapshot(snapshot: AgentRagCorpusHealthSnapshot): string {
+  const lines: string[] = []
+  if (snapshot.localPreferenceSplit > 0) {
+    const sample = snapshot.localSplitSample.length === 0
+      ? ''
+      : ` (${snapshot.localSplitSample.join(', ')})`
+    lines.push(`agent-rag corpus: ${snapshot.localPreferenceSplit} live local preference(s)${sample}`)
+  }
+  if (snapshot.confirmedWithoutFactId > 0) {
+    const sample = snapshot.orphanProposalIds.length === 0
+      ? ''
+      : ` ids ${snapshot.orphanProposalIds.slice(0, 3).join(', ')}`
+    lines.push(`G5: ${snapshot.confirmedWithoutFactId} confirmed proposal(s) without fact_id${sample}`)
+  }
+  if (snapshot.proposalDrift > 0) {
+    const sample = snapshot.proposalDriftSample.length === 0
+      ? ''
+      : ` (${snapshot.proposalDriftSample.join(', ')})`
+    lines.push(`G5: ${snapshot.proposalDrift} fact_id(s) missing in agent-rag${sample}`)
+  }
+  if (lines.length === 0) return 'agent-rag corpus: ok (no split, drift, or orphan proposals)'
+  return lines.join('\n')
+}
+
 export function formatAgentRagOpsHealth(report: AgentRagOpsHealthReport | null): string | null {
   if (report === null) return null
   const lines: string[] = []

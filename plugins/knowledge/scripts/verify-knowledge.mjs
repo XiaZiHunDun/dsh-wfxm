@@ -819,6 +819,7 @@ await check('mem_health returns the five-class report', async () => {
     && value.scanned === store.liveFacts().length
     && value.counts.conflict === 0
     && Array.isArray(value.reviewCandidates)
+    && value.agentRagCorpus === null
 })
 
 // ---- G5 proposals (Slice CF) ------------------------------------------------
@@ -1569,6 +1570,38 @@ await check('管家只读端口：全局 ∪ 本项目、带来源、只读且�
     && !scoped.some((fact) => fact.text.includes('beta-only'))
     && capped.length === DESK_MEMORY_LIMIT
     && Object.keys(port).join(',') === 'search'
+})
+
+await check('mem_health includes agent-rag corpus fields when provider=agent-rag', async () => {
+  const local = createMemoryStore(join(dir, 'mem-health-rag.sqlite'))
+  seedFact(local, {
+    subject: 'owner',
+    predicate: 'style',
+    value: 'brief',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: local,
+    probe: createPathProbe(),
+    now: () => now,
+    provider: stubAgentProvider,
+    env: {
+      DSH_WFXM_MEMORY_PROVIDER: 'agent-rag',
+      DSH_WFXM_AGENT_RAG_URL: 'http://rag.local',
+      DSH_WFXM_AGENT_RAG_TOKEN: 'tok',
+      DSH_WFXM_AGENT_RAG_OWNER: 'owner-1',
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ history: [] }), { status: 200 }),
+  })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const value = await agentTools.get('mem_health').execute({})
+  local.close()
+  return value.status === 'warn'
+    && value.agentRagCorpus !== null
+    && value.agentRagCorpus.localPreferenceSplit === 1
+    && value.agentRagCorpus.proposalDrift === 0
 })
 
 await check('checkAgentRagOpsHealth flags local split corpus and proposal fact_id drift', async () => {
