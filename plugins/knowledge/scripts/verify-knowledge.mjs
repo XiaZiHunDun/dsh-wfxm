@@ -27,6 +27,7 @@ import {
   checkAgentRagOpsHealth,
   formatAgentRagOpsHealth,
   createAgentRagRecordProbe,
+  fetchAgentRagSlotConflicts,
   memoryDbPath,
   assembleTaskMemoryView,
   finalizeTaskMemoryContext,
@@ -1056,6 +1057,28 @@ await check('createAgentRagRecordProbe uses GET /v1/history', async () => {
     && calls[0].url.includes('/v1/history')
 })
 
+await check('fetchAgentRagSlotConflicts calls GET /v1/audit/conflicts', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    calls.push(String(url))
+    return new Response(JSON.stringify({
+      scanned: 4,
+      groups: [{ kind: 'preference', title: 'tone', recordIds: ['a', 'b'] }],
+    }), { status: 200 })
+  }
+  const out = await fetchAgentRagSlotConflicts({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  return out.groupCount === 1
+    && out.samples[0]?.includes('preference')
+    && calls.length === 1
+    && calls[0].includes('/v1/audit/conflicts')
+})
+
 await check('formatAgentRagProposalReconcile summarizes fixed, orphans, and errors', () => {
   const quiet = formatAgentRagProposalReconcile({ scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] })
   const fixed = formatAgentRagProposalReconcile({ scanned: 1, fixed: 1, stillOrphaned: 0, errors: [] })
@@ -1593,7 +1616,12 @@ await check('mem_health includes agent-rag corpus fields when provider=agent-rag
       DSH_WFXM_AGENT_RAG_TOKEN: 'tok',
       DSH_WFXM_AGENT_RAG_OWNER: 'owner-1',
     },
-    fetchImpl: async () => new Response(JSON.stringify({ history: [] }), { status: 200 }),
+    fetchImpl: async (url) => {
+      if (String(url).includes('/v1/audit/conflicts')) {
+        return new Response(JSON.stringify({ scanned: 3, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ history: [] }), { status: 200 })
+    },
   })
   const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
   const value = await agentTools.get('mem_health').execute({})
@@ -1602,6 +1630,7 @@ await check('mem_health includes agent-rag corpus fields when provider=agent-rag
     && value.agentRagCorpus !== null
     && value.agentRagCorpus.localPreferenceSplit === 1
     && value.agentRagCorpus.proposalDrift === 0
+    && value.agentRagCorpus.activeSlotConflictGroups === 0
 })
 
 await check('checkAgentRagOpsHealth flags local split corpus and proposal fact_id drift', async () => {

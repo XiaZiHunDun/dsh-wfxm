@@ -250,9 +250,11 @@ const HEALTH_SCHEMA = {
           localPreferenceSplit: { type: 'integer', required: true },
           proposalDrift: { type: 'integer', required: true },
           confirmedWithoutFactId: { type: 'integer', required: true },
+          activeSlotConflictGroups: { type: 'integer', required: true },
           localSplitSample: { type: 'array', required: true, items: { type: 'string' } },
           proposalDriftSample: { type: 'array', required: true, items: { type: 'string' } },
           orphanProposalIds: { type: 'array', required: true, items: { type: 'string' } },
+          conflictSamples: { type: 'array', required: true, items: { type: 'string' } },
         },
       }],
       required: true,
@@ -531,6 +533,9 @@ function formatAgentRagCorpusLines(snapshot: AgentRagCorpusHealthSnapshot): stri
   }
   if (snapshot.proposalDrift > 0) {
     parts.push(`${snapshot.proposalDrift} fact_id drift`)
+  }
+  if (snapshot.activeSlotConflictGroups > 0) {
+    parts.push(`${snapshot.activeSlotConflictGroups} slot conflict group(s)`)
   }
   if (parts.length === 0) return 'agent-rag corpus: ok'
   return `agent-rag corpus: ${parts.join('; ')}`
@@ -1039,6 +1044,8 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
           agentRagCorpus = await snapshotAgentRagCorpusHealth({
             store: deps.store,
             recordExists: createAgentRagRecordProbe(ragConfig.agentRag, deps.fetchImpl),
+            agentRag: ragConfig.agentRag,
+            fetchImpl: deps.fetchImpl,
             now: at,
           })
         }
@@ -1046,7 +1053,8 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       const corpusWarn = agentRagCorpus !== null
         && (agentRagCorpus.localPreferenceSplit > 0
           || agentRagCorpus.proposalDrift > 0
-          || agentRagCorpus.confirmedWithoutFactId > 0)
+          || agentRagCorpus.confirmedWithoutFactId > 0
+          || agentRagCorpus.activeSlotConflictGroups > 0)
       return {
         ...base,
         status: base.status === 'warn' || corpusWarn ? 'warn' : 'ok',
@@ -1056,9 +1064,11 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
             localPreferenceSplit: agentRagCorpus.localPreferenceSplit,
             proposalDrift: agentRagCorpus.proposalDrift,
             confirmedWithoutFactId: agentRagCorpus.confirmedWithoutFactId,
+            activeSlotConflictGroups: agentRagCorpus.activeSlotConflictGroups,
             localSplitSample: [...agentRagCorpus.localSplitSample],
             proposalDriftSample: [...agentRagCorpus.proposalDriftSample],
             orphanProposalIds: [...agentRagCorpus.orphanProposalIds],
+            conflictSamples: [...agentRagCorpus.conflictSamples],
           },
       }
     },

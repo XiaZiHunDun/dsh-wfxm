@@ -3,6 +3,8 @@
  * Read-only: local split-corpus drift + confirmed proposal fact_id presence.
  */
 
+import type { AgentRagMemoryConfig } from './memory-provider.js'
+import { fetchAgentRagSlotConflicts } from './agent-rag-provider.js'
 import type { MemoryStore } from './store.js'
 
 export interface AgentRagOpsHealthReport {
@@ -60,13 +62,21 @@ export interface AgentRagCorpusHealthSnapshot {
   localPreferenceSplit: number
   proposalDrift: number
   confirmedWithoutFactId: number
+  activeSlotConflictGroups: number
   localSplitSample: readonly string[]
   proposalDriftSample: readonly string[]
   orphanProposalIds: readonly string[]
+  conflictSamples: readonly string[]
+}
+
+export interface SnapshotAgentRagCorpusOptions extends AgentRagOpsHealthOptions {
+  orphanProposalLimit?: number
+  agentRag?: AgentRagMemoryConfig | null
+  fetchImpl?: typeof fetch
 }
 
 export async function snapshotAgentRagCorpusHealth(
-  options: AgentRagOpsHealthOptions & { orphanProposalLimit?: number },
+  options: SnapshotAgentRagCorpusOptions,
 ): Promise<AgentRagCorpusHealthSnapshot> {
   const ops = await checkAgentRagOpsHealth(options)
   const orphanLimit = options.orphanProposalLimit ?? 20
@@ -74,13 +84,22 @@ export async function snapshotAgentRagCorpusHealth(
     .listProposals({ status: 'confirmed', limit: orphanLimit })
     .filter((row) => row.factId === null)
     .map((row) => row.id)
+  let activeSlotConflictGroups = 0
+  let conflictSamples: readonly string[] = []
+  if (options.agentRag !== undefined && options.agentRag !== null) {
+    const conflicts = await fetchAgentRagSlotConflicts(options.agentRag, options.fetchImpl)
+    activeSlotConflictGroups = conflicts.groupCount
+    conflictSamples = conflicts.samples
+  }
   return {
     localPreferenceSplit: ops.localSplitCount,
     proposalDrift: ops.proposalDriftCount,
     confirmedWithoutFactId: orphanProposalIds.length,
+    activeSlotConflictGroups,
     localSplitSample: ops.localSplitSample,
     proposalDriftSample: ops.proposalDriftSample,
     orphanProposalIds,
+    conflictSamples,
   }
 }
 
@@ -103,6 +122,12 @@ export function formatAgentRagCorpusSnapshot(snapshot: AgentRagCorpusHealthSnaps
       ? ''
       : ` (${snapshot.proposalDriftSample.join(', ')})`
     lines.push(`G5: ${snapshot.proposalDrift} fact_id(s) missing in agent-rag${sample}`)
+  }
+  if (snapshot.activeSlotConflictGroups > 0) {
+    const sample = snapshot.conflictSamples.length === 0
+      ? ''
+      : ` (${snapshot.conflictSamples.join(', ')})`
+    lines.push(`agent-rag O2: ${snapshot.activeSlotConflictGroups} 组同槽多 active${sample}`)
   }
   if (lines.length === 0) return 'agent-rag corpus: ok (no split, drift, or orphan proposals)'
   return lines.join('\n')

@@ -93,6 +93,48 @@ function stringListOf(value: unknown): string[] {
 }
 
 /** GET /v1/history — non-empty chain means the record id is known to agent-rag. */
+export interface AgentRagSlotConflictSummary {
+  scanned: number
+  groupCount: number
+  samples: string[]
+}
+
+/** GET /v1/audit/conflicts — multiple active records on same kind+title+scope. */
+export async function fetchAgentRagSlotConflicts(
+  config: AgentRagMemoryConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AgentRagSlotConflictSummary> {
+  try {
+    const search = new URLSearchParams({ ownerId: config.owner, limit: '20' })
+    const response = await fetchImpl(`${config.url}/v1/audit/conflicts?${search.toString()}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${config.token}` },
+      signal: AbortSignal.timeout(config.timeoutMs),
+    })
+    if (!response.ok) {
+      return { scanned: 0, groupCount: 0, samples: [] }
+    }
+    const payload = (await response.json()) as {
+      scanned?: unknown
+      groups?: Array<{ kind?: unknown; title?: unknown; recordIds?: unknown }>
+    }
+    const groups = Array.isArray(payload.groups) ? payload.groups : []
+    const samples = groups.slice(0, 3).map((group) => {
+      const kind = typeof group.kind === 'string' ? group.kind : '?'
+      const title = typeof group.title === 'string' ? group.title : '?'
+      const count = Array.isArray(group.recordIds) ? group.recordIds.length : 0
+      return `${kind}:${title} (${count} ids)`
+    })
+    return {
+      scanned: typeof payload.scanned === 'number' ? payload.scanned : 0,
+      groupCount: groups.length,
+      samples,
+    }
+  } catch {
+    return { scanned: 0, groupCount: 0, samples: [] }
+  }
+}
+
 export function createAgentRagRecordProbe(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,

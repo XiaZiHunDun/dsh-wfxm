@@ -1779,6 +1779,7 @@ async function main() {
           let g5Orphans = 0
           let agentRagSplit = 0
           let agentRagDrift = 0
+          let agentRagSlotConflicts = 0
           let agentRagOpsHint = null
           if (memoryProvider?.name === 'agent-rag') {
             try {
@@ -1801,12 +1802,14 @@ async function main() {
                 const snapshot = await snapshotAgentRagCorpusHealth({
                   store: memoryStore,
                   recordExists: createAgentRagRecordProbe(ragConfig.agentRag),
+                  agentRag: ragConfig.agentRag,
                   now: to,
                 })
                 const digest = formatAgentRagCorpusSnapshot(snapshot)
                 agentRagOpsHint = digest.startsWith('agent-rag corpus: ok') ? null : digest
                 agentRagSplit = snapshot.localPreferenceSplit
                 agentRagDrift = snapshot.proposalDrift
+                agentRagSlotConflicts = snapshot.activeSlotConflictGroups
               }
             } catch (error) {
               log('patrol:warn', `agent-rag ops health failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -1847,6 +1850,7 @@ async function main() {
               ...g5Orphans === 0 ? {} : { g5Orphans },
               ...agentRagSplit === 0 ? {} : { agentRagSplit },
               ...agentRagDrift === 0 ? {} : { agentRagDrift },
+              ...agentRagSlotConflicts === 0 ? {} : { agentRagSlotConflicts },
             }
         },
         // Slice CD (G4): advisory only — derives from state already collected and

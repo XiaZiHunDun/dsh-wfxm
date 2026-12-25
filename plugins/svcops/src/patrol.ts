@@ -222,6 +222,8 @@ export interface MemoryHealthDigest {
   agentRagSplit?: number
   /** Confirmed proposal fact_id with no agent-rag history chain. */
   agentRagDrift?: number
+  /** Multiple active agent-rag records on same kind+title slot (GET /v1/audit/conflicts). */
+  agentRagSlotConflicts?: number
 }
 
 /** P7-6: trace metrics crossing thresholds; the composition root evaluates them. */
@@ -507,9 +509,10 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
     const g5Orphans = memory?.g5Orphans ?? 0
     const agentRagSplit = memory?.agentRagSplit ?? 0
     const agentRagDrift = memory?.agentRagDrift ?? 0
+    const agentRagSlotConflicts = memory?.agentRagSlotConflicts ?? 0
     const memoryAlerts = memory === null
       ? 0
-      : memory.conflicts + g5Orphans + agentRagSplit + agentRagDrift
+      : memory.conflicts + g5Orphans + agentRagSplit + agentRagDrift + agentRagSlotConflicts
     if (memory !== null && memoryAlerts > 0) {
       const key = `patrol-memory:${target}`
       const last = lastAlertAt.get(key) ?? 0
@@ -521,6 +524,7 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
           g5Orphans > 0 ? `G5 未绑定 ${g5Orphans} 条` : null,
           agentRagSplit > 0 ? `正本分裂 ${agentRagSplit} 条` : null,
           agentRagDrift > 0 ? `提案漂移 ${agentRagDrift} 条` : null,
+          agentRagSlotConflicts > 0 ? `槽位冲突 ${agentRagSlotConflicts} 组` : null,
         ].filter((part) => part !== null).join(' · ')
         push({
           text: `[事实体检] ${target} · ${headline}\n${memory.text}`,
