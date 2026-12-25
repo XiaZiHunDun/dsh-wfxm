@@ -990,6 +990,43 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       }
 
       const fact = factOf(proposal)
+      if (fact.kind === 'preference' && providerName === 'agent-rag') {
+        const { scope, projectId } = agentRagPreferenceTarget({
+          scope: fact.scope === 'project' ? 'project' : 'global',
+          ...(fact.projectId === null ? {} : { projectId: fact.projectId }),
+          subject: fact.subject,
+        })
+        const title = `${fact.subject}.${fact.predicate}`
+        const stored = await provider.remember({
+          scope,
+          ...(projectId === null ? {} : { projectId }),
+          kind: 'preference',
+          title,
+          text: fact.value,
+          ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
+        })
+        if (!stored.written) {
+          deps.store.resolveProposal(proposal.id, 'rejected', { at: at.toISOString() })
+          return {
+            resolved: false,
+            status: 'rejected',
+            factId: null,
+            superseded: false,
+            reason: stored.reason,
+          }
+        }
+        deps.store.resolveProposal(proposal.id, 'confirmed', {
+          ...(stored.recordId === null ? {} : { factId: stored.recordId }),
+          at: at.toISOString(),
+        })
+        return {
+          resolved: true,
+          status: 'confirmed',
+          factId: stored.recordId,
+          superseded: false,
+          reason: 'stored in agent-rag',
+        }
+      }
       assertDshFactKind(fact.kind, providerName)
       const gate = await gateFact(fact, {
         ...deps.probe === undefined ? {} : { probe: deps.probe },

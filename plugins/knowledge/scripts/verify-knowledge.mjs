@@ -486,6 +486,50 @@ await check('agent-rag provider rejects kind=preference on propose/resolve', asy
   return proposeRejected && remember.written === true && remember.factId === 'rag-owner.reply-style'
 })
 
+await check('agent-rag mem_resolve confirm writes preference proposal to provider', async () => {
+  const local = createMemoryStore(join(dir, 'pref-resolve-agent.sqlite'))
+  const remembered = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: 'rag-resolved-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: local,
+    probe: createPathProbe(),
+    now: () => now,
+    provider,
+  })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'owner',
+      predicate: 'response_style',
+      value: '飞书测试代号 proposal-chain-beta',
+      kind: 'preference',
+      source: 'inferred',
+      confidence: 0.7,
+    }, now).fact,
+    reason: 'auto-capture:test',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const value = await agentTools.get('mem_resolve').execute({ id: pending.id, decision: 'confirm' })
+  local.close()
+  return value.resolved === true
+    && value.status === 'confirmed'
+    && value.factId === 'rag-resolved-1'
+    && remembered.length === 1
+    && remembered[0].scope === 'user'
+    && remembered[0].text.includes('proposal-chain-beta')
+})
+
 await check('mem_remember preference dedups against provider recall (F23 double-write)', async () => {
   const local = createMemoryStore(join(dir, 'pref-dedup.sqlite'))
   const stored = []

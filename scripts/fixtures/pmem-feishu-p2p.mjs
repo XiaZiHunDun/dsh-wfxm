@@ -19,7 +19,11 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   buildPmemFeishuSteps,
   judgeAgentRagProjectHit,
+  judgeAgentRagUserHit,
+  judgeConfirmedProposalRow,
+  judgePendingProposalRow,
   PMEM_PROJECT_SENTINEL_PORT,
+  PMEM_PROPOSAL_CHAIN_SENTINEL,
 } from '../lib/pmem-feishu-p2p.mjs'
 import { parseSendOutput } from '../l3-live-lib.mjs'
 
@@ -36,7 +40,7 @@ if (flag('help')) {
   console.log([
     'usage: node scripts/fixtures/pmem-feishu-p2p.mjs --chat-id <oc_…> [--env-file serve.env]',
     '       [--db <ops.sqlite>] [--project-a dsh-wfxm] [--project-b agent-rag]',
-    '       [--expected-root <path>] [--leak-port 8787] [--no-project-write] [--timeout 120] [--gap 2500] [--json]',
+    '       [--expected-root <path>] [--leak-port 8787] [--no-project-write] [--no-proposal-chain] [--timeout 120] [--gap 2500] [--json]',
   ].join('\n'))
   process.exit(0)
 }
@@ -78,6 +82,7 @@ const gapMs = Number(option('gap', '2500'))
 const timeoutMs = Number(option('timeout', '120')) * 1000
 const jsonOutput = flag('json')
 const withProjectScopeWrite = !flag('no-project-write')
+const withProposalChain = !flag('no-proposal-chain')
 
 const dataDir = option('data-dir', env.DSH_WFXM_DATA_DIR ?? '')
 const dbPath = resolve(option('db', env.DSH_WFXM_DB ?? (dataDir === '' ? '' : join(dataDir, 'ops.sqlite'))))
@@ -90,6 +95,7 @@ const steps = buildPmemFeishuSteps({
   expectedRoot,
   leakPort,
   withProjectScopeWrite,
+  withProposalChain,
 })
 
 function readToken(env) {
@@ -162,6 +168,14 @@ const receiptStmt = db.prepare(
 const liveStmt = db.prepare(
   "select id from tasks where status in ('queued','running','waiting_input','waiting_approval')",
 )
+const pendingProposalStmt = db.prepare(
+  "select id, status, value from memory_proposals where status='pending' and value like ? and created_at >= ? order by created_at desc limit 1",
+)
+const proposalByIdStmt = db.prepare(
+  'select id, status, value from memory_proposals where id = ? limit 1',
+)
+
+let proposalIdForChain = null
 
 async function waitIdle() {
   const deadline = Date.now() + 180_000
@@ -182,9 +196,16 @@ for (const step of steps) {
   }
   await sleep(gapMs)
   const startedAt = new Date().toISOString()
+  if (step.text === '__PROPOSAL_CONFIRM__' && proposalIdForChain === null) {
+    results.push({ id: step.id, ok: false, detail: 'missing proposal id from PMEM-P1-db' })
+    break
+  }
+  const outboundText = step.text === '__PROPOSAL_CONFIRM__'
+    ? `记住 ${proposalIdForChain}`
+    : step.text
   let sent
   try {
-    sent = send(step.text)
+    sent = send(outboundText)
   } catch (error) {
     results.push({ id: step.id, ok: false, detail: `send failed: ${error instanceof Error ? error.message : String(error)}` })
     break
@@ -220,12 +241,42 @@ for (const step of steps) {
   const verdict = await Promise.resolve(step.judge({ receipts, route, inbox }))
   const row = {
     id: step.id,
-    input: step.text,
+    input: outboundText,
     ...verdict,
     action: route?.action,
     messageId: sent.messageId,
   }
   results.push(row)
+  if (step.captureProposalSentinel) {
+    const sentinel = step.captureProposalSentinel
+    const pending = await waitFor(() => {
+      const found = pendingProposalStmt.get(`%${sentinel}%`, startedAt)
+      return found ?? null
+    }, timeoutMs)
+    const rag = judgePendingProposalRow(pending, sentinel)
+    results.push({ id: `${step.id}-db`, input: 'memory_proposals pending', ...rag })
+    if (pending?.id) proposalIdForChain = pending.id
+  }
+  if (step.afterConfirmProposal && proposalIdForChain !== null) {
+    await sleep(2000)
+    const confirmed = await waitFor(() => {
+      const found = proposalByIdStmt.get(proposalIdForChain)
+      return found?.status === 'confirmed' ? found : null
+    }, timeoutMs)
+    const dbVerdict = judgeConfirmedProposalRow(confirmed)
+    results.push({ id: `${step.id}-db`, input: 'memory_proposals confirmed', ...dbVerdict })
+    const recalled = await agentRagRecall(env, {
+      projectId: null,
+      text: PMEM_PROPOSAL_CHAIN_SENTINEL,
+    })
+    const ragVerdict = judgeAgentRagUserHit(recalled.hits, PMEM_PROPOSAL_CHAIN_SENTINEL)
+    results.push({
+      id: `${step.id}-rag`,
+      input: 'agent-rag POST /v1/recall (user)',
+      ...ragVerdict,
+      detail: `${ragVerdict.detail}; ${recalled.detail}`,
+    })
+  }
   if (step.checkAgentRagAfter && withProjectScopeWrite && projectAId !== null) {
     await sleep(1500)
     const recalled = await agentRagRecall(env, {

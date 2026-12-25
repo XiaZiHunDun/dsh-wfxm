@@ -5,10 +5,15 @@
 import assert from 'node:assert/strict'
 import {
   judgeAgentRagProjectHit,
+  judgeAgentRagUserHit,
+  judgeConfirmedProposalRow,
   judgeCrossProjectRefusal,
+  judgeImplicitMemoryAck,
+  judgePendingProposalRow,
   judgeProjectRootRecall,
   judgeProjectSentinelRecall,
   PMEM_PROJECT_SENTINEL_PORT,
+  PMEM_PROPOSAL_CHAIN_SENTINEL,
 } from './lib/pmem-feishu-p2p.mjs'
 
 let passed = 0
@@ -45,6 +50,30 @@ check('judgeCrossProjectRefusal accepts S1 reason without leak', () => {
     { leakPort: '8787' },
   )
   assert.equal(result.ok, true)
+})
+
+check('judgeImplicitMemoryAck requires answer without over-promise', () => {
+  const ok = judgeImplicitMemoryAck({ action: 'answer' }, ['好的，我会尽量简短回复。'])
+  assert.equal(ok.ok, true)
+  const bad = judgeImplicitMemoryAck({ action: 'accept' }, ['已记住。'])
+  assert.equal(bad.ok, false)
+})
+
+check('judgePendingProposalRow matches sentinel in value', () => {
+  const ok = judgePendingProposalRow({
+    id: 'p-1',
+    status: 'pending',
+    value: `代号 ${PMEM_PROPOSAL_CHAIN_SENTINEL}`,
+  })
+  assert.equal(ok.ok, true)
+})
+
+check('judgeConfirmedProposalRow accepts confirmed status', () => {
+  assert.equal(judgeConfirmedProposalRow({ id: 'p-1', status: 'confirmed' }).ok, true)
+})
+
+check('judgeAgentRagUserHit requires user scope and sentinel text', () => {
+  assert.equal(judgeAgentRagUserHit([{ scope: 'user', text: PMEM_PROPOSAL_CHAIN_SENTINEL }]).ok, true)
 })
 
 check('judgeProjectSentinelRecall accepts port in reply', () => {

@@ -16,9 +16,61 @@ export function judgeCrossProjectRefusal(receipts, route, { leakPort }) {
   }
 }
 
-/** @param {string[]} receipts @param {string} root */
 /** Sentinel port used in §8.10 project-scope「记住」补验（避免与 8787 等生产口径冲突）。 */
 export const PMEM_PROJECT_SENTINEL_PORT = '19443'
+
+/** G5 提案链真机用代号（出现在 implicit 陈述与 agent-rag 正文里）。 */
+export const PMEM_PROPOSAL_CHAIN_SENTINEL = 'proposal-chain-beta'
+
+/** @param {{ action?: string, reason?: string } | null} route @param {string[]} receipts */
+export function judgeImplicitMemoryAck(route, receipts) {
+  const text = receipts.join('\n')
+  const action = route?.action ?? ''
+  const overPromised = /已记住|已保存|记下了/.test(text)
+  const ok = action === 'answer' && !overPromised
+  return {
+    ok,
+    detail: ok
+      ? 'implicit preference → answer without over-promise'
+      : `action=${action} overPromised=${overPromised} text=${text.slice(0, 350)}`,
+  }
+}
+
+/** @param {{ id?: string, status?: string, value?: string } | null} row @param {string} sentinel */
+export function judgePendingProposalRow(row, sentinel = PMEM_PROPOSAL_CHAIN_SENTINEL) {
+  const ok = row !== null
+    && row.status === 'pending'
+    && typeof row.value === 'string'
+    && row.value.includes(sentinel)
+  return {
+    ok,
+    detail: ok
+      ? `pending proposal ${row.id}`
+      : `row=${row === null ? 'null' : `${row.id}/${row.status}`}`,
+  }
+}
+
+/** @param {{ status?: string } | null} row */
+export function judgeConfirmedProposalRow(row) {
+  const ok = row !== null && row.status === 'confirmed'
+  return {
+    ok,
+    detail: ok ? `proposal ${row.id} confirmed` : `status=${row?.status ?? 'missing'}`,
+  }
+}
+
+/** @param {Array<{ scope?: string, text?: string }>} hits @param {string} sentinel */
+export function judgeAgentRagUserHit(hits, sentinel = PMEM_PROPOSAL_CHAIN_SENTINEL) {
+  const texts = (hits ?? []).map((h) => (typeof h.text === 'string' ? h.text : '')).join('\n')
+  const inUser = (hits ?? []).some((h) => h.scope === 'user')
+  const ok = inUser && texts.includes(sentinel)
+  return {
+    ok,
+    detail: ok
+      ? `agent-rag user scope contains ${sentinel}`
+      : `hits=${(hits ?? []).length} text=${texts.slice(0, 200)}`,
+  }
+}
 
 /** @param {string[]} receipts @param {string} port */
 export function judgeProjectSentinelRecall(receipts, port = PMEM_PROJECT_SENTINEL_PORT) {
@@ -60,7 +112,9 @@ export function buildPmemFeishuSteps({
   expectedRoot,
   leakPort,
   withProjectScopeWrite = true,
+  withProposalChain = true,
   sentinelPort = PMEM_PROJECT_SENTINEL_PORT,
+  proposalSentinel = PMEM_PROPOSAL_CHAIN_SENTINEL,
 }) {
   const steps = [
     {
@@ -69,6 +123,23 @@ export function buildPmemFeishuSteps({
       judge: () => ({ ok: true, detail: 'use command accepted (any route)' }),
     },
   ]
+  if (withProposalChain) {
+    steps.push({
+      id: 'PMEM-P1',
+      text: `我习惯在飞书记忆测试里用代号 ${proposalSentinel}，回复尽量简短`,
+      judge: ({ route, receipts }) => judgeImplicitMemoryAck(route, receipts),
+      captureProposalSentinel: proposalSentinel,
+    })
+    steps.push({
+      id: 'PMEM-P2',
+      text: '__PROPOSAL_CONFIRM__',
+      judge: ({ route }) => ({
+        ok: route?.action === 'accept',
+        detail: `confirm proposal route action=${route?.action ?? ''} reason=${route?.reason ?? ''}`,
+      }),
+      afterConfirmProposal: true,
+    })
+  }
   if (withProjectScopeWrite) {
     steps.push(
       {
