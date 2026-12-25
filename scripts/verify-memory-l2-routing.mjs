@@ -172,6 +172,7 @@ function makeForeground(options = {}) {
     checks: makeChecks(),
     memory: options.memory ?? null,
     memoryProposals: options.memoryProposals ?? null,
+    memoryExplicitCapture: options.memoryExplicitCapture ?? null,
   })
   return { foreground, port, calls, counter, todos }
 }
@@ -207,17 +208,31 @@ await check('L2-M1: 隐式习惯陈述 → answer，不派单', async () => {
   }, { decided: counter.decided })
 })
 
-await check('L2-M2: 显式记住 → accept，经 TaskPort 派单', async () => {
+function memoryExplicitCaptureStub() {
+  return {
+    rememberFromChat: async () => ({
+      action: 'written',
+      reason: 'explicit-declaration',
+      factId: 'fact_l2_explicit',
+    }),
+  }
+}
+
+await check('L2-M2: 显式记住 → S1 直写，不经 TaskPort', async () => {
   const { foreground, calls, counter } = makeForeground({
-    decide: '{"action":"accept","intent":"记住：本机包管理器用 pnpm"}',
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+    memoryExplicitCapture: memoryExplicitCaptureStub(),
   })
   const outcome = await foreground(baseInput({ text: '记住：本机包管理器用 pnpm' }))
   return assertL2RoutingTurn(outcome, calls, {
-    action: 'task-created',
-    submitCount: 1,
-    decided: 1,
+    action: 'reply',
+    note: 'desk:memory-explicit-remember',
+    textIncludes: '记下',
+    submitCount: 0,
+    decided: 0,
   }, { decided: counter.decided })
-    && calls.submit[0]?.intent?.includes('pnpm')
 })
 
 await check('L2-M3: 记住提案 uuid → S1 确认，不走模型', async () => {
@@ -312,11 +327,10 @@ await check('L2-M7: F27 显式记住含时间词 → accept 任务，不是待�
     && todos.countOpen() === 0
 })
 
-await check('L2-M8: 多轮 — 隐式 answer、闲聊 ignore、显式记住一次派单', async () => {
+await check('L2-M8: 多轮 — 隐式 answer、闲聊 ignore、显式记住 S1 直写', async () => {
   const queue = [
     '{"action":"answer","text":"好的。"}',
     '{"action":"ignore","reason":"闲聊"}',
-    '{"action":"accept","intent":"记住：本机包管理器用 pnpm"}',
   ]
   let index = 0
   const { foreground, calls, counter } = makeForeground({
@@ -325,15 +339,17 @@ await check('L2-M8: 多轮 — 隐式 answer、闲聊 ignore、显式记住一�
       index += 1
       return next
     },
+    memoryExplicitCapture: memoryExplicitCaptureStub(),
   })
   await foreground(baseInput({
     text: '我习惯回复尽量简短，测试里用代号 beta。',
   }))
   await foreground(baseInput({ text: '今天天气不错' }))
   const last = await foreground(baseInput({ text: '记住：本机包管理器用 pnpm' }))
-  return counter.decided === 3
-    && calls.submit.length === 1
-    && last.action === 'task-created'
+  return counter.decided === 2
+    && calls.submit.length === 0
+    && last.action === 'reply'
+    && last.note === 'desk:memory-explicit-remember'
 })
 
 console.log(`\n${pass} passed, ${fail} failed`)

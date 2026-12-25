@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  captureExplicitMemoryFromChat,
   captureMemoryFromTurn,
   createMemoryStore,
   extractMemoryCandidate,
@@ -36,6 +37,20 @@ try {
   const store = createMemoryStore(join(dir, 'm3.sqlite'))
   const proj = store.upsertProject({ name: 'Alpha', rootPath: '/tmp/alpha' })
   const projId = proj.id
+
+  await check('captureExplicitMemoryFromChat matches explicit declaration only', async () => {
+    const explicit = await captureExplicitMemoryFromChat(store, {
+      text: '记住回复尽量用简体中文',
+      projectId: projId,
+    })
+    const implicit = await captureExplicitMemoryFromChat(store, {
+      text: '我习惯用 pnpm',
+      projectId: projId,
+    })
+    return explicit.action === 'written'
+      && implicit.action === 'skipped'
+      && implicit.reason === 'no-direct-candidate'
+  })
 
   await check('explicit declaration writes directly to global memory_facts', async () => {
     const out = await captureMemoryFromTurn(store, { text: '记住我偏好 pnpm 管理依赖', projectId: projId })

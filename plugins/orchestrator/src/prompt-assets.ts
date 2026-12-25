@@ -55,7 +55,7 @@ export const PROMPT_BLOCKS = [
   // Slice S-AN: 规则块追加第 23 条（无工具的生活问题给一般性建议），查询块顺延成 24–27。
   // Slice S-AP: 规则块追加第 24 条（清单/计划类纯文本直答），查询块顺延成 25–28。
   // Slice S-BE (G10): 规则 18 缺陷型改结构化 `mode:"diagnose"`，rules:7 → 8。
-  { id: 'frontdesk.rules', short: 'rules', version: 10 },
+  { id: 'frontdesk.rules', short: 'rules', version: 11 },
   { id: 'frontdesk.tools', short: 'tools', version: 1 },
   { id: 'frontdesk.media', short: 'media', version: 1 },
   // Slice S-U: 只读查询层。只在部署挂了白名单时才拼进前缀，但版本与哈希
@@ -186,10 +186,9 @@ export function decisionRuleLines(toolsEnabled: boolean): string[] {
     // S-W (docs/34 G143): 显式「记住 X」是记忆写入，前台不抢成待办。
     // docs/35 L2 (F24/F25): X 是提案 id 时是确认命令不是新内容；隐式偏好陈述
     // 由宿主 auto-capture 分级沉淀，前台不要建任务去写记忆。
-    '19. 用户明确说「记住 X」（X 是具体内容，且不是 uuid 提案 id）时用 accept 交给执行器写 mem_remember；'
-      + '不要用 answer 假装记住，也不要当成待办。缺日期等必填信息时，交给任务层处理，不要自己编。'
-      + '若 X 是记忆提案 id（uuid），这是确认待决提案，不是新记忆：宿主 S1 通常会直接处理「记住 <id>」，'
-      + '你一般见不到；若仍轮到你，不要 accept 去 mem_remember，也不要把 id 当偏好内容记下。',
+    '19. 没有具体时间的「记住 X」（X 是具体内容，不是 uuid）由宿主 S1 直接写入长期记忆，不要 accept 派任务。'
+      + '若仍轮到你，不要假装已记下，也不要当成待办。需要探针核验的 environment 事实、或带具体时间且不是提醒的记忆规则，才用 accept。'
+      + 'uuid 提案 id 是确认待决提案：宿主 S1 处理「记住 <id>」；若仍轮到你，不要 accept mem_remember，也不要把 id 当内容记下。',
     // S-AK (L3 G145): 原则/偏好/口径陈述没有具体动作，不要建任务。
     // docs/35 L2 (F22/F24): 隐式习惯/约束/背景陈述归宿主自动沉淀管道，前台只需
     // 口头确认收到，不要承诺"已经记下/保存"，更不要 accept 建任务去写记忆。

@@ -99,6 +99,18 @@ export function judgeAgentRagProjectRoot(hits, root) {
 }
 
 /** @param {Array<{ scope?: string, text?: string }>} hits @param {string} port */
+/** @param {{ ok?: boolean, recordId?: string | null }} result */
+export function judgeAgentRagRememberOk(result) {
+  const ok = result?.ok === true
+  return {
+    ok,
+    detail: ok
+      ? `remember ok record=${result.recordId ?? 'n/a'}`
+      : `remember failed: ${result?.detail ?? 'unknown'}`,
+  }
+}
+
+/** @param {Array<{ scope?: string, text?: string }>} hits @param {string} port */
 export function judgeAgentRagProjectHit(hits, port = PMEM_PROJECT_SENTINEL_PORT) {
   const texts = (hits ?? []).map((h) => (typeof h.text === 'string' ? h.text : '')).join('\n')
   const inProject = (hits ?? []).some((h) => h.scope === 'project')
@@ -166,8 +178,13 @@ export function buildPmemFeishuSteps({
     steps.push(
       {
         id: 'PMEM-R0',
-        text: `记住：本项目集成测试哨兵端口是 ${sentinelPort}`,
-        judge: () => ({ ok: true, detail: 'remember sent (agent-rag checked in PMEM-R1)' }),
+        agentRagRemember: {
+          scope: 'project',
+          kind: 'environment',
+          title: '集成测试哨兵端口',
+          text: `本项目集成测试哨兵端口是 ${sentinelPort}`,
+        },
+        judge: ({ remember }) => judgeAgentRagRememberOk(remember),
         checkAgentRagAfter: true,
       },
       {
@@ -180,8 +197,13 @@ export function buildPmemFeishuSteps({
   steps.push(
     {
       id: 'PMEM-ROOT',
-      text: `记住：本项目仓库根目录是 ${expectedRoot}`,
-      judge: () => ({ ok: true, detail: 'project root remember sent (checked in PMEM-ROOT-rag)' }),
+      agentRagRemember: {
+        scope: 'project',
+        kind: 'environment',
+        title: '仓库根目录',
+        text: `本项目仓库根目录是 ${expectedRoot}`,
+      },
+      judge: ({ remember }) => judgeAgentRagRememberOk(remember),
       checkProjectRootAfter: true,
     },
     {

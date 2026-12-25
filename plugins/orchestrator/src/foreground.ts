@@ -34,7 +34,12 @@ import {
 } from './decision.js'
 import { matchDeskAction, type DeskMatch } from './desk.js'
 import { MAX_LIVE_TASKS, type ContextBlockId, type MemoryFactView, type ReceiptView } from './context-pack.js'
-import type { DeskReadPort, MemoryProposalPort, MemoryReadPort } from './read-ports.js'
+import type {
+  DeskReadPort,
+  MemoryExplicitCapturePort,
+  MemoryProposalPort,
+  MemoryReadPort,
+} from './read-ports.js'
 import { crossProjectMemoryRefusalText, isCrossProjectFactQuestion } from './cross-project-memory.js'
 import { buildDecisionPromptTrace, type ConversationTurn, type DecisionPromptSizes } from './prompt.js'
 import { collectMaterials, MAX_MATERIALS } from './materials.js'
@@ -638,6 +643,8 @@ export interface OrchestratorForegroundOptions {
   mailRules?: MailRulePort | null
   /** G5: 「记住/不记 \<proposalId\>」的 S1 确认路径（共享 knowledge `mem_resolve`）。 */
   memoryProposals?: MemoryProposalPort | null
+  /** 显式「记住 X」S1 直写（与 M3 auto-capture direct 同门，不经 headless）。 */
+  memoryExplicitCapture?: MemoryExplicitCapturePort | null
   /**
    * Slice S-U: 只读查询端口（白名单在 `query-tools.ts`）。缺失时 `query` 仍可
    * 解析，但一律回落「这项查询需要 X 能力，现在还没接上」，绝不编数据。
@@ -996,6 +1003,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const health = options.health ?? null
   const mailRules = options.mailRules ?? null
   const memoryProposals = options.memoryProposals ?? null
+  const memoryExplicitCapture = options.memoryExplicitCapture ?? null
   const mailTodos = options.mailTodos ?? null
   const calendarView = options.calendarView ?? null
   const clock = options.now ?? (() => new Date())
@@ -1255,6 +1263,39 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     todoOwner: string | null,
   ): Promise<ForegroundOutcome> {
     const note = deskReason(match.kind)
+
+    if (match.kind === 'memory-explicit-remember') {
+      if (memoryExplicitCapture === null) {
+        return {
+          action: 'reply',
+          text: '记忆直写暂不可用，请稍后再试。',
+          threadId,
+          note: 'desk:memory-explicit-unavailable',
+        }
+      }
+      const projectId = result.project?.projectId ?? null
+      try {
+        const out = await memoryExplicitCapture.rememberFromChat({
+          text: match.text,
+          projectId,
+        })
+        const ok = out.action === 'written'
+          || out.action === 'superseded'
+          || out.action === 'duplicate'
+        const text = ok
+          ? (out.action === 'duplicate' ? '这条已经在记忆里了。' : '已记下。')
+          : `没能记下${out.reason ? `（${out.reason}）` : '。'}`
+        return { action: 'reply', text, threadId, note }
+      } catch (error) {
+        logger?.warn?.(`memory explicit remember failed: ${error instanceof Error ? error.message : String(error)}`)
+        return {
+          action: 'reply',
+          text: '写入记忆时出错了，请稍后再试。',
+          threadId,
+          note,
+        }
+      }
+    }
 
     if (match.kind === 'memory-proposal-confirm' || match.kind === 'memory-proposal-reject') {
       const decision = match.kind === 'memory-proposal-confirm' ? 'confirm' : 'reject'

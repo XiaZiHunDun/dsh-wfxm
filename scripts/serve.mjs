@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -961,6 +961,10 @@ async function main() {
                 store: stores.memory,
                 provider: memoryProvider,
                 probe: createPathProbe(),
+              }),
+              memoryExplicitCapture: createMemoryExplicitCapturePort({
+                store: stores.memory,
+                provider: memoryProvider,
               }),
               mailRules: {
                 create(input) {

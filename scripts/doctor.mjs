@@ -48,10 +48,12 @@ import {
   readRefsFile,
 } from './lib/feishu-config.mjs'
 import { probeFeishuBot } from './lib/feishu-probe.mjs'
+import { applyModelRoles, isVerifyPlaceholderModelRole } from './lib/model-roles.mjs'
 import { ensureWorkspaceLinks } from './lib/packages.mjs'
 import { defaultDataDir, defaultEnvFile, isReleaseCheckout, userConfigDir } from './lib/paths.mjs'
 import { readReleaseInfo } from './lib/release-info.mjs'
 import { parseServeConfig, TASK_PROFILE_BUNDLES } from './lib/startup.mjs'
+import { readWfxmConfig, resolveWfxmConfig } from './lib/wfxm-config.mjs'
 
 /** 任务剖面必须挂上的能力 bundle（全名形式，供 profile 检查直接比较）。 */
 const CORE_BUNDLES = TASK_PROFILE_BUNDLES.map((name) => `@dsh-wfxm/${name}`)
@@ -574,6 +576,73 @@ function readHeadlessDump(dshBin, dshHome, env) {
   }
 }
 
+function resolveWfxmConfigFile(env, envFile) {
+  const explicit = env.DSH_WFXM_CONFIG_FILE?.trim()
+  if (explicit) return explicit
+  if (envFile) {
+    const sibling = join(dirname(envFile), 'wfxm.yaml')
+    if (existsSync(sibling)) return sibling
+  }
+  return join(userConfigDir(env), 'wfxm.yaml')
+}
+
+function checkHeadlessModelRole(report, env, { fix, envFile, root }) {
+  const home = env.HOME?.trim() || homedir()
+  const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
+  const dshBin = env.DSH_WFXM_DSH_BIN?.trim() || 'dsh'
+  const resolved = resolveCommand(dshBin, env)
+  const readDump = () => (resolved === null ? null : readHeadlessDump(resolved, dshHome, env))
+
+  let headless = readDump()
+  const placeholder = headless !== null
+    && isVerifyPlaceholderModelRole({ provider: headless.provider, model: headless.model })
+
+  if (fix && placeholder) {
+    const configFile = resolveWfxmConfigFile(env, envFile)
+    try {
+      const read = readWfxmConfig({ file: configFile, env })
+      const { config } = resolveWfxmConfig(read.fileConfig, { env, repoRoot: root })
+      const result = applyModelRoles(config, { dshHome })
+      if (result.applied.length > 0) {
+        report.add('headless-model-fix', 'PASS',
+          `已从 ${configFile} 写回 profile：${result.applied.join(', ')}`)
+        headless = readDump()
+      } else if (result.missingProfiles.length > 0) {
+        report.add('headless-model-fix', 'WARN',
+          `wfxm.yaml 未应用：profile 缺失 ${result.missingProfiles.join(', ')}`)
+      }
+    } catch (error) {
+      report.add('headless-model-fix', 'WARN',
+        `未能从 wfxm.yaml 修复 headless：${error instanceof Error ? error.message : String(error)}`,
+        envFile
+          ? `运行 node scripts/config.mjs apply --env-file ${envFile}`
+          : '运行 wfxm config apply')
+    }
+  }
+
+  const stillPlaceholder = headless !== null
+    && isVerifyPlaceholderModelRole({ provider: headless.provider, model: headless.model })
+  if (stillPlaceholder) {
+    report.add(
+      'headless-model-role',
+      'FAIL',
+      `headless 仍为占位 provider=${headless.provider} model=${headless.model}（任务子进程 NO_ADAPTER）`,
+      envFile
+        ? `编辑 wfxm.yaml 后运行 node scripts/config.mjs apply --env-file ${envFile}`
+        : '编辑 wfxm.yaml 后运行 wfxm config apply',
+    )
+    return
+  }
+  if (headless?.provider) {
+    report.add('headless-model-role', 'PASS',
+      `headless ${headless.provider}/${headless.model ?? '?'}`)
+  } else {
+    report.add('headless-model-role', 'WARN',
+      '未读到 headless agent-default-model',
+      '先 wfxm setup --stage profiles，再 wfxm config apply')
+  }
+}
+
 function checkModelCredential(report, env) {
   const home = env.HOME?.trim() || homedir()
   const dshHome = env.DSH_HOME?.trim() || join(home, '.dsh')
@@ -846,6 +915,7 @@ async function main() {
     await probeFeishu(report, feishuSummary, paths.credentialsPath)
   }
   checkProfiles(report, root, env, config.decideRunner ?? 'sdk', options, dsh.version)
+  checkHeadlessModelRole(report, env, { fix: options.fix, envFile, root })
   checkModelCredential(report, env)
   checkOptionalCapabilities(report, env, config)
   // The disposable startup check is independent of missing real Feishu/model

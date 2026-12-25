@@ -108,6 +108,8 @@ export type DeskMatch =
   /** G5: 「记住 \<uuid\>」确认 auto-capture / mem_propose 的待决提案。 */
   | { kind: 'memory-proposal-confirm'; proposalId: string }
   | { kind: 'memory-proposal-reject'; proposalId: string }
+  /** 显式「记住 X」（无具体时间）：前台直写长期记忆，不经 headless 任务。 */
+  | { kind: 'memory-explicit-remember'; text: string }
 
 const PROPOSAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -1278,12 +1280,13 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
       return { kind: 'memory-proposal-reject', proposalId: proposalId.toLowerCase() }
     }
   }
-  // S-W/S-Y: 显式“记住 X”是记忆写入，不是待办；交给模型建任务走 mem_remember。
-  // 「提前3天」不是可落表的时间，只有具体时间才留给提醒/待办规则，否则延长追问链。
+  // S-W/S-Y: 无具体时间的显式「记住 X」走 S1 直写；带时间词的留给提醒或模型（F27）。
   const remember = /^(?:帮我)?记住/.test(trimmed)
   // 具体时间：今天/明天/后天/今晚/明早/上午/下午/晚上、周X、每天/每周/每月、N点/N:MM、N月N日。
   const concreteTime = /(今天|明天|后天|今晚|明早|上午|下午|晚上|周[一二三四五六日天]|每(?:天|周|月)|\d{1,2}[点:：]\d{0,2}|\d{1,2}月\d{1,2}日)/
-  if (remember && !concreteTime.test(trimmed)) return null
+  if (remember && !concreteTime.test(trimmed)) {
+    return { kind: 'memory-explicit-remember', text: trimmed }
+  }
   const wall = shanghaiWall(now)
   const mailRule = matchMailRule(trimmed)
   if (mailRule !== null) return mailRule

@@ -43,6 +43,12 @@ function credentialsFor(roles, dshHome) {
  *   configured: boolean
  * }}
  */
+/** verify / doctor 用的占位模型（勿写入真实 profile）。 */
+export function isVerifyPlaceholderModelRole(role) {
+  if (!role || typeof role !== 'object') return false
+  return role.provider === 'p' && role.model === 'm'
+}
+
 export function applyModelRoles(config, { dshHome }) {
   const frontdesk = config.models?.frontdesk ?? null
   if (!frontdesk) {

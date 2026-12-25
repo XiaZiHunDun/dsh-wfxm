@@ -244,11 +244,11 @@ check('prompt: 线程材料最多 3 条，位于任务与回执之间，无材�
 })
 
 // ---- 9) S-AK/S-AM/S-AN/S-AP: L3 首轮发现的路由口径 ------------------------------------
-check('prompt: G5 记忆分级与 S1 uuid 确认（docs/35 F22/F24/F25，rules@10）', () => {
+check('prompt: G5 记忆分级与 S1 直写/uuid 确认（docs/35 F22/F24/F25，rules@11）', () => {
   const rules = decisionRuleLines(true).join('\n')
-  return rules.includes('\n19. 用户明确说「记住 X」')
-    && rules.includes('宿主 S1 通常会直接处理「记住 <id>」')
-    && rules.includes('不要 accept 去 mem_remember')
+  return rules.includes('\n19. 没有具体时间的「记住 X」')
+    && rules.includes('宿主 S1 直接写入长期记忆，不要 accept 派任务')
+    && rules.includes('宿主 S1 处理「记住 <id>」')
     && rules.includes('\n20. 原则、偏好、口径陈述')
     && rules.includes('不要说「已记住/已保存」这类已生效的话术')
     && rules.includes('也不要建任务去写记忆')

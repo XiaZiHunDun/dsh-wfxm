@@ -62,6 +62,18 @@ export interface MemoryReadPort {
   search(query: string, projectId: string | null): Promise<readonly MemoryFactView[]> | readonly MemoryFactView[]
 }
 
+/** 显式「记住 X」S1 直写（与 auto-capture direct 同门；不经任务层 / headless）。 */
+export interface MemoryExplicitCapturePort {
+  rememberFromChat(input: {
+    text: string
+    projectId: string | null
+  }): Promise<{
+    action: string
+    reason?: string
+    factId?: string | null
+  }>
+}
+
 /** G5: owner 在聊天里「记住/不记 \<proposalId\>」时的 S1 写路径（不经任务层）。 */
 export interface MemoryProposalPort {
   resolve(input: {

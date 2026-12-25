@@ -466,6 +466,32 @@ async function persistCandidate(
  *                   with `supersedes` when updating an existing slot).
  *   - `proposal` -> `insertProposal` (deduped against live facts & pending proposals).
  */
+/**
+ * S1 explicit remember (docs/35 product path): only the fast `direct` rule tier —
+ * no LLM fallback. Shared by host auto-capture and orchestrator desk.
+ */
+export async function captureExplicitMemoryFromChat(
+  store: MemoryStore,
+  input: AutoCaptureInput,
+  provider?: MemoryProvider | null,
+): Promise<AutoCaptureOutcome> {
+  const candidate = extractMemoryCandidate(input)
+  if (candidate === null || candidate.tier !== 'direct') {
+    return { action: 'skipped', reason: 'no-direct-candidate' }
+  }
+  return persistCandidate(store, candidate, input, provider)
+}
+
+export function createMemoryExplicitCapturePort(deps: {
+  store: MemoryStore
+  provider?: MemoryProvider | null
+}) {
+  return {
+    rememberFromChat: (input: AutoCaptureInput) =>
+      captureExplicitMemoryFromChat(deps.store, input, deps.provider ?? null),
+  }
+}
+
 export async function captureMemoryFromTurn(
   store: MemoryStore,
   input: AutoCaptureInput,

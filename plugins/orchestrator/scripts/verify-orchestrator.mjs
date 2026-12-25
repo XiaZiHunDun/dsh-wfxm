@@ -162,7 +162,7 @@ function makeTransport() {
 }
 
 /** One fresh host + DB per case; the foreground is built by the host's factory. */
-function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, taskPort, withReminders = true, withTodos = true, budgets, health, mailRules, memoryProposals, queries, queryTools, duplicateWindowMs } = {}) {
+function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calendarView, toolsEnabled = false, writeToolsEnabled = false, taskPort, withReminders = true, withTodos = true, budgets, health, mailRules, memoryProposals, memoryExplicitCapture, queries, queryTools, duplicateWindowMs } = {}) {
   hostSeq += 1
   const dbPath = join(dir, `orchestrator-${hostSeq}.sqlite`)
   const transport = makeTransport()
@@ -203,6 +203,7 @@ function makeHost({ decide, logger, foreground, probe, checks, mailTodos, calend
             // Slice S-X: 邮件规则端口由用例注入，证明确认闭环与宿主回执都走它。
             ...mailRules === undefined ? {} : { mailRules },
             ...memoryProposals === undefined ? {} : { memoryProposals },
+            ...memoryExplicitCapture === undefined ? {} : { memoryExplicitCapture },
             // Slice S-U: 只读查询端口与白名单由用例注入（缺省 = 默认 5 个工具）。
             ...queries === undefined ? {} : { queries },
             ...queryTools === undefined ? {} : { queryTools },
@@ -1694,12 +1695,13 @@ await check('SA: the closed families mirror the unions they describe', () =>
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
     // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
-    && DESK_KINDS.length === 19
+    && DESK_KINDS.length === 20
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
     && DESK_KINDS.includes('memory-proposal-confirm')
     && DESK_KINDS.includes('memory-proposal-reject')
+    && DESK_KINDS.includes('memory-explicit-remember')
     && DESK_KINDS.includes('reminder-cancel-filter')
     && DESK_KINDS.includes('reminder-cancel-text')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
@@ -4660,6 +4662,15 @@ await check('desk: remember/reject proposal id parses before generic remember gu
     && notUuid === null
 })
 
+await check('desk: explicit remember without concrete time is memory-explicit-remember', () => {
+  const at = new Date('2026-12-16T02:00:00.000Z')
+  const hit = matchDeskAction('记住：本机包管理器用 pnpm', at)
+  const withTime = matchDeskAction('记住：周五下午别给我安排会议', at)
+  return hit?.kind === 'memory-explicit-remember'
+    && hit.text.includes('pnpm')
+    && withTime === null
+})
+
 await check('desk: memory proposal confirm resolves through the port without a task', async () => {
   const proposalId = 'a012b595-8c2b-4560-9324-343b0cd5f9a7'
   const resolved = []
@@ -4696,6 +4707,32 @@ await check('desk: memory proposal confirm resolves through the port without a t
     && resolved.length === 2
     && texts.some((text) => text === '已记下。')
     && texts.some((text) => text === '好的，这条就不记了。')
+})
+
+await check('desk: explicit remember resolves through memoryExplicitCapture without a task', async () => {
+  const writes = []
+  const { host, transport } = makeHost({
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+    memoryExplicitCapture: {
+      rememberFromChat(input) {
+        writes.push(input)
+        return Promise.resolve({ action: 'written', reason: 'explicit-declaration', factId: 'f1' })
+      },
+    },
+  })
+  await pair(host)
+  const turn = await say(host, '记住：集成测试哨兵端口是 19443')
+  await host.pump()
+  const taskCount = host.stores.tasks.listTasks().length
+  host.close()
+  return taskCount === 0
+    && turn.result.foreground?.action === 'reply'
+    && turn.result.foreground?.note === 'desk:memory-explicit-remember'
+    && writes.length === 1
+    && writes[0].text.includes('19443')
+    && transport.sent.some((item) => item.payload?.text === '已记下。')
 })
 
 await check('desk: confirm and ignore commands parse with the hit id', () => {
@@ -5484,29 +5521,28 @@ await check('SZ: a mail result full of injection text still only answers, no tas
 
 // ---- S-W 显式记忆写入让路（docs/34 G143）---------------------------------------------
 
-await check('desk: an explicit「记住 X」is left to the model instead of todo-add', () => {
+await check('desk: explicit「记住 X」is S1 memory write instead of todo-add', () => {
   const at = new Date('2026-12-16T02:00:00.000Z')
   // 「记一下」开头的记录照旧（L53 的喝水不走这里）。
   const explicit = matchDeskAction('记住项目规范：分支命名、测试命令、代码风格。', at)
   const polite = matchDeskAction('帮我记住这个项目的分支命名。', at)
   const record = matchDeskAction('记一下：买牛奶、交房租、预约体检。', at)
-  return explicit === null
-    && polite === null
+  return explicit?.kind === 'memory-explicit-remember'
+    && polite?.kind === 'memory-explicit-remember'
     && record?.kind === 'todo-add'
 })
 
 // ---- S-Y 生日类记忆路由（docs/34 L74）-----------------------------------------------
 
-await check('desk: the memory guard only yields to a concrete time', () => {
+await check('desk: explicit remember without clock is S1; concrete time still hits reminders', () => {
   const at = new Date('2026-12-16T02:00:00.000Z')
-  // L74 只有「提前3天」、没有可落表的日期：整句交任务层写记忆并追问日期。
   const birthday = matchDeskAction('帮我记住朋友小王的生日，提前3天提醒我。', at)
   const memory = matchDeskAction('记住我的偏好：喝美式不加糖。', at)
-  // 带具体时间的仍留给提醒规则，不被守卫吞掉。
+  // 带具体时间的仍留给提醒规则，不被显式记住 S1 吞掉。
   const remind = matchDeskAction('记住明天9点提醒我开会', at)
   const noClock = matchDeskAction('记住明天开会提醒我', at)
-  return birthday === null
-    && memory === null
+  return birthday?.kind === 'memory-explicit-remember'
+    && memory?.kind === 'memory-explicit-remember'
     && remind?.kind === 'reminder-create'
     && remind.at === '2026-12-17T01:00:00.000Z'
     && noClock?.kind === 'reminder-need-time'
@@ -5525,33 +5561,30 @@ await check('F27:「记住：周五下午别给我安排…」is a memory rule, 
   return matchDeskAction('记住：周五下午别给我安排需要深度思考的活，留着处理杂事', at) === null
 })
 
-await check('SW: an explicit memory request creates a task, not a todo', async () => {
-  let decided = 0
-  const submitted = []
+await check('SW: explicit remember is S1 desk write, not todo or task', async () => {
+  const writes = []
   const { host, todos } = makeHost({
     decide: async () => {
-      decided += 1
-      return '{"action":"accept","intent":"把项目规范写入长期记忆","risk":"R1"}'
+      throw new Error('不该走到模型')
     },
-    taskPort: {
-      submit(input) {
-        submitted.push(input)
-        return { taskId: `t_${submitted.length}` }
+    memoryExplicitCapture: {
+      rememberFromChat(input) {
+        writes.push(input.text)
+        return Promise.resolve({ action: 'written', reason: 'explicit-declaration' })
       },
-      cancel() {},
-      queueInput() { return { inputId: 'in_1' } },
     },
   })
   await pair(host)
   const { result } = await say(host, '记住项目规范：分支命名、测试命令、代码风格。')
-  const openTodos = todos.listOpen().length
-  // S-Y: L74 现在也走任务层（记忆写入 + 日期追问），不再回 `reminder-need-time`。
   await say(host, '帮我记住朋友小王的生日，提前3天提醒我。')
+  const openTodos = todos.listOpen().length
+  const taskCount = host.stores.tasks.listTasks().length
   host.close()
-  return decided === 2
-    && result.foreground?.action === 'task-created'
-    && submitted.length === 2
+  return result.foreground?.action === 'reply'
+    && result.foreground?.note === 'desk:memory-explicit-remember'
+    && taskCount === 0
     && openTodos === 0
+    && writes.length === 2
 })
 
 await check('P-MEM-3: cross-project fact questions are detected without task-routing phrasing', () => {

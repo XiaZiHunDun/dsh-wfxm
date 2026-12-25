@@ -76,6 +76,7 @@ export const FRONT_DESK_REASONS = [
   'desk:mail-rule-unavailable',
   'desk:mail-rule-resolve',
   'desk:memory-proposal-unavailable',
+  'desk:memory-explicit-unavailable',
   // Slice S-AA: 时段批量取消时提醒端口缺失的降级 note（成功 note 走
   // `desk:reminder-cancel-filter`，由 `DESK_KINDS` 统一生成）。
   'desk:reminder-cancel-filter-unavailable',
@@ -123,6 +124,7 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'mail-rule-resolve': true,
   'memory-proposal-confirm': true,
   'memory-proposal-reject': true,
+  'memory-explicit-remember': true,
 })
 
 /** Local read-only checks (`quick-answer.ts`): `<kind>` of `quick-answer:<kind>`. */

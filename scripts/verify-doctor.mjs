@@ -539,6 +539,48 @@ exit 0
     equal(present.status, 'PASS', 'minimax-cn ref passes')
   })
 
+  check('doctor fails when headless profile still has verify placeholder p/m', () => {
+    const home = temp('headless-placeholder')
+    const dshHome = join(home, '.dsh')
+    const profileDir = join(dshHome, 'profiles', 'headless')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(profileDir, 'package.json'), JSON.stringify({ name: 'headless' }))
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), [
+      '# >>> dsh-wfxm managed: agent-default-model',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: p',
+      '    model: m',
+      '# <<< dsh-wfxm managed: agent-default-model',
+      '',
+    ].join('\n'), { mode: 0o600 })
+    const bin = join(temp('headless-bin-pm'), 'dsh')
+    mkdirSync(dirname(bin), { recursive: true })
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.2.1-rc.2"; exit 0; fi
+if [ "$1" = "--profile" ] && [ "$2" = "headless" ] && [ "$3" = "--dump-config" ]; then
+  cat <<'EOF'
+- id: agent-default-model
+  config:
+    provider: p
+    model: m
+- id: credentials
+  disabled: false
+EOF
+  exit 0
+fi
+exit 0
+`)
+    chmodSync(bin, 0o755)
+    const env = { HOME: home, DSH_HOME: dshHome, DSH_WFXM_DSH_BIN: bin }
+    writeFileSync(join(dshHome, '.credentials.yaml'), 'version: 1\nrefs:\n  MINIMAX_CN_API_KEY: k\n', { mode: 0o600 })
+    const role = JSON.parse(runDoctor(['--json', '--skip-startup-check'], env).stdout).checks
+      .find((item) => item.id === 'headless-model-role')
+    equal(role.status, 'FAIL', 'placeholder headless model must fail')
+    assert(/config(\.mjs)? apply|wfxm config apply/.test(role.remediation ?? ''),
+      `remediation names config apply: ${role.remediation}`)
+  })
+
   check('install layout: doctor finds <app>/../config/serve.env without --env-file', () => {
     const prefix = temp('install-layout')
     const versionDir = join(prefix, 'app', 'dsh-wfxm-2026.12.14-22')

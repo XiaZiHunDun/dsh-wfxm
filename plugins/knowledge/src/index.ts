@@ -99,7 +99,9 @@ export type {
 } from './auto-extract.js'
 export {
   buildMemoryExtractionPrompt,
+  captureExplicitMemoryFromChat,
   captureMemoryFromTurn,
+  createMemoryExplicitCapturePort,
   extractMemoryCandidate,
   isEligibleForLlmExtract,
   parseLlmExtractionJson,

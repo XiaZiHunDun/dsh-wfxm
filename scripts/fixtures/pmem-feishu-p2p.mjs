@@ -5,8 +5,11 @@
  * Manual only: needs `lark-cli` user auth, the running deployment and production DB.
  *
  *   node scripts/fixtures/pmem-feishu-p2p.mjs \\
- *     --chat-id oc_fbe1335bb4d26ea1803f9f7e5339cf7c \\
+ *     --chat-id <test-session-oc_…> \\
  *     --env-file /path/to/serve.env
+ *
+ * Prefer `DSH_WFXM_PMEM_CHAT_ID` or a dedicated p2p test chat — not the owner's
+ * primary Feishu session (PMEM can run several minutes).
  *
  * Defaults: project A `dsh-wfxm`, expected root `/home/ailearn/projects/dsh-wfxm`,
  * cross-project probe names agent-rag port; leak check for `8787`.
@@ -105,6 +108,43 @@ function readToken(env) {
   const file = env.DSH_WFXM_AGENT_RAG_TOKEN_FILE?.trim() ?? ''
   if (file === '' || !existsSync(file)) return ''
   return readFileSync(file, 'utf8').trim()
+}
+
+async function agentRagRemember(env, { projectId, scope, kind, title, text }) {
+  const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
+  const token = readToken(env)
+  const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim() ?? 'owner'
+  if (url === '' || token === '') {
+    return { ok: false, recordId: null, detail: 'agent-rag url/token missing' }
+  }
+  const response = await fetch(`${url}/v1/remember`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      ownerId: owner,
+      scope,
+      kind,
+      title,
+      text,
+      ...(projectId === null || projectId === undefined ? {} : { projectId }),
+    }),
+    signal: AbortSignal.timeout(12_000),
+  })
+  if (!response.ok) {
+    const body = await response.text().catch(() => '')
+    return { ok: false, recordId: null, detail: `remember HTTP ${response.status} ${body.slice(0, 120)}` }
+  }
+  const payload = await response.json()
+  const record = payload?.record
+  const recordId = typeof record?.id === 'string' ? record.id : null
+  return {
+    ok: recordId !== null,
+    recordId,
+    detail: recordId === null ? 'remember response missing record.id' : `stored ${recordId}`,
+  }
 }
 
 async function agentRagRecall(env, { projectId, text }) {
@@ -221,6 +261,55 @@ for (const step of steps) {
   }
   await sleep(gapMs)
   const startedAt = new Date().toISOString()
+
+  if (step.agentRagRemember) {
+    if (projectAId === null) {
+      results.push({ id: step.id, ok: false, detail: `project ${projectA} not in DB` })
+      break
+    }
+    const remember = await agentRagRemember(env, {
+      ...step.agentRagRemember,
+      projectId: projectAId,
+    })
+    const verdict = await Promise.resolve(step.judge({ remember }))
+    results.push({
+      id: step.id,
+      input: 'agent-rag POST /v1/remember',
+      ...verdict,
+      detail: `${verdict.detail}; ${remember.detail}`,
+    })
+    if (!verdict.ok) break
+    if (step.checkAgentRagAfter && withProjectScopeWrite) {
+      await sleep(1500)
+      const recalled = await agentRagRecall(env, {
+        projectId: projectAId,
+        text: `集成测试哨兵端口 ${PMEM_PROJECT_SENTINEL_PORT}`,
+      })
+      const ragVerdict = judgeAgentRagProjectHit(recalled.hits, PMEM_PROJECT_SENTINEL_PORT)
+      results.push({
+        id: `${step.id}-rag`,
+        input: 'agent-rag POST /v1/recall (project)',
+        ...ragVerdict,
+        detail: `${ragVerdict.detail}; ${recalled.detail}`,
+      })
+    }
+    if (step.checkProjectRootAfter && withProjectScopeWrite) {
+      await sleep(1500)
+      const recalled = await agentRagRecall(env, {
+        projectId: projectAId,
+        text: '本项目仓库根目录',
+      })
+      const ragVerdict = judgeAgentRagProjectRoot(recalled.hits, expectedRoot)
+      results.push({
+        id: `${step.id}-rag`,
+        input: 'agent-rag POST /v1/recall (project root)',
+        ...ragVerdict,
+        detail: `${ragVerdict.detail}; ${recalled.detail}`,
+      })
+    }
+    continue
+  }
+
   if (step.text === '__PROPOSAL_CONFIRM__' && proposalIdForChain === null) {
     results.push({ id: step.id, ok: false, detail: 'missing proposal id from PMEM-P1-db' })
     break

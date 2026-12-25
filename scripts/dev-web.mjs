@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import { createGrantStore } from '@dsh-wfxm/governance'
 import { createWfxmHost } from '@dsh-wfxm/host'
-import { captureMemoryFromTurn, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProjectLookupPort, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
+import { captureMemoryFromTurn, createMemoryExplicitCapturePort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProjectLookupPort, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
 import { createFrontDeskTaskPort } from '@dsh-wfxm/tasks'
@@ -153,6 +153,10 @@ const host = createWfxmHost({
             memory: memoryProvider.name === 'agent-rag'
               ? createProviderMemoryReadPort(memoryProvider, { sessionStore: memoryStore })
               : createMemoryReadPort(memoryStore),
+            memoryExplicitCapture: createMemoryExplicitCapturePort({
+              store: memoryStore,
+              provider: memoryProvider,
+            }),
           })
         },
       },

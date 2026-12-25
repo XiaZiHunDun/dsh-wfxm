@@ -2750,7 +2750,8 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     // docs/35 M3: best-effort tiered auto-capture from user utterances.
     if (options.memoryCapture != null) {
       const userText = textOf(input.content)
-      if (userText !== null && userText.trim() !== '') {
+      const deskWroteExplicit = turn.note === 'desk:memory-explicit-remember'
+      if (userText !== null && userText.trim() !== '' && !deskWroteExplicit) {
         try {
           await options.memoryCapture.captureTurn({
             text: userText,

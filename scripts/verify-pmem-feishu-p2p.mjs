@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import {
   judgeAgentRagProjectHit,
   judgeAgentRagProjectRoot,
+  judgeAgentRagRememberOk,
   judgeAgentRagUserHit,
+  buildPmemFeishuSteps,
   judgeConfirmedProposalRow,
   judgeCrossProjectRefusal,
   judgeImplicitMemoryAck,
@@ -98,6 +100,25 @@ check('judgeAgentRagProjectRoot requires project scope path', () => {
     { scope: 'project', text: `仓库根目录 ${root}` },
   ], root)
   assert.equal(ok.ok, true)
+})
+
+check('judgeAgentRagRememberOk accepts stored record', () => {
+  assert.equal(judgeAgentRagRememberOk({ ok: true, recordId: 'r-1' }).ok, true)
+  assert.equal(judgeAgentRagRememberOk({ ok: false, detail: 'HTTP 500' }).ok, false)
+})
+
+check('buildPmemFeishuSteps uses agent-rag remember for PMEM-R0/ROOT', () => {
+  const steps = buildPmemFeishuSteps({
+    projectA: 'dsh-wfxm',
+    projectB: 'agent-rag',
+    expectedRoot: '/tmp/root',
+    leakPort: '8787',
+  })
+  const r0 = steps.find((s) => s.id === 'PMEM-R0')
+  const root = steps.find((s) => s.id === 'PMEM-ROOT')
+  assert.ok(r0?.agentRagRemember?.scope === 'project')
+  assert.ok(root?.agentRagRemember?.text?.includes('/tmp/root'))
+  assert.equal(typeof r0?.text, 'undefined')
 })
 
 check('judgeAgentRagProjectHit requires project scope hit', () => {
