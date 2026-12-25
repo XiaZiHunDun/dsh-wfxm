@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1776,6 +1776,7 @@ async function main() {
           // visible once a day without blocking the patrol.
           memoryStore.expireProposals(to.toISOString())
           let reconcileHint = null
+          let g5Orphans = 0
           if (memoryProvider?.name === 'agent-rag') {
             try {
               const reconcile = await reconcileAgentRagConfirmedProposals({
@@ -1783,9 +1784,9 @@ async function main() {
                 provider: memoryProvider,
                 probe: createPathProbe(),
               })
-              if (reconcile.fixed > 0) {
-                reconcileHint = `G5 对账：已补写 ${reconcile.fixed} 条 confirmed 提案到 agent-rag`
-              } else if (reconcile.scanned > 0 && reconcile.errors.length > 0) {
+              reconcileHint = formatAgentRagProposalReconcile(reconcile)
+              g5Orphans = reconcile.stillOrphaned
+              if (reconcile.errors.length > 0) {
                 log('patrol:warn', `G5 reconcile: ${reconcile.errors.slice(0, 3).join('; ')}`)
               }
             } catch (error) {
@@ -1816,7 +1817,11 @@ async function main() {
             .filter((section) => section !== null)
           return sections.length === 0
             ? null
-            : { text: sections.join('\n'), conflicts: report.counts.conflict }
+            : {
+              text: sections.join('\n'),
+              conflicts: report.counts.conflict,
+              ...g5Orphans === 0 ? {} : { g5Orphans },
+            }
         },
         // Slice CD (G4): advisory only — derives from state already collected and
         // never creates a task. "做 #n" still goes through the normal approval.

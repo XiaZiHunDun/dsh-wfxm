@@ -823,6 +823,28 @@ check('runOnce: an empty fact health keeps the digest unchanged (Slice BU)', asy
   patrol.stop()
 })
 
+check('runOnce: G5 orphan proposals alert like conflicts (docs/36 A.6)', async () => {
+  const deliveries = []
+  let current = new Date(2026, 10, 11, 10, 0, 0)
+  const patrol = createInspectionPatrol({
+    dbPath: tempPath('memory-g5'),
+    config: { intervalMinutes: 15, digestHour: -1, target: 'h' },
+    collect: async () => OK,
+    now: () => current,
+    deliver: (delivery) => deliveries.push(delivery),
+    memoryHealth: () => ({
+      text: 'G5 对账：仍有 1 条 confirmed 未绑定 fact_id（已重试 remember，需人工查日志）',
+      conflicts: 0,
+      g5Orphans: 1,
+    }),
+  })
+
+  const first = await patrol.runOnce()
+  assert.equal(first.pushed, 'memory')
+  assert.match(deliveries[0].text, /G5 未绑定 1 条/)
+  patrol.stop()
+})
+
 check('runOnce: conflicts alert immediately with the shared quiet window (Slice BU)', async () => {
   const deliveries = []
   let current = new Date(2026, 10, 11, 10, 0, 0)

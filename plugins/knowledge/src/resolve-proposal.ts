@@ -345,3 +345,23 @@ export async function reconcileAgentRagConfirmedProposals(
     errors,
   }
 }
+
+/** docs/36 A.6: patrol / digest line for G5 reconcile (read-only summary). */
+export function formatAgentRagProposalReconcile(
+  result: AgentRagProposalReconcileResult,
+): string | null {
+  const lines: string[] = []
+  if (result.fixed > 0) {
+    lines.push(`G5 对账：已补写 ${result.fixed} 条 confirmed 提案到 agent-rag`)
+  }
+  const failed = result.stillOrphaned
+  if (failed > 0) {
+    lines.push(`G5 对账：仍有 ${failed} 条 confirmed 未绑定 fact_id（已重试 remember，需人工查日志）`)
+  }
+  if (result.errors.length > 0) {
+    const preview = result.errors.slice(0, 2).join('; ')
+    const more = result.errors.length > 2 ? ` 等 ${result.errors.length} 条` : ''
+    lines.push(`G5 对账错误：${preview}${more}`)
+  }
+  return lines.length === 0 ? null : lines.join('\n')
+}

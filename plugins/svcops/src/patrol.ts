@@ -212,10 +212,12 @@ function digestDraftOf(text: string): PatrolDraft {
   }
 }
 
-/** O2 (Slice BU): the memory owner renders the section; `conflicts` gates the alert. */
+/** O2 (Slice BU): the memory owner renders the section; severity fields gate alerts. */
 export interface MemoryHealthDigest {
   text: string
   conflicts: number
+  /** docs/36 A.6: confirmed proposals still missing agent-rag fact_id after reconcile. */
+  g5Orphans?: number
 }
 
 /** P7-6: trace metrics crossing thresholds; the composition root evaluates them. */
@@ -496,21 +498,27 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
       }
     }
 
-    // Only conflicts are severe enough for an immediate push; the rest waits
-    // for the daily digest. Same quiet window as the host alert.
-    if (memory !== null && memory.conflicts > 0) {
+    // Conflicts and G5 orphan proposals alert immediately; the rest waits for
+    // the daily digest. Same quiet window as the host alert.
+    const g5Orphans = memory?.g5Orphans ?? 0
+    const memoryAlerts = memory === null ? 0 : memory.conflicts + g5Orphans
+    if (memory !== null && memoryAlerts > 0) {
       const key = `patrol-memory:${target}`
       const last = lastAlertAt.get(key) ?? 0
       if (at.getTime() - last < quietMs) {
         options.logger?.info?.(`memory alert suppressed by the ${Math.round(quietMs / 60_000)}min quiet window`)
       } else {
+        const headline = [
+          memory.conflicts > 0 ? `冲突 ${memory.conflicts} 条` : null,
+          g5Orphans > 0 ? `G5 未绑定 ${g5Orphans} 条` : null,
+        ].filter((part) => part !== null).join(' · ')
         push({
-          text: `[事实体检] ${target} · 冲突 ${memory.conflicts} 条\n${memory.text}`,
+          text: `[事实体检] ${target} · ${headline}\n${memory.text}`,
           dedupeKey: `${key}:${Math.floor(at.getTime() / quietMs)}`,
           draft: {
             kind: 'alert',
             urgency: 'attention',
-            title: `[事实体检] ${target} · 冲突 ${memory.conflicts} 条`,
+            title: `[事实体检] ${target} · ${headline}`,
             facts: memory.text.split(/\r?\n/).filter((line) => line.trim() !== '').slice(0, 2),
             severity: 'warn',
           },

@@ -90,6 +90,7 @@ export type {
 export { PROPOSAL_TTL_DAYS, formatPendingProposals, proposalExpiry } from './proposals.js'
 export {
   createMemoryProposalPort,
+  formatAgentRagProposalReconcile,
   reconcileAgentRagConfirmedProposals,
   resolveMemoryProposal,
 } from './resolve-proposal.js'

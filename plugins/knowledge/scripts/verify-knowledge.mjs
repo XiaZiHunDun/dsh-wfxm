@@ -23,6 +23,7 @@ import {
   projectMemoryContext,
   registerMemoryTools,
   reconcileAgentRagConfirmedProposals,
+  formatAgentRagProposalReconcile,
   memoryDbPath,
   assembleTaskMemoryView,
   finalizeTaskMemoryContext,
@@ -1025,6 +1026,16 @@ await check('pending proposals survive a reopen and stay out of facts', () => {
   const facts = again.liveFacts({ subject: 'persisted' })
   again.close()
   return row?.status === 'pending' && facts.length === 0
+})
+
+await check('formatAgentRagProposalReconcile summarizes fixed, orphans, and errors', () => {
+  const quiet = formatAgentRagProposalReconcile({ scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] })
+  const fixed = formatAgentRagProposalReconcile({ scanned: 1, fixed: 1, stillOrphaned: 0, errors: [] })
+  const orphan = formatAgentRagProposalReconcile({ scanned: 2, fixed: 0, stillOrphaned: 2, errors: ['p1: gate'] })
+  return quiet === null
+    && fixed === 'G5 对账：已补写 1 条 confirmed 提案到 agent-rag'
+    && orphan?.includes('仍有 2 条')
+    && orphan?.includes('G5 对账错误')
 })
 
 await check('formatPendingProposals is quiet when empty and renders the reply hint', () => {
