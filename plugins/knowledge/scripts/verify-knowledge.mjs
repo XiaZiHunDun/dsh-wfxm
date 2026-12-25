@@ -1626,11 +1626,15 @@ await check('mem_health includes agent-rag corpus fields when provider=agent-rag
   const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
   const value = await agentTools.get('mem_health').execute({})
   local.close()
+  const tool = agentTools.get('mem_health')
+  const rendered = tool.output.render({}, value)
+  const text = rendered[0]?.text ?? ''
   return value.status === 'warn'
     && value.agentRagCorpus !== null
     && value.agentRagCorpus.localPreferenceSplit === 1
     && value.agentRagCorpus.proposalDrift === 0
     && value.agentRagCorpus.activeSlotConflictGroups === 0
+    && text.includes('0 slot conflict group(s)')
 })
 
 await check('checkAgentRagOpsHealth flags local split corpus and proposal fact_id drift', async () => {

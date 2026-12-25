@@ -534,10 +534,11 @@ function formatAgentRagCorpusLines(snapshot: AgentRagCorpusHealthSnapshot): stri
   if (snapshot.proposalDrift > 0) {
     parts.push(`${snapshot.proposalDrift} fact_id drift`)
   }
-  if (snapshot.activeSlotConflictGroups > 0) {
-    parts.push(`${snapshot.activeSlotConflictGroups} slot conflict group(s)`)
+  // Always surface slot count so task receipts can quote it (0 is omitted when >0-only).
+  parts.push(`${snapshot.activeSlotConflictGroups} slot conflict group(s)`)
+  if (parts.length === 1 && snapshot.activeSlotConflictGroups === 0) {
+    return 'agent-rag corpus: ok (0 slot conflict group(s))'
   }
-  if (parts.length === 0) return 'agent-rag corpus: ok'
   return `agent-rag corpus: ${parts.join('; ')}`
 }
 
