@@ -20,15 +20,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/checkout@v4
-        with:
-          repository: XiaZiHunDun/agent-rag
-          path: agent-rag
-
-      - name: Install agent-rag workspace
-        working-directory: agent-rag
-        run: pnpm install --frozen-lockfile
-
       - uses: pnpm/action-setup@v4
         with:
           version: 11.28.5
@@ -37,6 +28,15 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+
+      - uses: actions/checkout@v4
+        with:
+          repository: XiaZiHunDun/agent-rag
+          path: agent-rag
+
+      - name: Install agent-rag workspace
+        working-directory: agent-rag
+        run: pnpm install --frozen-lockfile
 
       - name: Validate version and tag
         shell: bash
