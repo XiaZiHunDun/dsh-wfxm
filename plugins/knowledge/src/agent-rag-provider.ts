@@ -92,6 +92,32 @@ function stringListOf(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string' && item !== '')
 }
 
+/** GET /v1/history — non-empty chain means the record id is known to agent-rag. */
+export function createAgentRagRecordProbe(
+  config: AgentRagMemoryConfig,
+  fetchImpl: typeof fetch = fetch,
+): (recordId: string) => Promise<boolean> {
+  return async (recordId: string) => {
+    const trimmed = recordId.trim()
+    if (trimmed === '') return false
+    try {
+      const search = new URLSearchParams({ ownerId: config.owner, id: trimmed })
+      const response = await fetchImpl(`${config.url}/v1/history?${search.toString()}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${config.token}` },
+        signal: AbortSignal.timeout(config.timeoutMs),
+      })
+      if (!response.ok) return false
+      const payload = (await response.json()) as unknown
+      if (typeof payload !== 'object' || payload === null) return false
+      const history = (payload as { history?: unknown }).history
+      return Array.isArray(history) && history.length > 0
+    } catch {
+      return false
+    }
+  }
+}
+
 export function createAgentRagProvider(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,

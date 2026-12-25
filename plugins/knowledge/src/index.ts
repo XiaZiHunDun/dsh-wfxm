@@ -175,7 +175,15 @@ export {
   turnLedgerKeyFromMsgId,
 } from './memory-turn-ledger.js'
 export type { WrapMemoryReadPortOptions } from './memory-assembler.js'
-export { createAgentRagProvider } from './agent-rag-provider.js'
+export {
+  createAgentRagProvider,
+  createAgentRagRecordProbe,
+} from './agent-rag-provider.js'
+export {
+  checkAgentRagOpsHealth,
+  formatAgentRagOpsHealth,
+} from './agent-rag-ops-health.js'
+export type { AgentRagOpsHealthReport } from './agent-rag-ops-health.js'
 export type { ContextBudget } from './budget.js'
 export { DEFAULT_CONTEXT_BUDGET, readContextBudget } from './budget.js'
 export type { FileSnippet, FileSnippetInput } from './file-ref.js'

@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkAgentRagOpsHealth, checkFacts, createAgentRagRecordProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagOpsHealth, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1777,6 +1777,9 @@ async function main() {
           memoryStore.expireProposals(to.toISOString())
           let reconcileHint = null
           let g5Orphans = 0
+          let agentRagSplit = 0
+          let agentRagDrift = 0
+          let agentRagOpsHint = null
           if (memoryProvider?.name === 'agent-rag') {
             try {
               const reconcile = await reconcileAgentRagConfirmedProposals({
@@ -1791,6 +1794,20 @@ async function main() {
               }
             } catch (error) {
               log('patrol:warn', `G5 reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+            try {
+              const ragConfig = readMemoryProviderConfig(process.env)
+              if (ragConfig.agentRag !== null) {
+                const ops = await checkAgentRagOpsHealth({
+                  store: memoryStore,
+                  recordExists: createAgentRagRecordProbe(ragConfig.agentRag),
+                })
+                agentRagOpsHint = formatAgentRagOpsHealth(ops)
+                agentRagSplit = ops.localSplitCount
+                agentRagDrift = ops.proposalDriftCount
+              }
+            } catch (error) {
+              log('patrol:warn', `agent-rag ops health failed: ${error instanceof Error ? error.message : String(error)}`)
             }
           }
           // docs/35 M5: prune expired session turns (30d retention) and preview
@@ -1813,14 +1830,21 @@ async function main() {
             }
           }
           const pending = memoryStore.listProposals({ status: 'pending', limit: 20 })
-          const sections = [formatFactHealth(report), formatPendingProposals(pending, to), reconcileHint, compactHint]
-            .filter((section) => section !== null)
+          const sections = [
+            formatFactHealth(report),
+            formatPendingProposals(pending, to),
+            agentRagOpsHint,
+            reconcileHint,
+            compactHint,
+          ].filter((section) => section !== null)
           return sections.length === 0
             ? null
             : {
               text: sections.join('\n'),
               conflicts: report.counts.conflict,
               ...g5Orphans === 0 ? {} : { g5Orphans },
+              ...agentRagSplit === 0 ? {} : { agentRagSplit },
+              ...agentRagDrift === 0 ? {} : { agentRagDrift },
             }
         },
         // Slice CD (G4): advisory only — derives from state already collected and

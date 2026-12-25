@@ -218,6 +218,10 @@ export interface MemoryHealthDigest {
   conflicts: number
   /** docs/36 A.6: confirmed proposals still missing agent-rag fact_id after reconcile. */
   g5Orphans?: number
+  /** Local live preference/convention when agent-rag is the corpus (docs/36 O2 P1). */
+  agentRagSplit?: number
+  /** Confirmed proposal fact_id with no agent-rag history chain. */
+  agentRagDrift?: number
 }
 
 /** P7-6: trace metrics crossing thresholds; the composition root evaluates them. */
@@ -501,7 +505,11 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
     // Conflicts and G5 orphan proposals alert immediately; the rest waits for
     // the daily digest. Same quiet window as the host alert.
     const g5Orphans = memory?.g5Orphans ?? 0
-    const memoryAlerts = memory === null ? 0 : memory.conflicts + g5Orphans
+    const agentRagSplit = memory?.agentRagSplit ?? 0
+    const agentRagDrift = memory?.agentRagDrift ?? 0
+    const memoryAlerts = memory === null
+      ? 0
+      : memory.conflicts + g5Orphans + agentRagSplit + agentRagDrift
     if (memory !== null && memoryAlerts > 0) {
       const key = `patrol-memory:${target}`
       const last = lastAlertAt.get(key) ?? 0
@@ -511,6 +519,8 @@ export function createInspectionPatrol(options: InspectionPatrolOptions): Inspec
         const headline = [
           memory.conflicts > 0 ? `冲突 ${memory.conflicts} 条` : null,
           g5Orphans > 0 ? `G5 未绑定 ${g5Orphans} 条` : null,
+          agentRagSplit > 0 ? `正本分裂 ${agentRagSplit} 条` : null,
+          agentRagDrift > 0 ? `提案漂移 ${agentRagDrift} 条` : null,
         ].filter((part) => part !== null).join(' · ')
         push({
           text: `[事实体检] ${target} · ${headline}\n${memory.text}`,

@@ -24,6 +24,9 @@ import {
   registerMemoryTools,
   reconcileAgentRagConfirmedProposals,
   formatAgentRagProposalReconcile,
+  checkAgentRagOpsHealth,
+  formatAgentRagOpsHealth,
+  createAgentRagRecordProbe,
   memoryDbPath,
   assembleTaskMemoryView,
   finalizeTaskMemoryContext,
@@ -1028,6 +1031,30 @@ await check('pending proposals survive a reopen and stay out of facts', () => {
   return row?.status === 'pending' && facts.length === 0
 })
 
+await check('createAgentRagRecordProbe uses GET /v1/history', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    calls.push({ url: String(url), method: init.method })
+  if (String(url).includes('id=rec-1')) {
+      return new Response(JSON.stringify({ history: [{ id: 'rec-1' }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ history: [] }), { status: 200 })
+  }
+  const probe = createAgentRagRecordProbe({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  const yes = await probe('rec-1')
+  const no = await probe('rec-2')
+  return yes === true && no === false
+    && calls.length === 2
+    && calls[0].method === 'GET'
+    && calls[0].url.includes('/v1/history')
+})
+
 await check('formatAgentRagProposalReconcile summarizes fixed, orphans, and errors', () => {
   const quiet = formatAgentRagProposalReconcile({ scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] })
   const fixed = formatAgentRagProposalReconcile({ scanned: 1, fixed: 1, stillOrphaned: 0, errors: [] })
@@ -1542,6 +1569,52 @@ await check('管家只读端口：全局 ∪ 本项目、带来源、只读且�
     && !scoped.some((fact) => fact.text.includes('beta-only'))
     && capped.length === DESK_MEMORY_LIMIT
     && Object.keys(port).join(',') === 'search'
+})
+
+await check('checkAgentRagOpsHealth flags local split corpus and proposal fact_id drift', async () => {
+  const local = createMemoryStore(join(dir, 'ops-health.sqlite'))
+  seedFact(local, {
+    subject: 'owner',
+    predicate: 'tone',
+    value: 'brief',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'package-manager',
+      value: 'pnpm',
+      kind: 'environment',
+      source: 'user-confirmed',
+      scope: 'project',
+      projectId: '22222222-2222-2222-2222-222222222222',
+      confidence: null,
+      evidence: {
+        probe: 'user-utterance',
+        value: 'use pnpm',
+        observedAt: now.toISOString(),
+        fingerprint: 'ops-health',
+      },
+    }, now).fact,
+    reason: 'test',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  local.resolveProposal(pending.id, 'confirmed', {
+    factId: 'rag-missing-1',
+    at: now.toISOString(),
+  })
+  const report = await checkAgentRagOpsHealth({
+    store: local,
+    recordExists: async (id) => id === 'rag-present-1',
+  })
+  const text = formatAgentRagOpsHealth(report)
+  local.close()
+  return report.localSplitCount === 1
+    && report.proposalDriftCount === 1
+    && text?.includes('preference')
+    && text?.includes('无记录')
 })
 
 await check('accept-path task context omits desk ledger facts from text but merges inject ids', async () => {
