@@ -64,13 +64,36 @@ const store = createTaskStore(dbPath)
 
 // ---- Slice CH (O1): expert column + directive parser -----------------------
 
+await check('v24: origin_msg_id is unique — duplicate create returns the existing task', () => {
+  const meta = new DatabaseConstructor(dbPath)
+  const row = meta
+    .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
+    .get()
+  meta.close()
+  assert.equal(row.version, 24)
+
+  const first = store.createTask({
+    intent: 'origin dedup first',
+    riskLevel: 'R1',
+    originMsgId: 'om-dedup-v24',
+  })
+  const second = store.createTask({
+    intent: 'origin dedup second',
+    riskLevel: 'R1',
+    originMsgId: 'om-dedup-v24',
+  })
+  return first.id === second.id
+    && second.intent === 'origin dedup first'
+    && store.getTask(first.id).originMsgId === 'om-dedup-v24'
+})
+
 await check('v15: tasks.expert migrates, persists and defaults to null', () => {
   const meta = new DatabaseConstructor(dbPath)
   const row = meta
     .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'tasks'")
     .get()
   meta.close()
-  assert.equal(row.version, 23)
+  assert.equal(row.version, 24)
 
   const explicit = store.createTask({ intent: '修 bug', riskLevel: 'R1', expert: 'dsh' })
   assert.equal(explicit.expert, 'dsh')
@@ -108,7 +131,7 @@ await check('v20: tasks.source_text persists the owner wording and defaults to n
     riskLevel: 'R1',
   })
   const plain = store.createTask({ intent: '看日志', riskLevel: 'R1' })
-  return row.version === 23
+  return row.version === 24
     && columns.includes('source_text')
     && task.sourceText === sourceWording
     && store.getTask(task.id).sourceText === sourceWording
@@ -225,7 +248,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && names.includes('resource_locks')
     && names.includes('task_usage_daily')
     && names.includes('suggestions')
-    && version.version === 23
+    && version.version === 24
     && ['input_tokens', 'output_tokens', 'cost_usd', 'approved_level', 'expert', 'suggestion_id', 'priority', 'source_text', 'scope_json', 'mode']
       .every((column) => columns.includes(column))
     && ['outcome', 'seq'].every((column) => receiptColumns.includes(column))
@@ -236,6 +259,7 @@ await check('migration creates the four base tables at v1 and the v2 additions',
     && !objects.includes('ux_receipts_round')
     && objects.includes('ix_tasks_claim')
     && objects.includes('ux_tasks_task_ref')
+    && objects.includes('ux_tasks_origin_msg_id')
     && objects.includes('ux_task_thread_live')
     && objects.includes('ux_thread_default_owner')
     && objects.includes('ix_task_threads_thread')
@@ -314,6 +338,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     DROP INDEX ix_suggestions_status;
     DROP INDEX ix_suggestions_day;
     DROP TABLE suggestions;
+    DROP INDEX IF EXISTS ux_tasks_origin_msg_id;
     DROP INDEX ux_tasks_task_ref;
     ALTER TABLE tasks DROP COLUMN task_ref;
     ALTER TABLE tasks DROP COLUMN origin_msg_id;
@@ -368,7 +393,7 @@ await check('a v1 database upgrades in place to v3 without rebuilding old tables
     && keptTask.taskRef === null
     && fresh.taskRef !== null
     && fresh.taskRef.length === 10
-    && version.version === 23
+    && version.version === 24
     && keptTask.isolation === 'serial'
     && fresh.isolation === 'serial'
     && fresh.worktreePath === null

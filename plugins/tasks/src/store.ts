@@ -930,7 +930,12 @@ function localDay(at: Date): string {
   return `${at.getFullYear()}-${month}-${day}`
 }
 
-function isUniqueViolation(error: unknown): boolean {  return error instanceof Error && /UNIQUE constraint failed/.test(error.message)
+function isUniqueViolation(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/.test(error.message)
+}
+
+function isOriginMsgIdUniqueViolation(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed: (?:tasks\.)?origin_msg_id/.test(error.message)
 }
 
 function migrate(db: Database): void {
@@ -1040,6 +1045,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL)
   `)
   const selectTask = db.prepare('SELECT * FROM tasks WHERE id = ?')
+  const selectTaskByOriginMsgId = db.prepare(
+    'SELECT * FROM tasks WHERE origin_msg_id = ? ORDER BY created_at ASC, rowid ASC LIMIT 1',
+  )
   // Slice BX: a front-desk draft is created `waiting_approval` with
   // `plan.frontDeskDraft`; adopting it is the only way it becomes queueable.
   const adoptTaskStmt = db.prepare(`
@@ -2139,6 +2147,10 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
           }).immediate()
           inserted = true
         } catch (error) {
+          if (isOriginMsgIdUniqueViolation(error) && task.originMsgId !== null) {
+            const existing = selectTaskByOriginMsgId.get(task.originMsgId) as TaskRow | undefined
+            if (existing !== undefined) return toTask(existing)
+          }
           if (!isUniqueViolation(error) || attempt === 3) throw error
         }
       }

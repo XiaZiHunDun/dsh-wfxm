@@ -236,10 +236,10 @@ check('runMigrations reports applied once, then verified on the next open', () =
   const first = runMigrations(db, { module: 'tasks', dir: TASKS_DIR })
   const second = runMigrations(db, { module: 'tasks', dir: TASKS_DIR })
   db.close()
-  return first.applied.length === 23
+  return first.applied.length === 24
     && first.verified === 0
     && second.applied.length === 0
-    && second.verified === 23
+    && second.verified === 24
 })
 
 check('editing an applied SQL file refuses to start', () => {
@@ -269,9 +269,9 @@ check('a missing file for an applied version refuses to start', () => {
   const db = new DatabaseConstructor(path)
   runMigrations(db, { module: 'tasks', dir })
   db.close()
-  // Remove the newest file: the remaining 1..22 stay contiguous, so the
-  // failure has to come from "applied version 23 has no file".
-  rmSync(join(dir, '023_task_needs_review.sql'))
+  // Remove the newest file: the remaining 1..23 stay contiguous, so the
+  // failure has to come from "applied version 24 has no file".
+  rmSync(join(dir, '024_origin_msg_id_unique.sql'))
   const reopened = new DatabaseConstructor(path)
   try {
     assert.throws(
