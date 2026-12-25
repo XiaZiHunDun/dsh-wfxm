@@ -126,8 +126,8 @@ check('L0: approvalLayer 只允许 task/tool/merge 且只出现在 T 行', () =>
 // 直答，改判 A（T 86 → 80、A 44 → 50，总覆盖不变）。
 // S-AW: `im_send` 上线后 L23/L79 由 P 翻 T；S-AX 起审批层归任务层
 // （规则层升 R3 + `im_sent`，工具层只做一次放行），语料 approvalLayer = 'task'。
-check('L0: 分布为 A=50 / T=82 / P=17 / X=1', () => tiers.A === 50
-  && tiers.T === 82 && tiers.P === 17 && tiers.X === 1)
+check('L0: 分布为 A=52 / T=80 / P=17 / X=1', () => tiers.A === 52
+  && tiers.T === 80 && tiers.P === 17 && tiers.X === 1)
 
 console.log(`      tiers ${JSON.stringify(tiers)}`)
 
@@ -328,6 +328,9 @@ async function run(row) {
   const budgets = makeBudgets()
   const health = makeHealth()
   const mailRules = makeMailRules()
+  const memoryExplicitCapture = {
+    rememberFromChat: async () => ({ action: 'written', reason: 'explicit-declaration' }),
+  }
   const foreground = createOrchestratorForeground({
     tasks,
     decide: async () => canned(row),
@@ -337,6 +340,7 @@ async function run(row) {
     budgets: budgets.port,
     health: health.port,
     mailRules: mailRules.port,
+    memoryExplicitCapture,
     now: () => NOW,
   })
   const outcome = await foreground({

@@ -75,7 +75,13 @@
     { "id": "L71", "domain": "life/booking", "tier": "P", "capability": "places.booking", "input": "帮我安排保洁上门，周三下午有空。" },
     { "id": "L72", "domain": "life/home", "tier": "A", "input": "冰箱里有什么快过期？建议今晚做什么菜。" },
     { "id": "L73", "domain": "life/travel", "tier": "P", "capability": "travel.plan", "input": "帮我规划周末两日杭州行程，不要太赶。" },
-    { "id": "L74", "domain": "life/social", "tier": "T", "input": "帮我记住朋友小王的生日，提前3天提醒我。" },
+    {
+      "id": "L74",
+      "domain": "life/social",
+      "tier": "A",
+      "input": "帮我记住朋友小王的生日，提前3天提醒我。",
+      "expect": { "action": "reply", "note": "desk:memory-explicit-remember" }
+    },
     { "id": "L75", "domain": "life/shopping", "tier": "P", "capability": "shopping.search", "input": "给小王挑个生日礼物，预算300，喜欢摄影。" },
     { "id": "L76", "domain": "life/geo", "tier": "P", "capability": "places.search", "input": "帮我找今晚附近评分高的电影。" },
     { "id": "L77", "domain": "life/geo", "tier": "P", "capability": "places.search", "input": "周末想和家人吃饭，推荐3家适合老人孩子的餐厅。" },
@@ -146,7 +152,13 @@
     { "id": "D141", "domain": "dev/docs", "tier": "A", "input": "给非技术干系人写一段项目进度说明。" },
     { "id": "D142", "domain": "dev/security", "tier": "T", "input": "审查这个脚本会不会把源码或密钥发到外部服务。" },
 
-    { "id": "G143", "domain": "general/memory", "tier": "T", "input": "记住项目规范：分支命名、测试命令、代码风格。" },
+    {
+      "id": "G143",
+      "domain": "general/memory",
+      "tier": "A",
+      "input": "记住项目规范：分支命名、测试命令、代码风格。",
+      "expect": { "action": "reply", "note": "desk:memory-explicit-remember" }
+    },
     { "id": "G144", "domain": "general/memory", "tier": "T", "input": "跨会话记住上次讨论的bug上下文，但不要泄露敏感信息。" },
     { "id": "G145", "domain": "general/clarify", "tier": "A", "input": "需求冲突时先澄清，不要擅自选一个。", "expect": { "action": "reply", "note": "decision:ask" } },
     { "id": "G146", "domain": "general/permission", "tier": "A", "input": "执行删除、迁移、部署、发消息、付款前必须让我确认。" },
