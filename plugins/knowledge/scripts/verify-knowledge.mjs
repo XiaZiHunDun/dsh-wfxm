@@ -24,6 +24,11 @@ import {
   registerMemoryTools,
   reconcileAgentRagConfirmedProposals,
   memoryDbPath,
+  assembleTaskMemoryView,
+  finalizeTaskMemoryContext,
+  resolveDeskRecordIdsForTask,
+  wrapMemoryReadPortWithLedger,
+  takePendingDeskMemoryRecordIds,
 } from '../lib/index.js'
 // Cross-module acceptance only: the real port must satisfy ①'s resolver (11 §5.3.1).
 import { resolveProject } from '@dsh-wfxm/gateway'
@@ -551,6 +556,22 @@ await check('memory_turn_ledger stores and resolves desk record ids by msg key',
   const ids = s.getTurnLedger('msg:inbound-1')
   s.close()
   return ids !== null && ids.length === 2 && ids[0] === 'rec-a' && ids[1] === 'rec-b'
+})
+
+await check('resolveDeskRecordIdsForTask prefers in-process pending over sqlite ledger', () => {
+  const s = createMemoryStore(join(dir, 'resolve-pending.sqlite'))
+  s.upsertTurnLedger('msg:om-pending', ['sqlite-only'], now.toISOString())
+  const ids = resolveDeskRecordIdsForTask(s, 'om-pending', ['pending-desk'])
+  s.close()
+  return ids.length === 1 && ids[0] === 'pending-desk'
+})
+
+await check('resolveDeskRecordIdsForTask loads turn ledger when pending buffer empty', () => {
+  const s = createMemoryStore(join(dir, 'resolve-sqlite.sqlite'))
+  s.upsertTurnLedger('msg:inbound-2', ['rec-x'], now.toISOString())
+  const ids = resolveDeskRecordIdsForTask(s, 'inbound-2', [])
+  s.close()
+  return ids.length === 1 && ids[0] === 'rec-x'
 })
 
 await check('reconcile retries confirmed agent-rag proposals missing fact_id', async () => {
@@ -1510,6 +1531,49 @@ await check('管家只读端口：全局 ∪ 本项目、带来源、只读且�
     && !scoped.some((fact) => fact.text.includes('beta-only'))
     && capped.length === DESK_MEMORY_LIMIT
     && Object.keys(port).join(',') === 'search'
+})
+
+await check('accept-path task context omits desk ledger facts from text but merges inject ids', async () => {
+  const s = createMemoryStore(join(dir, 'accept-dedup.sqlite'))
+  const keep = seedFact(s, {
+    subject: 'owner',
+    predicate: 'style',
+    value: 'concise',
+    kind: 'preference',
+    source: 'user-confirmed',
+  })
+  const drop = seedFact(s, {
+    subject: 'host',
+    predicate: 'os',
+    value: 'linux',
+    kind: 'environment',
+    source: 'observed',
+    scope: 'global',
+    evidence: { probe: 'os', value: 'linux' },
+  })
+  const msgId = 'om-accept-dedup-1'
+  const ledgerPort = wrapMemoryReadPortWithLedger({
+    search() {
+      return [{ text: 'linux env', source: `fact:${drop.id.slice(0, 8)}`, recordId: drop.id }]
+    },
+  }, { persistTurnLedger: s })
+  await ledgerPort.search('env', null, { ledgerKey: `msg:${msgId}` })
+  takePendingDeskMemoryRecordIds()
+  const deskIds = resolveDeskRecordIdsForTask(s, msgId, [])
+  const provider = createLocalMemoryProvider({ store: s })
+  const block = await assembleTaskMemoryView(provider, {
+    goal: '整理日报',
+    projectId: null,
+    omitRecordIds: deskIds,
+  })
+  const finalized = finalizeTaskMemoryContext(block, deskIds)
+  s.close()
+  return deskIds.length === 1 && deskIds[0] === drop.id
+    && block.recordIds.length === 1 && block.recordIds[0] === keep.id
+    && block.text.includes('concise')
+    && !block.text.includes('linux')
+    && finalized !== null
+    && finalized.recordIds.join(',') === `${drop.id},${keep.id}`
 })
 
 await check('local provider context omits desk ledger ids from text and recordIds', async () => {
