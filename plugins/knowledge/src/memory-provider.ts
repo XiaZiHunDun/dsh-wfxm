@@ -172,10 +172,32 @@ export interface MemoryForgetResult {
   reason: string
 }
 
+export interface MemoryButlerSlice {
+  recordId: string
+  kind: string
+  scope: MemoryScope
+  title: string
+  text: string
+}
+
+export interface MemoryButlerAssembleInput {
+  query: string
+  projectId?: string | null
+  maxChars?: number
+  maxRecords?: number
+}
+
+export interface MemoryButlerAssembleResult {
+  slices: readonly MemoryButlerSlice[]
+  degraded: boolean
+}
+
 export interface MemoryProvider {
   readonly name: MemoryProviderName
   context(input?: MemoryContextInput): Promise<MemoryContextBlock>
   recall(input: MemoryRecallInput): Promise<MemoryHit[]>
+  /** Butler short view (docs/36 §10.2); optional so older/local providers can fall back to recall. */
+  assembleButler?(input: MemoryButlerAssembleInput): Promise<MemoryButlerAssembleResult>
   remember(input: MemoryRememberInput): Promise<MemoryRememberResult>
   feedback(input: MemoryFeedbackInput): Promise<MemoryFeedbackResult>
   health(): Promise<MemoryProviderHealth>
@@ -449,6 +471,9 @@ function sessionFallbackViews(
   return out
 }
 
+/** Butler short view budget (docs/36 §4.2 / §10.2). */
+export const BUTLER_MEMORY_MAX_CHARS = 800
+
 /**
  * docs/35 M2 + Step 3: adapt the async `MemoryProvider` to the foreground read
  * port so `agent-rag` recall reaches the desk, with optional `session_turns`
@@ -464,38 +489,69 @@ export function createProviderMemoryReadPort(
     async search(query, projectId) {
       const text = typeof query === 'string' ? query : ''
       if (text.trim() === '') return []
-      const recallOne = async (pid: string | null) => {
+      const withTimeout = async <T>(promise: Promise<T>, label: string): Promise<T> => {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
           return await Promise.race([
-            provider.recall({ text, projectId: pid, limit: DESK_MEMORY_LIMIT }),
+            promise,
             new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(() => reject(new Error(`memory recall timed out after ${timeoutMs}ms`)), timeoutMs)
+              timer = setTimeout(() => reject(new Error(`memory ${label} timed out after ${timeoutMs}ms`)), timeoutMs)
             }),
           ])
         } finally {
           if (timer !== undefined) clearTimeout(timer)
         }
       }
-      let hits
-      if (projectId) {
-        const [projectHits, userHits] = await Promise.all([recallOne(projectId), recallOne(null)])
-        const seen = new Set<string>()
-        hits = []
-        for (const hit of [...projectHits, ...userHits]) {
-          if (seen.has(hit.id)) continue
-          seen.add(hit.id)
-          hits.push(hit)
+      const recallViews = async (): Promise<DeskMemoryView[]> => {
+        const recallOne = (pid: string | null) =>
+          withTimeout(provider.recall({ text, projectId: pid, limit: DESK_MEMORY_LIMIT }), 'recall')
+        let hits
+        if (projectId) {
+          const [projectHits, userHits] = await Promise.all([recallOne(projectId), recallOne(null)])
+          const seen = new Set<string>()
+          hits = []
+          for (const hit of [...projectHits, ...userHits]) {
+            if (seen.has(hit.id)) continue
+            seen.add(hit.id)
+            hits.push(hit)
+          }
+          hits = hits.slice(0, DESK_MEMORY_LIMIT)
+        } else {
+          hits = await recallOne(null)
         }
-        hits = hits.slice(0, DESK_MEMORY_LIMIT)
-      } else {
-        hits = await recallOne(null)
+        return hits.map((hit) => ({
+          text: `${hit.title} = ${hit.text}`,
+          source: `${hit.kind}:${hit.id.slice(0, 8)}`,
+          recordId: hit.id,
+        }))
       }
-      const views: DeskMemoryView[] = hits.map((hit) => ({
-        text: `${hit.title} = ${hit.text}`,
-        source: `${hit.kind}:${hit.id.slice(0, 8)}`,
-        recordId: hit.id,
-      }))
+      let views: DeskMemoryView[]
+      if (typeof provider.assembleButler === 'function') {
+        try {
+          const assembled = await withTimeout(
+            provider.assembleButler({
+              query: text,
+              projectId,
+              maxChars: BUTLER_MEMORY_MAX_CHARS,
+              maxRecords: DESK_MEMORY_LIMIT,
+            }),
+            'assembleButler',
+          )
+          views = assembled.slices.slice(0, DESK_MEMORY_LIMIT).map((slice) => ({
+            text: `${slice.title} = ${slice.text}`,
+            source: `${slice.kind}:${slice.recordId.slice(0, 8)}`,
+            recordId: slice.recordId,
+          }))
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          // Keep availability when the service predates the endpoint; a timeout
+          // must still surface as a timeout (AR13), not a second slow call.
+          if (message.includes('timed out')) throw error
+          views = await recallViews()
+        }
+      } else {
+        views = await recallViews()
+      }
       const room = Math.min(2, DESK_MEMORY_LIMIT - views.length)
       if (room > 0 && sessionStore !== null) {
         views.push(...sessionFallbackViews(sessionStore, text, projectId, room))

@@ -119,7 +119,7 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('capability_proposals')
     && names.includes('memory_turn_ledger')
     && names.includes('schema_migrations')
-    && version.version === 10
+    && version.version === 11
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -438,6 +438,51 @@ await check('registers sixteen tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_forget === 'R1'
     && MEMORY_TOOL_RISK.file_ref === 'R0'
     && MEMORY_TOOL_RISK.session_search === 'R0'
+})
+
+await check('local mem_remember stores project convention/decision kinds', async () => {
+  const local = createMemoryStore(join(dir, 'conv-local.sqlite'))
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now })
+  const localTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+  const convention = await localTools.get('mem_remember').execute({
+    subject: 'project',
+    predicate: 'test-command',
+    value: 'pnpm test',
+    kind: 'convention',
+    source: 'user-confirmed',
+    scope: 'project',
+    projectId: projId,
+  })
+  const decision = await localTools.get('mem_remember').execute({
+    subject: 'project',
+    predicate: 'storage',
+    value: 'sqlite',
+    kind: 'decision',
+    source: 'user-confirmed',
+    scope: 'project',
+    projectId: projId,
+  })
+  let rejectedGlobal = false
+  try {
+    await localTools.get('mem_remember').execute({
+      subject: 'project',
+      predicate: 'test-command',
+      value: 'pnpm test',
+      kind: 'convention',
+      source: 'user-confirmed',
+    })
+  } catch (error) {
+    rejectedGlobal = error instanceof MemoryError && /project-scoped/.test(error.message)
+  }
+  const live = local.liveFacts({ scope: 'project', projectId: projId })
+  local.close()
+  return convention.written === true
+    && decision.written === true
+    && live.some((fact) => fact.kind === 'convention' && fact.value === 'pnpm test')
+    && live.some((fact) => fact.kind === 'decision' && fact.value === 'sqlite')
+    && rejectedGlobal
 })
 
 await check('local mem_remember accepts kind=preference (dsh owns it without agent-rag)', async () => {
@@ -1565,7 +1610,7 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 10
+  return version.version === 11
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
     && upgraded?.verifyCmd === null
@@ -2040,6 +2085,167 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
     && calls[1].body.limit === 3
     && adopted?.body.surface === 'inject'
     && ignored !== undefined
+})
+
+await check('agent-rag provider maps assembleButler over HTTP', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) })
+    return new Response(JSON.stringify({
+      slices: [
+        { recordId: 'pref-1', kind: 'preference', scope: 'user', title: '回复风格', text: '简洁' },
+        { recordId: 'conv-1', kind: 'convention', scope: 'project', title: '发布', text: '跑 verify-docs' },
+      ],
+      degraded: false,
+    }), { status: 200 })
+  }
+  const provider = createAgentRagProvider({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 800,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  const result = await provider.assembleButler({
+    query: '发布',
+    projectId: 'prj',
+    maxChars: 800,
+    maxRecords: 5,
+  })
+  return calls.length === 1
+    && calls[0].url.endsWith('/v1/assemble/butler')
+    && calls[0].body.ownerId === 'owner-1'
+    && calls[0].body.projectId === 'prj'
+    && calls[0].body.query === '发布'
+    && calls[0].body.limits.maxChars === 800
+    && calls[0].body.limits.maxRecords === 5
+    && result.slices.length === 2
+    && result.slices[1].kind === 'convention'
+    && result.slices[1].recordId === 'conv-1'
+    && result.degraded === false
+})
+
+await check('agent-rag mem_remember writes convention/decision as project kinds', async () => {
+  const local = createMemoryStore(join(dir, 'conv-decision-agent.sqlite'))
+  const remembered = []
+  const provider = {
+    ...stubAgentProvider,
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: `rag-${input.kind}-1`, reason: 'stub' }
+    },
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = '77777777-7777-7777-7777-777777777777'
+  const conv = await agentTools.get('mem_remember').execute({
+    subject: 'project',
+    predicate: 'test-command',
+    value: 'pnpm test',
+    kind: 'convention',
+    source: 'user-confirmed',
+    scope: 'project',
+    projectId: projId,
+  })
+  const dec = await agentTools.get('mem_remember').execute({
+    subject: 'project',
+    predicate: 'storage',
+    value: 'sqlite',
+    kind: 'decision',
+    source: 'user-confirmed',
+    scope: 'project',
+    projectId: projId,
+  })
+  const factsLeft = local.liveFacts({ scope: 'project', projectId: projId })
+  local.close()
+  return conv.written === true && conv.factId === 'rag-convention-1'
+    && dec.written === true && dec.factId === 'rag-decision-1'
+    && remembered.length === 2
+    && remembered[0].kind === 'convention'
+    && remembered[0].scope === 'project'
+    && remembered[0].projectId === projId
+    && remembered[1].kind === 'decision'
+    && factsLeft.length === 0
+})
+
+await check('agent-rag mem_resolve confirm writes convention/decision proposal kinds', async () => {
+  const local = createMemoryStore(join(dir, 'conv-direct-resolve.sqlite'))
+  const remembered = []
+  const provider = {
+    ...stubAgentProvider,
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: `rag-${input.kind}`, reason: 'stub' }
+    },
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = '99999999-9999-9999-9999-999999999999'
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'test-command',
+      value: 'pnpm test',
+      kind: 'convention',
+      source: 'observed',
+      scope: 'project',
+      projectId: projId,
+    }, now).fact,
+    reason: 'test convention proposal',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const value = await agentTools.get('mem_resolve').execute({ id: pending.id, decision: 'confirm' })
+  local.close()
+  return value.resolved === true
+    && value.status === 'confirmed'
+    && remembered.length === 1
+    && remembered[0].kind === 'convention'
+    && remembered[0].scope === 'project'
+    && remembered[0].projectId === projId
+})
+
+await check('mem_propose checks agent-rag live corpus for duplicate, conflict and multi-active', async () => {
+  const local = createMemoryStore(join(dir, 'propose-agent-live.sqlite'))
+  const projId = '88888888-8888-8888-8888-888888888888'
+  let hits = [
+    { id: 'rag-1', scope: 'project', kind: 'convention', title: 'project.test-command', text: 'pnpm test' },
+  ]
+  const provider = {
+    ...stubAgentProvider,
+    recall: async (input) => input.text === '' ? hits : [],
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, { store: local, probe: createPathProbe(), now: () => now, provider })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const base = {
+    subject: 'project',
+    predicate: 'test-command',
+    kind: 'convention',
+    source: 'observed',
+    reason: 'task observed',
+    scope: 'project',
+    projectId: projId,
+  }
+  const duplicate = await agentTools.get('mem_propose').execute({ ...base, value: 'pnpm test' })
+  const conflict = await agentTools.get('mem_propose').execute({ ...base, value: 'npm test' })
+  hits = [
+    { id: 'rag-a', scope: 'project', kind: 'convention', title: 'project.test-command', text: 'pnpm test' },
+    { id: 'rag-b', scope: 'project', kind: 'convention', title: 'project.test-command', text: 'npm test' },
+  ]
+  const multi = await agentTools.get('mem_propose').execute({ ...base, value: 'yarn test' })
+  const proposals = local.listProposals({ status: 'pending' })
+  local.close()
+  return duplicate.status === 'duplicate'
+    && duplicate.existingFactId === 'rag-1'
+    && conflict.status === 'conflict'
+    && conflict.supersedes === 'rag-1'
+    && multi.status === 'conflict'
+    && /2 live values/.test(multi.reason)
+    && proposals.length === 1
+    && proposals[0].kind === 'convention'
 })
 
 await check('agent-rag remember revises the existing same-slot record', async () => {

@@ -81,11 +81,11 @@ export const MEMORY_TOOL_PORT = 'Memory'
  * 环境事实；在工具边界直接拒绝并给出替代路径，避免同一个偏好出现两个写者。
  */
 const PREFERENCE_OWNER_MESSAGE =
-  'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment facts only.'
+  'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment/convention/decision facts only.'
 
 /** docs/36 §4.2 L3：任务层不得直写 preference（宿主 S1 / 会话投影 / G5 confirm 除外）。 */
 const TASK_PREFERENCE_WRITE_MESSAGE =
-  'kind=preference cannot be written from a task (mem_remember). Record it in owner chat (S1), session report, or confirm a G5 proposal with mem_resolve; use mem_remember only for probe-verified environment facts.'
+  'kind=preference cannot be written from a task (mem_remember). Record it in owner chat (S1), session report, or confirm a G5 proposal with mem_resolve; use mem_remember for probe-verified environment facts or project convention/decision.'
 
 /** dsh owns preferences only in the default `local` deployment (Slice BR). */
 function assertDshFactKind(kind: FactKind, provider: MemoryProviderName = 'local'): void {
@@ -628,12 +628,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   register(defineTool({
     name: 'mem_remember',
-    description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=preference is allowed only in local provider mode; with agent-rag active tasks must not write preferences here (use owner chat / mem_resolve on a proposal instead). Pass `supersedes` to replace an existing fact; rows are never deleted.',
+    description: 'Write one memory when the owner explicitly says "记住 X" / "remember X". For a fact you merely inferred or observed, use mem_propose instead so the owner can confirm. kind=environment needs evidence and is checked by a read-only probe first: agreement writes, contradiction is rejected (old value kept), an unavailable probe writes with verification=unverified. kind=convention / decision record project-scoped knowledge and require scope=project with projectId. kind=preference is allowed only in local provider mode; with agent-rag active tasks must not write preferences here (use owner chat / mem_resolve on a proposal instead). Pass `supersedes` to replace an existing fact; rows are never deleted.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The asserted value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference = local provider only (agent-rag rejects task writes).' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference', 'convention', 'decision'], description: 'environment = probe-verifiable; convention/decision = project-scoped knowledge; preference = local provider only (agent-rag rejects task writes).' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
       projectId: { type: 'string', description: 'Required when scope=project.' },
@@ -744,6 +744,32 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         }
       }
 
+      if (
+        (kind === 'convention' || kind === 'decision')
+        && providerName === 'agent-rag'
+        && 'remember' in provider
+        && typeof provider.remember === 'function'
+        && verifiedFact.scope === 'project'
+        && verifiedFact.projectId !== null
+      ) {
+        const stored = await provider.remember({
+          scope: 'project',
+          projectId: verifiedFact.projectId,
+          kind,
+          title: `${verifiedFact.subject}.${verifiedFact.predicate}`,
+          text: verifiedFact.value,
+          ...(verifiedFact.confidence === null ? {} : { confidence: verifiedFact.confidence }),
+        })
+        return {
+          written: stored.written,
+          decision: stored.written ? 'allow' : 'reject',
+          reason: stored.reason,
+          factId: stored.recordId,
+          superseded: false,
+          redactions: prepared.redactions.length,
+        }
+      }
+
       const stored = deps.store.insertFact(verifiedFact)
       const superseded = args.supersedes === undefined
         ? false
@@ -825,12 +851,12 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
 
   register(defineTool({
     name: 'mem_propose',
-    description: 'Propose one fact for the owner to confirm (G5 memory maintenance). Use this for inferred or observed facts the owner has not explicitly asked to store; when the owner already said "记住 X", write it with mem_remember instead. Nothing is written now: tell the owner the proposal id, and when they answer "记住 <id>"/"不记 <id>" call mem_resolve. An identical live fact returns duplicate; a different live value returns conflict and will supersede on confirm; two or more different live values must be cleaned up first.',
+    description: 'Propose one fact for the owner to confirm (G5 memory maintenance). Use this for inferred or observed facts the owner has not explicitly asked to store; when the owner already said "记住 X", write it with mem_remember instead. Nothing is written now: tell the owner the proposal id, and when they answer "记住 <id>"/"不记 <id>" call mem_resolve. kind=convention / decision record project-scoped knowledge and require scope=project with projectId. With agent-rag active, duplicate/conflict checks read the agent-rag corpus. An identical live fact returns duplicate; a different live value returns conflict and will supersede on confirm; two or more different live values must be cleaned up first.',
     parameters: {
       subject: { type: 'string', required: true, description: 'What the fact is about, e.g. "dsh-wfxm".' },
       predicate: { type: 'string', required: true, description: 'The attribute, e.g. "package-manager" / "path".' },
       value: { type: 'string', required: true, description: 'The proposed value.' },
-      kind: { type: 'string', required: true, enum: ['environment', 'preference'], description: 'environment = probe-verifiable; preference is owned by agent-rag when that provider is active, and stored locally otherwise.' },
+      kind: { type: 'string', required: true, enum: ['environment', 'preference', 'convention', 'decision'], description: 'environment = probe-verifiable; convention/decision = project-scoped knowledge; preference is owned by agent-rag when that provider is active, and stored locally otherwise.' },
       source: { type: 'string', required: true, enum: ['user-confirmed', 'observed', 'inferred', 'summary'], description: 'Provenance. inferred requires confidence.' },
       reason: { type: 'string', required: true, description: 'Why this is worth remembering, shown to the owner.' },
       scope: { type: 'string', enum: ['project', 'global'], description: 'Defaults to global.' },
@@ -877,12 +903,34 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       const fact = prepared.fact
 
       // 整理策略 1/3：同键的活事实先查，同值不再重复提案。
-      const live = deps.store.liveFacts({
+      const liveLocal = deps.store.liveFacts({
         scope: fact.scope,
         ...fact.projectId === null ? {} : { projectId: fact.projectId },
         subject: fact.subject,
         predicate: fact.predicate,
       })
+      let live: ReadonlyArray<{ id: string; value: string }> = liveLocal
+      if (providerName === 'agent-rag' && typeof provider.recall === 'function') {
+        try {
+          const expectedScope = fact.scope === 'project' ? 'project' : 'user'
+          const expectedTitle = `${fact.subject}.${fact.predicate}`.trim().toLowerCase()
+          const hits = await provider.recall({
+            text: '',
+            projectId: fact.scope === 'project' ? fact.projectId : null,
+            limit: 50,
+          })
+          live = hits
+            .filter((hit) =>
+              hit.scope === expectedScope
+              && hit.kind === fact.kind
+              && hit.title.trim().toLowerCase() === expectedTitle)
+            .map((hit) => ({ id: hit.id, value: hit.text }))
+        } catch {
+          // Best-effort: an unavailable corpus must not block filing a proposal;
+          // confirmation still re-checks via the slot write path.
+          live = liveLocal
+        }
+      }
       const identical = live.find((row) => row.value === fact.value)
       if (identical !== undefined) {
         return {
@@ -914,6 +962,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
       const sameKeyValue = (proposal: MemoryProposal): boolean =>
         proposal.scope === fact.scope
         && proposal.projectId === fact.projectId
+        && proposal.kind === fact.kind
         && proposal.subject === fact.subject
         && proposal.predicate === fact.predicate
         && proposal.value === fact.value

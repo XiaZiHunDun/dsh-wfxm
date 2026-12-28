@@ -24,6 +24,8 @@ import type {
   MemoryHit,
   MemoryProvider,
   MemoryProviderHealth,
+  MemoryButlerAssembleResult,
+  MemoryButlerSlice,
   MemoryRecallInput,
   MemoryRememberInput,
   MemoryRememberResult,
@@ -256,6 +258,34 @@ export function createAgentRagProvider(
         ...input.limit === undefined ? {} : { limit: input.limit },
       })
       return hitsOf(payload.hits)
+    },
+
+    async assembleButler(input): Promise<MemoryButlerAssembleResult> {
+      const limits: Record<string, number> = {}
+      if (input.maxChars !== undefined) limits.maxChars = input.maxChars
+      if (input.maxRecords !== undefined) limits.maxRecords = input.maxRecords
+      const payload = await call('/v1/assemble/butler', {
+        ...input.projectId === null || input.projectId === undefined || input.projectId === ''
+          ? {}
+          : { projectId: input.projectId },
+        query: input.query,
+        ...Object.keys(limits).length === 0 ? {} : { limits },
+      })
+      const rawSlices = Array.isArray(payload.slices) ? payload.slices : []
+      const slices: MemoryButlerSlice[] = []
+      for (const raw of rawSlices) {
+        if (typeof raw !== 'object' || raw === null) continue
+        const item = raw as Record<string, unknown>
+        if (typeof item.recordId !== 'string' || item.recordId === '') continue
+        slices.push({
+          recordId: item.recordId,
+          kind: typeof item.kind === 'string' ? item.kind : 'note',
+          scope: item.scope === 'project' ? 'project' : 'user',
+          title: typeof item.title === 'string' ? item.title : '',
+          text: typeof item.text === 'string' ? item.text : '',
+        })
+      }
+      return { slices, degraded: payload.degraded === true }
     },
 
     async remember(input: MemoryRememberInput): Promise<MemoryRememberResult> {

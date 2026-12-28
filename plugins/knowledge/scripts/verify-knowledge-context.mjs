@@ -290,6 +290,38 @@ await check('provider memory read port adapts async agent-rag recall with timeou
     && timeoutMessage.includes('timed out')
 })
 
+await check('provider read port prefers assembleButler and falls back to recall on failure', async () => {
+  const provider = {
+    name: 'agent-rag',
+    async assembleButler() {
+      return {
+        slices: [
+          { recordId: 'pref-00000001', kind: 'preference', scope: 'user', title: '回复风格', text: '简洁' },
+          { recordId: 'conv-00000002', kind: 'convention', scope: 'project', title: '发布', text: '跑 verify-docs' },
+        ],
+        degraded: false,
+      }
+    },
+    async recall() { throw new Error('should not call recall') },
+  }
+  const views = await createProviderMemoryReadPort(provider).search('发布', 'proj-1')
+  const fallback = {
+    ...provider,
+    async assembleButler() { throw new Error('agent-rag /v1/assemble/butler failed: HTTP 404') },
+    async recall() {
+      return [{ id: 'r1-00000001', scope: 'user', kind: 'preference', title: 't', text: 'v' }]
+    },
+  }
+  const fallbackViews = await createProviderMemoryReadPort(fallback).search('q', null)
+  return views.length === 2
+    && views[0].recordId === 'pref-00000001'
+    && views[0].source.startsWith('preference:')
+    && views[1].text.includes('跑 verify-docs')
+    && views[1].source.startsWith('convention:')
+    && fallbackViews.length === 1
+    && fallbackViews[0].recordId === 'r1-00000001'
+})
+
 await check('assembleTaskMemoryView omits desk ids and finalize merges injected ids', async () => {
   const provider = {
     name: 'local',

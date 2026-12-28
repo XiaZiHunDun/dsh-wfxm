@@ -10,8 +10,12 @@ import { redactText, type RedactHit } from '@dsh-wfxm/redact'
 
 export type FactScope = 'project' | 'global'
 export type FactSource = 'user-confirmed' | 'observed' | 'inferred' | 'summary'
-/** `environment` can be re-probed; `preference` can only be confirmed by the owner. */
-export type FactKind = 'environment' | 'preference'
+/**
+ * `environment` can be re-probed; `preference` can only be confirmed by the
+ * owner; `convention` / `decision` are project-scoped knowledge a task may
+ * record directly when the owner asks (docs/36 §5.1).
+ */
+export type FactKind = 'environment' | 'preference' | 'convention' | 'decision'
 /**
  * `match`      — a read-only probe agreed with the value at write time;
  * `unverified` — the probe could not decide (unavailable / non-whitelisted / no
@@ -101,7 +105,7 @@ export class MemoryError extends Error {
 }
 
 const SOURCES: readonly FactSource[] = ['user-confirmed', 'observed', 'inferred', 'summary']
-const KINDS: readonly FactKind[] = ['environment', 'preference']
+const KINDS: readonly FactKind[] = ['environment', 'preference', 'convention', 'decision']
 const SCOPES: readonly FactScope[] = ['project', 'global']
 const MAX_FIELD = 200
 /** Probe output cap; keeps one bad `cat` from storing a whole file (19 §七). */
@@ -159,6 +163,13 @@ export function prepareFact(
   }
   if (input.kind === 'preference' && projectId !== null) {
     throw new MemoryError('invalid-fact', 'kind=preference must not carry projectId')
+  }
+  // 项目约定/决策是项目事实（08 E6）：必须带 projectId，不能写成全局。
+  if ((input.kind === 'convention' || input.kind === 'decision') && scope !== 'project') {
+    throw new MemoryError(
+      'invalid-fact',
+      `kind=${input.kind} is project-scoped; use scope=project with projectId`,
+    )
   }
 
   // `inferred` never becomes a fact without an explicit confidence (13 §2.3 rule 3).

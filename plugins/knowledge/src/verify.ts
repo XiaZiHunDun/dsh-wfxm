@@ -60,7 +60,7 @@ export async function gateFact(
   options: GateOptions = {},
 ): Promise<GateResult> {
   if (fact.kind !== 'environment') {
-    return { decision: 'accept', verification: 'match', reason: 'preference fact; no probe applies' }
+    return { decision: 'accept', verification: 'match', reason: `${fact.kind} fact; no probe applies` }
   }
   const probe = options.probe
   if (probe === undefined) {

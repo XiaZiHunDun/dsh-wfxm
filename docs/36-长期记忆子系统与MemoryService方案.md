@@ -1,8 +1,9 @@
 # 36 — 长期记忆子系统与 MemoryService 方案（目标态）
 
-> **状态**：目标态定稿 **v1.11（2026-12-28）**——规格冻结入口；**阶段 1 P0 三项已闭环**（§B.3），
+> **状态**：目标态定稿 **v1.12（2026-12-28）**——规格冻结入口；**阶段 1 P0 三项已闭环**（§B.3），
 > 实现按 §九 分阶段，阶段 2/3 未开工前以现行 [15 §十七](15-数据与契约.md) + [35](35-长期记忆分析优化与验证方案.md) M1～M5 为准；
-> **阶段 2 经 owner 拍板暂不启动（2026-12-28），维持观察**。
+> **阶段 2 经 owner 拍板（2026-12-28 复评）**：四项具体缺口已按需补齐（`/v1/assemble/butler`、TaskView 核对无缺口、
+> 任务写 convention/decision、多 active 扩 MemoryService），**独立 MemoryService 进程 / 统一 MemoryClient 迁移暂不启动，维持观察**。
 > **附录**：[附录 A](#附录-a-agent-rag--dsh-wfxm-字段与-kind-映射草案) 映射表；[附录 B](#附录-b-personal-agent-记忆职责全景与方案覆盖度) 职责全景（识别/写入/…/冲突）。
 > **角色**：Personal Agent **多年持续使用**下的记忆架构 SSOT（与 [08](08-产品能力构想.md) F1–F6、
 > [11](11-架构锚定.md) 单一写者、[23](23-分层需求与功能设计.md) L2/L3 边界对齐）。
@@ -45,15 +46,15 @@
 
 | 能力 | 现状（代码/真机） | 目标态仍缺 |
 |------|------------------|------------|
-| 管家读 agent-rag | `createProviderMemoryReadPort`（默认 **1500ms**，可选 `session_turns` 回退） | `assemble/butler` 原语 + **MemoryAssembler** 账本去重 |
-| 任务读记忆 | `executor` → `POST /v1/context`，`DSH_WFXM_MEMORY_INJECTED_IDS` | **TaskView** 与 Butler 同 turn 去重 |
+| 管家读 agent-rag | `createProviderMemoryReadPort` 优先 `/v1/assemble/butler`（失败回退 `/v1/recall`），默认 **1500ms**，可选 `session_turns` 回退；账本去重 | 统一 **MemoryClient**（独立服务/嵌入式迁移继续观察） |
+| 任务读记忆 | `assembleTaskMemoryView` + `finalizeTaskMemoryContext` + `memory_turn_ledger` + `/v1/context excludeRecordIds`（2026-12-28 核对无缺口） | 统一 **MemoryClient** |
 | 显式记住 / S1 | `desk:memory-explicit-remember`、`mem_remember`、F23 dedup | 收敛到 MemoryClient；去掉分裂正本 |
-| G5 提案 | `memory_proposals` + `mem_propose` / `mem_resolve` + 宿主 S1 | confirm **统一只写 MemoryService**；修复 convention 只落 `memory_facts` 的缺口（见下） |
-| **现行缺口** | convention 等 confirm → **`memory_facts`**；任务召回 → **agent-rag**，可能脱节 | 阶段 1 **同批**收敛确认写入与召回正本 |
+| G5 提案 | `memory_proposals` + `mem_propose` / `mem_resolve` + 宿主 S1；agent-rag 模式 confirm 写 agent-rag，local 回退写 `memory_facts` | confirm 统一经 MemoryClient |
+| **正本口径** | 阶段 1 P0 已关闭（preference/convention/environment confirm 在 agent-rag 模式同正本；`memory_facts` 仅 local 回退） | 统一 MemoryClient |
 | 自动沉淀 | `captureMemoryFromTurn`（规则 + 可选 LLM） | 与 35 产品规则对齐登记在 §6 E2 |
 | 任务结论 | `agent_rag_outbox` → **`POST /v1/tasks/report`**（无模型工具） | 正本 kind 统一 **`task_summary`**（agent-rag）；文档别名 `task_outcome` 不写入库 |
-| 任务写工具面 | `mem_remember`：`kind=environment\|preference`；探针门禁 | **阶段 2** 扩展 kind 或专用写 API（§4.2） |
-| 存储 | json 正本 + `memory_facts` 分轨 | sqlite 正本 + environment 迁入（§十一，同步改 15） |
+| 任务写工具面 | `mem_remember` / `mem_propose`：`kind=environment\|preference\|convention\|decision`（agent-rag 模式拒 preference；convention/decision 必须 `scope=project`+`projectId`，写 agent-rag 或 local `memory_facts` v11） | 策略引擎统一（§5.2） |
+| 存储 | agent-rag **sqlite WAL** 正本 + `memory_facts` local 回退 | 独立 MemoryService 进程迁移（观察中） |
 
 ---
 
@@ -182,13 +183,13 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 ### 4.1 原则
 
 - **分开的是策略（读什么、写多少、谁能写）**，不是两个库。
-- **MemoryAssembler**（**阶段 2 目标**）为宿主唯一装配入口；**现行**仍为 ReadPort + executor context + 插件 `systemPrompt.context`（§1.4），去重靠 `INJECTED_IDS`。
+- **MemoryAssembler**：现行已提供嵌入式 `assembleButlerMemoryView` / `assembleTaskMemoryView` + `wrapMemoryReadPortWithLedger`（§1.4）；独立进程装配总线仍按观察口径推进。
 
 ### 4.2 装配矩阵（SSOT）
 
 | 维度 | L2 ButlerMemoryView | L3 TaskMemoryView |
 |------|---------------------|-------------------|
-| **API** | `assembleButler({ query, projectId, threadId })` | `assembleTask({ goal, projectId, taskId })` |
+| **API** | `POST /v1/assemble/butler`（dsh `provider.assembleButler`，2026-12-28 已落地） | `assembleTaskMemoryView` → `POST /v1/context`（TaskView 包装已落地） |
 | **触发** | 每轮 inbound（决策前） | 每次 task spawn；可选 steer 后再拉一次 |
 | **查询** | 当前用户问句 + thread 情景 | **task.intent** 为主查询 |
 | **goal** | 无 | 有（必须） |
@@ -196,11 +197,11 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 | **session** | 可选 ≤2 条 `session_turns` 片段 | 默认不用聊天全文；可用⑤回执摘要 |
 | **字数预算** | 500–800 字（可配置；现行 desk 条数上限见 `DESK_MEMORY_LIMIT`） | 2500 字（与模型窗联动） |
 | **超时** | 与现行对齐起：**1500ms**（`createProviderMemoryReadPort`）；超时 → AR13 降级 | 3s（`/v1/context`）；失败 warn，任务继续 |
-| **调用方式** | 阶段 2 前：**嵌入式 MemoryClient**（async `MemoryReadPort`）；`assemble/butler` 为服务端原语，可嵌入式或 HTTP | 现行 executor HTTP `/v1/context`；目标 **TaskView** 包装同一原语 |
+| **调用方式** | `createProviderMemoryReadPort` 优先 HTTP `/v1/assemble/butler`，旧版/失败回退 `/v1/recall`（本地 provider 走嵌入式）；session 片段由 dsh 本地补 | 现行 executor HTTP `/v1/context`，dsh `assembleTaskMemoryView` 包装 |
 | **写** | **仅宿主**：S1 显式、`resolveProposal`、auto-capture（仅渠道入站） | **模型**：`mem_remember` / `mem_propose`（受 kind 白名单，§5.1）；**宿主确定性**：E4 outbox |
 | **preference 写** | ✅ S1 / 确认提案 | **目标** ❌ 任务 `mem_remember` 写 preference（策略硬拒）；**现行（2026-12-28）** agent-rag 模式任务工具已拒写 preference（`tools.ts`），local 回退模式仍可写 |
 | **kind 可读** | preference, convention, profile, decision（摘要）；**路径类问答**靠 convention 或迁入后的 environment 摘要（§3.4） | 全 project/user 允许 kinds（召回侧） |
-| **kind 可写（目标）** | （不通过任务模型）仅 Ingress §6 | **现行** `environment` \| `preference`（agent-rag 模式 preference 拒写）；**阶段 2** 扩展 convention/decision 或专用 API |
+| **kind 可写（目标）** | （不通过任务模型）仅 Ingress §6 | **现行（2026-12-28）** `environment` \| `preference`（agent-rag 模式 preference 拒写）\| `convention` \| `decision`（必须 project scope）；策略引擎统一仍属后续 |
 | **headless 写偏好** | ❌ 禁止派任务「记住」 | ❌ |
 
 \* `environment` 须经探针核验三态（13 §2.3）；agent-rag 模式下经 `gateFact` 后 `POST /v1/remember`（`kind=environment`），无 agent-rag 的部署仍落 `memory_facts`（§17.5/§17.6）。
@@ -236,16 +237,16 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 |------|------------|-----------|---------|----------------|------|
 | `preference` | user | ✅ | ✅ | ❌ | 全局偏好 |
 | `profile` | user | ✅ | ✅ | ❌ | 画像 |
-| `convention` | project | ✅ | ✅ | 阶段 2 ✅ | 现行：G5 confirm 在 agent-rag 模式写 agent-rag（§17.6） |
-| `decision` | project | 摘要 | ✅ | 阶段 2 ✅ | 架构/技术决策 |
+| `convention` | project | ✅ | ✅ | ✅（2026-12-28） | `mem_remember`/`mem_propose` + G5 confirm；必须 `scope=project`+`projectId` |
+| `decision` | project | 摘要 | ✅ | ✅（2026-12-28） | 同上；架构/技术决策 |
 | `task_summary` | project | ❌ | ✅ | E4 only | 幂等 `task_id`；不经 `mem_*` |
-| `environment` | project | 摘要* | ✅ | ✅** | **目标**：agent-rag 扩展此 kind（**A.4 甲**）；现行仅 dsh `memory_facts` |
+| `environment` | project | 摘要* | ✅ | ✅** | agent-rag 已扩展此 kind（**A.4 甲**）；local 回退仍落 `memory_facts` |
 | `relationship` | user | ✅ | ✅ | ❌ | agent-rag `kind`；`profile.relationships[]` 为结构化字段 |
 | `commitment` | user | ✅ | ✅ | ❌ | 与 J11 将来联动 |
 
 新增 kind：**只扩注册表 + 策略行**，不新增存储介质。
 
-**Task 写列**：**阶段 2** 起 convention/decision 经扩展 `mem_*` 或写 API；**`task_summary` 仅 E4**（outbox → `/v1/tasks/report`）。
+**Task 写列**：convention/decision 自 2026-12-28 起经 `mem_remember` / `mem_propose`（`scope=project`+`projectId`；agent-rag 写同名 kind，local 写 `memory_facts` v11）；**`task_summary` 仅 E4**（outbox → `/v1/tasks/report`）。
 
 \* Butler 读 environment：**仅短摘要**（如「路径已核实」），避免把探针细节当指令。
 
@@ -324,8 +325,10 @@ flowchart LR
 | **4** | 检索升级 | L2 融合；shadow 门禁；35 D4 进发布 | 持续 |
 | **5** | 多助手迁机 | MCP 只读写分离；跨版本 import CI | 可选 |
 
-**2026-12-28 owner 拍板**：**阶段 2（装配总线 / MemoryService 统一目标态）暂不启动，维持现行
-ReadPort + executor context 观察**；O2 槽位冲突判定扩 `subject+predicate` 已先行落地（§3.5、[16 §12.326](16-部署与运行.md)）。
+**2026-12-28 owner 拍板（复评）**：阶段 2 四项具体缺口已按需补齐——`/v1/assemble/butler`
+（agent-rag **`5ee2bfca`**）、TaskView 包装核对无缺口、任务写 convention/decision、多 active 扩
+MemoryService；**独立 MemoryService 进程 / 统一 MemoryClient 迁移暂不启动，维持现行
+ReadPort + executor context 观察**（[16 §12.327](16-部署与运行.md)）。
 
 **阶段 0 完成判据**（无代码变更）：owner 确认 §4.2、§3.4、§10.3、§3.5、**附录 A.4 甲 + A.4.1 evidence 样例**；
 agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 对账设计；探针→`remember` 时序图；
@@ -348,7 +351,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 |------|------|------|------------|
 | POST | `/v1/context` | goal 召回 + 渲染块 + `recordIds` | TaskView（现行 executor） |
 | POST | `/v1/recall` | 命中列表（无渲染） | Task 工具、调试 |
-| POST | `/v1/assemble/butler` | **新增**：短上下文切片 | 宿主管家 |
+| POST | `/v1/assemble/butler` | **已实现（2026-12-28）**：短上下文切片 | 宿主管家（dsh `provider.assembleButler`） |
 | GET | `/v1/records/:id` | 单条只读 | 治理 UI |
 
 `/v1/assemble/butler` 请求体示例：
@@ -363,7 +366,8 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 }
 ```
 
-响应：`{ slices: [{ recordId, kind, scope, text, source }], degraded: false }`
+响应：`{ slices: [{ recordId, kind, scope, title, text, source, updatedAt }], degraded: false, usedChars, truncated }`；
+`sessionSnippets` 由宿主本地补（agent-rag 不持有 `session_turns`）。
 
 ### 10.3 写
 
@@ -396,7 +400,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | `POST /v1/remember` | 保留；扩展 `status` / `supersedes` |
 | `POST /v1/feedback` | 保留 |
 | `POST /v1/tasks/report` | 保留；E4 |
-| — | **新增** `/v1/assemble/butler`；`/v1/propose` 仅多助手场景 |
+| — | `/v1/assemble/butler` **已实现（2026-12-28）**；`/v1/propose` 仅多助手场景 |
 
 ---
 
@@ -473,8 +477,8 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | 作用域压缩 | `POST /v1/compact` | `mem_compact` | 默认 `apply=false` 预览 |
 | 硬删/按源撤销 | `POST /v1/forget` | `mem_forget` | `id` 与 `source` 互斥；`id` 模式不传 ownerId |
 | 健康 | `GET /v1/health` | doctor / 探活 | |
-| 管家短装配（规划） | `POST /v1/assemble/butler` | 阶段 2 ButlerView | §10.2 |
-| 环境探针写（规划） | 同 `remember` 或扩展 | `mem_remember` + 宿主 `gateFact` | kind 见 A.4 |
+| 管家短装配（已实现） | `POST /v1/assemble/butler` | `provider.assembleButler` + 回退 recall | §10.2、[16 §12.327](16-部署与运行.md) |
+| 环境探针写（已实现） | 同 `remember` 或扩展 | `mem_remember` + 宿主 `gateFact` | kind 见 A.4 |
 
 ### A.2 字段映射：`memory_facts` → `MemoryRecord`
 
@@ -501,8 +505,8 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | `profile` | report_session | ✅ | ❌ | 会话报告 |
 | `relationship` | report_session.facts | ✅ | ❌ | 会话报告 |
 | `commitment` | report_session / 显式 | ✅ | ❌ | E1；**J11 待联动** |
-| `convention` | 提案 / report items | ✅ | 阶段 2 | G5 confirm、report |
-| `decision` | report items | 摘要 | 阶段 2 | report / 工具 |
+| `convention` | 提案 / report items / `mem_*` | ✅ | ✅（2026-12-28） | G5 confirm、report、`mem_remember`/`mem_propose` |
+| `decision` | report items / `mem_*` | 摘要 | ✅（2026-12-28） | report / `mem_remember`/`mem_propose` |
 | `recipe` / `issue` / `note` | report items | 可选 | report | E4 items |
 | `task_summary` | outbox only | ❌ | E4 only | E4 |
 | `environment` | dsh today → **A.4 甲** | 摘要 | `mem_remember` | E3 |
@@ -589,11 +593,11 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 4 | **归并**（去重合并） | 35 F23、G5 | 同槽去重、提案去重、画像 merge | recall-first dedup、`mergeSessionProfile`（agent-rag） | MemoryAssembler 账本 | **P1 ✅ 已闭环（2026-12-28）**：同 turn 双注入由账本 + `omitRecordIds`/`excludeRecordIds`（`c588ff0f`）拦截，观测重复率 0.0%（§12.322）；**P2** 跨渠道重复 preference 未做 |
 | 5 | **更新**（改旧值） | D3、13 | supersede 链，不静默覆盖 | `supersedes`、auto-capture 更新信号、`memory_revise`（agent-rag） | §3.2、§3.5 | **P0 ✅ 已闭环**：agent-rag 模式任务工具拒写 preference（`tools.ts`）；**P1 ✅ 已收口**：M4 salience 融合验收（总 Recall 100%，35 §8.5） |
 | 6 | **版本管理** | 13、O2 | 只取代不删；历史可查 | `superseded_by`、`GET memory_history` / revise | §3.5 | **P1** dsh 与 agent-rag 链字段统一导入 export（未做） |
-| 7 | **冲突消解** | 13 §2.3、D3 | 探针三态；多 active 告警 | `gateFact`、`checkFacts`（local）；agent-rag 写入校验 | 策略引擎 §5.2 | **P1 ✅ 已闭环（2026-12-28）**：O2「多 active」已覆盖 agent-rag 正本，槽键 `facts.subject+predicate` 优先、否则回退 `kind+title`（`428396f0`，§12.326）；**P1** 多助手 concurrent write（未做） |
+| 7 | **冲突消解** | 13 §2.3、D3 | 探针三态；多 active 告警 | `gateFact`、`checkFacts`（local）；agent-rag 写入校验 | 策略引擎 §5.2 | **P1 ✅ 已闭环（2026-12-28）**：O2「多 active」已覆盖 agent-rag 正本，槽键 `facts.subject+predicate` 优先、否则回退 `kind+title`（`428396f0`，§12.326）；`mem_propose` 在 agent-rag 模式按 kind+title 查同槽活跃记录（§12.327）；**P1** 多助手 concurrent write（未做） |
 | 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1** 会话压缩不含事实（13）；记忆 `compact` 须可 restore（阶段 3） |
 | 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2** J11 承诺与 `commitment.validTo` 联动（未做） |
 | 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1 ✅ 已达标**：同义改写 D 组 8.3%→100%（M4 查询扩展，`verify-memory-l1` 门禁）；完整 22 轮 L2 回放按需手跑、不作每发版硬门禁（35 §8.5） |
-| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 剩余**：AR13 文案真机统一 |
+| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/assemble/butler`、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 ✅（2026-12-28）**：`/v1/assemble/butler` 落地、TaskView 包装核对无缺口（§12.327）；**P1 剩余**：AR13 文案真机统一 |
 | 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2** 反馈驱动 ranking_profile（未做） |
 | 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅ 已闭环（2026-12-28）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `mem_health.agentRagCorpus` + G5 对账，§12.314/§12.317/§12.320），槽键已扩 `facts.subject+predicate`（§12.326）；`/v1/audit/run` 五类体检属阶段 3 |
 | 14 | **隔离** | E6、D2 | project 过滤 | `liveFacts`、`prepareFact`、recall scope | §5.2 | 已达标（0 串台）；须回归门禁 |
@@ -617,7 +621,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 |----------|------|
 | **机制面** | 识别→写→结构→版本→冲突→召回→注入→遗忘→治理 **在 08/13/35/agent-rag 均有对应件**；36 把它们收到 MemoryService + 双 View 下，**没有缺一整类职责**。 |
 | **Personal Agent 体验面** | **P0 三项已于 2026-12-28 全部闭环**：**① confirm 与召回同正本**（§17.6）；**② Butler/Task 注入去重**（观测 0.0%，§12.322）；**③ environment 按 A.4 甲实现并迁完**（`memory_facts` 0 条，`memory.sqlite` 正本，§12.322）。 |
-| **不计代价的质量顶** | **P1 队列**：相关性×显著度融合（M4）、O2 全正本、Assembler、对账与映射表落地；**P2**：反馈调权、J11、文档结论抽取。 |
+| **不计代价的质量顶** | **P1 队列**：相关性×显著度融合（M4）已达标；O2 全正本、Assembler（`/v1/assemble/butler` + TaskView）、任务写 convention/decision、对账与映射表已落地（§12.327）；**P2**：反馈调权、J11、文档结论抽取。 |
 | **36 自身待补** | 附录 A 已草案化（含 A.4.1 evidence 样例）；**对账 job 规格** 已写入 [16 §12.313](16-部署与运行.md)。 |
 
 ### B.4 与主文阶段映射
@@ -650,3 +654,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-28 | v1.9：§4.3 补 HTTP 透传——`/v1/context` 必须转发 `excludeRecordIds`（`c588ff0f` 修复）；观测首次验收重复率 0.0% |
 | 2026-12-28 | v1.10：B.1/B.3 状态刷新——阶段 1 P0 三项及 #2/#3/#4/#5/#10/#11/#13/#16 已闭环/达标，剩余项标注为阶段 2/3 或未做 |
 | 2026-12-28 | v1.11：O2 槽键扩 `facts.subject+predicate`（缺字段回退 `kind+title`），B.1 #7/#13 标已闭环；owner 拍板阶段 2 暂不启动、维持观察 |
+| 2026-12-28 | v1.12：阶段 2 四项缺口按需补齐——`/v1/assemble/butler`（`5ee2bfca`）、TaskView 核对、任务写 convention/decision（migration v11）、`mem_propose` 扩 agent-rag 同槽检查；独立进程/MemoryClient 迁移仍观察 |

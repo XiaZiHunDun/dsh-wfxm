@@ -12,7 +12,7 @@ import type { MemoryStore } from './store.js'
 import { gateFact, type FactProbe } from './verify.js'
 
 const PREFERENCE_OWNER_MESSAGE =
-  'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment facts only.'
+  'kind=preference is owned by agent-rag (user scope); record it with memory_report_session or remember there. dsh memory_facts accepts environment/convention/decision facts only.'
 
 function assertDshFactKind(kind: FactKind, provider: MemoryProvider['name']): void {
   if (kind === 'preference' && provider === 'agent-rag') {
@@ -43,6 +43,20 @@ function agentRagConfirmWrite(
       scope,
       ...(projectId === null ? {} : { projectId }),
       kind: 'preference',
+      title,
+      text: fact.value,
+      ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
+    }
+  }
+  if (
+    (fact.kind === 'convention' || fact.kind === 'decision')
+    && fact.scope === 'project'
+    && fact.projectId !== null
+  ) {
+    return {
+      scope: 'project',
+      projectId: fact.projectId,
+      kind: fact.kind,
       title,
       text: fact.value,
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
