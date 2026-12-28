@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import {
   buildPmemFeishuSteps,
+  decideAgentRagSlotWrite,
   judgeAgentRagProjectHit,
   judgeAgentRagProjectRoot,
   judgeAgentRagUserHit,
@@ -115,12 +116,98 @@ function readToken(env) {
   return readFileSync(file, 'utf8').trim()
 }
 
+async function agentRagRecallSlot(env, { projectId, scope, kind }) {
+  const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
+  const token = readToken(env)
+  const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim() ?? 'owner'
+  if (url === '' || token === '') {
+    return { ok: false, hits: [], detail: 'agent-rag url/token missing' }
+  }
+  const response = await fetch(`${url}/v1/recall`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      ownerId: owner,
+      text: '',
+      kinds: [kind],
+      limit: 50,
+      ...(scope === 'project' && projectId !== null && projectId !== undefined ? { projectId } : {}),
+    }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!response.ok) {
+    return { ok: false, hits: [], detail: `recall HTTP ${response.status}` }
+  }
+  const payload = await response.json()
+  const raw = Array.isArray(payload.hits) ? payload.hits : []
+  const hits = raw.map((entry) => {
+    const record = typeof entry === 'object' && entry !== null && entry.record != null ? entry.record : entry
+    if (typeof record !== 'object' || record === null) return null
+    return {
+      id: typeof record.id === 'string' ? record.id : '',
+      scope: record.scope === 'project' ? 'project' : 'user',
+      kind: typeof record.kind === 'string' ? record.kind : '',
+      title: typeof record.title === 'string' ? record.title : '',
+      text: typeof record.text === 'string' ? record.text : '',
+    }
+  }).filter((hit) => hit !== null)
+  return { ok: true, hits, detail: `${hits.length} slot hits` }
+}
+
 async function agentRagRemember(env, { projectId, scope, kind, title, text }) {
   const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
   const token = readToken(env)
   const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim() ?? 'owner'
   if (url === '' || token === '') {
     return { ok: false, recordId: null, detail: 'agent-rag url/token missing' }
+  }
+  // docs/36 §3.5: same slot must not accumulate duplicates on every rerun.
+  let slot = { ok: false, hits: [], detail: 'slot lookup skipped' }
+  try {
+    slot = await agentRagRecallSlot(env, { projectId, scope, kind })
+  } catch (error) {
+    slot = { ok: false, hits: [], detail: `slot lookup failed: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  const decision = slot.ok
+    ? decideAgentRagSlotWrite(slot.hits, { scope, kind, title, text })
+    : { action: 'write', recordId: null }
+  if (decision.action === 'reuse') {
+    return {
+      ok: true,
+      recordId: decision.recordId,
+      detail: `reused existing record ${decision.recordId}`,
+    }
+  }
+  if (decision.action === 'revise') {
+    const response = await fetch(`${url}/v1/revise`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        ownerId: owner,
+        id: decision.recordId,
+        ...(scope === 'project' && projectId !== null && projectId !== undefined ? { projectId } : {}),
+        patch: { text },
+      }),
+      signal: AbortSignal.timeout(12_000),
+    })
+    if (!response.ok) {
+      const body = await response.text().catch(() => '')
+      return { ok: false, recordId: null, detail: `revise HTTP ${response.status} ${body.slice(0, 120)}` }
+    }
+    const payload = await response.json()
+    const record = payload?.record
+    const recordId = typeof record?.id === 'string' ? record.id : null
+    return {
+      ok: recordId !== null,
+      recordId,
+      detail: recordId === null ? 'revise response missing record.id' : `revised ${recordId}`,
+    }
   }
   const response = await fetch(`${url}/v1/remember`, {
     method: 'POST',

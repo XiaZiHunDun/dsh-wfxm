@@ -26,7 +26,7 @@ import {
   formatAgentRagProposalReconcile,
   checkAgentRagOpsHealth,
   formatAgentRagOpsHealth,
-  createAgentRagRecordProbe,
+  createAgentRagRecordStateProbe,
   fetchAgentRagSlotConflicts,
   memoryDbPath,
   assembleTaskMemoryView,
@@ -630,6 +630,105 @@ await check('reconcile retries confirmed agent-rag proposals missing fact_id', a
     && remembered[0].kind === 'convention'
 })
 
+await check('reconcile retires confirmed proposals whose corpus record is gone', async () => {
+  const local = createMemoryStore(join(dir, 'conv-drift-expire.sqlite'))
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async () => ({ written: true, recordId: 'rag-new-1', reason: 'stub' }),
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const projId = '44444444-4444-4444-4444-444444444444'
+  const insert = (value, fingerprint) => local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'convention',
+      value,
+      kind: 'environment',
+      source: 'user-confirmed',
+      scope: 'project',
+      projectId: projId,
+      confidence: null,
+      evidence: {
+        probe: 'user-utterance',
+        value,
+        observedAt: now.toISOString(),
+        fingerprint,
+      },
+    }, now).fact,
+    reason: 'test drift',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const gone = insert('提交前跑 verify-knowledge', 'drift-gone')
+  local.resolveProposal(gone.id, 'confirmed', { factId: 'rag-gone-1', at: now.toISOString() })
+  const alive = insert('提交前跑 check-style', 'drift-alive')
+  local.resolveProposal(alive.id, 'confirmed', { factId: 'rag-alive-1', at: now.toISOString() })
+  const result = await reconcileAgentRagConfirmedProposals({
+    store: local,
+    provider,
+    probe: createPathProbe(),
+    now: () => now,
+    recordState: async (id) => (id === 'rag-alive-1' ? 'exists' : 'absent'),
+  })
+  const goneRow = local.getProposal(gone.id)
+  const aliveRow = local.getProposal(alive.id)
+  const hint = formatAgentRagProposalReconcile(result)
+  local.close()
+  return result.expired === 1
+    && result.fixed === 0
+    && goneRow?.status === 'expired'
+    && goneRow?.resolvedAt !== null
+    && aliveRow?.status === 'confirmed'
+    && hint?.includes('已标 expired')
+})
+
+await check('reconcile keeps proposals when corpus answer is unknown', async () => {
+  const local = createMemoryStore(join(dir, 'conv-drift-unknown.sqlite'))
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async () => ({ written: true, recordId: 'rag-new-2', reason: 'stub' }),
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const pending = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'convention',
+      value: '提交前跑 lint',
+      kind: 'environment',
+      source: 'user-confirmed',
+      scope: 'project',
+      projectId: '55555555-5555-5555-5555-555555555555',
+      confidence: null,
+      evidence: {
+        probe: 'user-utterance',
+        value: '提交前跑 lint',
+        observedAt: now.toISOString(),
+        fingerprint: 'drift-unknown',
+      },
+    }, now).fact,
+    reason: 'test unknown',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  local.resolveProposal(pending.id, 'confirmed', { factId: 'rag-unknown-1', at: now.toISOString() })
+  const result = await reconcileAgentRagConfirmedProposals({
+    store: local,
+    provider,
+    probe: createPathProbe(),
+    now: () => now,
+    recordState: async () => 'unknown',
+  })
+  const row = local.getProposal(pending.id)
+  local.close()
+  return result.expired === 0
+    && result.errors.length === 0
+    && row?.status === 'confirmed'
+})
+
 await check('agent-rag mem_remember writes probed environment to provider', async () => {
   const local = createMemoryStore(join(dir, 'env-remember-agent.sqlite'))
   const remembered = []
@@ -1033,16 +1132,23 @@ await check('pending proposals survive a reopen and stay out of facts', () => {
   return row?.status === 'pending' && facts.length === 0
 })
 
-await check('createAgentRagRecordProbe uses GET /v1/history', async () => {
+await check('createAgentRagRecordStateProbe uses GET /v1/history and is tri-state', async () => {
   const calls = []
   const fakeFetch = async (url, init) => {
     calls.push({ url: String(url), method: init.method })
-  if (String(url).includes('id=rec-1')) {
+    const text = String(url)
+    if (text.includes('id=rec-1')) {
       return new Response(JSON.stringify({ history: [{ id: 'rec-1' }] }), { status: 200 })
     }
-    return new Response(JSON.stringify({ history: [] }), { status: 200 })
+    if (text.includes('id=rec-2')) {
+      return new Response(JSON.stringify({ history: [] }), { status: 200 })
+    }
+    if (text.includes('id=rec-3')) {
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+    }
+    return new Response('not json', { status: 200 })
   }
-  const probe = createAgentRagRecordProbe({
+  const probe = createAgentRagRecordStateProbe({
     url: 'http://rag.local',
     token: 'tok',
     owner: 'owner-1',
@@ -1051,8 +1157,13 @@ await check('createAgentRagRecordProbe uses GET /v1/history', async () => {
   }, fakeFetch)
   const yes = await probe('rec-1')
   const no = await probe('rec-2')
-  return yes === true && no === false
-    && calls.length === 2
+  const down = await probe('rec-3')
+  const garbage = await probe('rec-4')
+  return yes === 'exists'
+    && no === 'absent'
+    && down === 'unknown'
+    && garbage === 'unknown'
+    && calls.length === 4
     && calls[0].method === 'GET'
     && calls[0].url.includes('/v1/history')
 })
@@ -1673,7 +1784,12 @@ await check('checkAgentRagOpsHealth flags local split corpus and proposal fact_i
   })
   const report = await checkAgentRagOpsHealth({
     store: local,
-    recordExists: async (id) => id === 'rag-present-1',
+    recordState: async (id) => {
+      if (id === 'rag-present-1') return 'exists'
+      // corpus down / old agent-rag: must not be counted as drift
+      if (id === 'rag-unknown-1') return 'unknown'
+      return 'absent'
+    },
   })
   const text = formatAgentRagOpsHealth(report)
   local.close()
@@ -1766,6 +1882,10 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
       }), { status: 200 })
     }
     if (String(url).endsWith('/v1/recall')) {
+      // Empty-text recall is the same-slot lookup used before remember.
+      if (body.text === '') {
+        return new Response(JSON.stringify({ hits: [] }), { status: 200 })
+      }
       return new Response(JSON.stringify({
         hits: [{ record: { id: 'r1', scope: 'user', kind: 'preference', title: 't', text: 'v' } }],
       }), { status: 200 })
@@ -1789,6 +1909,9 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
   await provider.feedback({ recordIds: ['p1'], action: 'ignored' })
   const withOmit = await provider.context({ goal: '发布', projectId: 'prj', omitRecordIds: ['u1'] })
   const omitCall = calls.find((item) => item.body.excludeRecordIds !== undefined)
+  const feedbackCalls = calls.filter((item) => item.url.endsWith('/v1/feedback'))
+  const adopted = feedbackCalls.find((item) => item.body.action === 'adopted')
+  const ignored = feedbackCalls.find((item) => item.body.action === 'ignored')
   return block.text === '## memory\n- release branch'
     && block.recordIds.join(',') === 'u1,p1'
     && withOmit.text === '## memory\n- release branch'
@@ -1802,9 +1925,86 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
     && calls[0].body.goal === '发布'
     && calls[0].body.maxChars === 1200
     && calls[1].body.limit === 3
-    && calls[3].body.action === 'adopted'
-    && calls[3].body.surface === 'inject'
-    && calls[4].body.action === 'ignored'
+    && adopted?.body.surface === 'inject'
+    && ignored !== undefined
+})
+
+await check('agent-rag remember revises the existing same-slot record', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push({ url: String(url), body })
+    if (String(url).endsWith('/v1/recall')) {
+      return new Response(JSON.stringify({
+        hits: [{
+          record: {
+            id: 'slot-1',
+            scope: 'user',
+            kind: 'preference',
+            title: 'owner.response_style',
+            text: 'old style',
+          },
+        }],
+      }), { status: 200 })
+    }
+    if (String(url).endsWith('/v1/revise')) {
+      return new Response(JSON.stringify({ record: { id: 'rev-1' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ record: { id: 'new-should-not-happen' } }), { status: 200 })
+  }
+  const provider = createAgentRagProvider({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  const stored = await provider.remember({
+    scope: 'user',
+    kind: 'preference',
+    title: 'owner.response_style',
+    text: 'new style',
+    confidence: 0.9,
+  })
+  const revise = calls.find((item) => item.url.endsWith('/v1/revise'))
+  const remember = calls.find((item) => item.url.endsWith('/v1/remember'))
+  return stored.recordId === 'rev-1'
+    && stored.written === true
+    && revise?.body.id === 'slot-1'
+    && revise?.body.patch.text === 'new style'
+    && revise?.body.patch.confidence === 0.9
+    && revise?.body.projectId === undefined
+    && remember === undefined
+})
+
+await check('agent-rag remember falls back to write when slot lookup fails', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push({ url: String(url), body })
+    if (String(url).endsWith('/v1/recall')) {
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500 })
+    }
+    return new Response(JSON.stringify({ record: { id: 'new-2' } }), { status: 200 })
+  }
+  const provider = createAgentRagProvider({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  const stored = await provider.remember({
+    scope: 'project',
+    projectId: 'prj-1',
+    kind: 'convention',
+    title: '仓库根目录',
+    text: '本项目仓库根目录是 /x',
+  })
+  const remember = calls.find((item) => item.url.endsWith('/v1/remember'))
+  return stored.recordId === 'new-2'
+    && remember?.body.projectId === 'prj-1'
+    && remember?.body.supersedes === undefined
 })
 
 await check('plugin context skips records already injected by the executor', async () => {

@@ -3,6 +3,7 @@
  */
 
 import { environmentFactsForAgentRag } from './agent-rag-environment.js'
+import type { AgentRagRecordState } from './agent-rag-provider.js'
 import { agentRagPreferenceTarget } from './agent-rag-scope.js'
 import { MemoryError, prepareFact, type FactKind, type PreparedFact } from './facts.js'
 import type { MemoryProvider, MemoryRememberInput } from './memory-provider.js'
@@ -105,6 +106,12 @@ export interface MemoryResolveDeps {
   provider?: MemoryProvider
   probe?: FactProbe
   predicates?: readonly string[]
+  /**
+   * Tri-state agent-rag presence probe (docs/36 A.6). When provided, reconcile
+   * also retires confirmed proposals whose `fact_id` no longer has a corpus
+   * record; without it the drift pass is skipped.
+   */
+  recordState?: (recordId: string) => Promise<AgentRagRecordState>
   now?: () => Date
 }
 
@@ -264,13 +271,22 @@ export async function resolveMemoryProposal(
 export interface AgentRagProposalReconcileResult {
   scanned: number
   fixed: number
+  /** Confirmed proposals retired because their corpus record is gone. */
+  expired: number
   stillOrphaned: number
   errors: string[]
 }
 
 /**
- * docs/36 A.6: retry agent-rag writes for proposals already marked confirmed
- * but missing `fact_id` (crash window or historical drift).
+ * docs/36 A.6: keep `memory_proposals` and the agent-rag corpus in step.
+ *
+ * 1. crash window / historical orphans: confirmed but `fact_id IS NULL` → replay
+ *    `remember` and attach the new record id;
+ * 2. drift: `fact_id` present but the corpus record is gone (user forgot it or
+ *    the corpus was reset) → mark the proposal `expired`. Replaying `remember`
+ *    here would resurrect content the user asked to forget, so the ledger gives
+ *    way instead. Only a definitive `absent` triggers this; `unknown` (corpus
+ *    down / old version) is left for the next cycle.
  */
 export async function reconcileAgentRagConfirmedProposals(
   deps: MemoryResolveDeps,
@@ -283,12 +299,13 @@ export async function reconcileAgentRagConfirmedProposals(
     || !('remember' in provider)
     || typeof provider.remember !== 'function'
   ) {
-    return { scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] }
+    return { scanned: 0, fixed: 0, expired: 0, stillOrphaned: 0, errors: [] }
   }
   const now = deps.now ?? (() => new Date())
   const at = now().toISOString()
+  const limit = options?.limit ?? 100
   const orphans = deps.store
-    .listProposals({ status: 'confirmed', limit: options?.limit ?? 100 })
+    .listProposals({ status: 'confirmed', limit })
     .filter((row) => row.factId === null)
   let fixed = 0
   const errors: string[] = []
@@ -338,9 +355,33 @@ export async function reconcileAgentRagConfirmedProposals(
       errors.push(`${proposal.id}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  const recordState = deps.recordState
+  const drifted = recordState === undefined
+    ? []
+    : deps.store
+      .listProposals({ status: 'confirmed', limit })
+      .filter((row) => typeof row.factId === 'string' && row.factId.trim() !== '')
+  let expired = 0
+  if (recordState !== undefined) {
+    for (const proposal of drifted) {
+      const factId = (proposal.factId as string).trim()
+      try {
+        if (await recordState(factId) !== 'absent') continue
+        const retired = deps.store.expireConfirmedProposal(proposal.id, at)
+        if (!retired) {
+          errors.push(`${proposal.id}: could not expire drifted proposal (state changed)`)
+          continue
+        }
+        expired += 1
+      } catch (error) {
+        errors.push(`${proposal.id}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
   return {
-    scanned: orphans.length,
+    scanned: orphans.length + drifted.length,
     fixed,
+    expired,
     stillOrphaned: orphans.length - fixed,
     errors,
   }
@@ -357,6 +398,9 @@ export function formatAgentRagProposalReconcile(
   const failed = result.stillOrphaned
   if (failed > 0) {
     lines.push(`G5 对账：仍有 ${failed} 条 confirmed 未绑定 fact_id（已重试 remember，需人工查日志）`)
+  }
+  if (result.expired > 0) {
+    lines.push(`G5 对账：${result.expired} 条 confirmed 的 fact_id 已不在 agent-rag，已标 expired（尊重遗忘，不再计入漂移）`)
   }
   if (result.errors.length > 0) {
     const preview = result.errors.slice(0, 2).join('; ')

@@ -171,6 +171,12 @@ export interface MemoryStore {
   ): boolean
   /** G5 reconcile (docs/36 A.6): backfill agent-rag `recordId` on confirmed orphans. */
   attachConfirmedProposalFactId(id: string, factId: string): boolean
+  /**
+   * G5 drift repair (docs/36 A.6): retire a confirmed proposal whose corpus
+   * record is gone (forgotten / corpus reset) so the ledger stops pointing at
+   * a missing record. Only confirmed rows transition; false when state changed.
+   */
+  expireConfirmedProposal(id: string, at?: string): boolean
   /** docs/36 §4.3: butler recall ids for one inbound turn (`turn_key` e.g. `msg:<id>`). */
   upsertTurnLedger(turnKey: string, recordIds: readonly string[], at: string): void
   getTurnLedger(turnKey: string): string[] | null
@@ -587,6 +593,10 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     `UPDATE memory_proposals SET fact_id = ?
       WHERE id = ? AND status = 'confirmed' AND fact_id IS NULL`,
   )
+  const expireConfirmedProposalStmt = db.prepare(
+    `UPDATE memory_proposals SET status = 'expired', resolved_at = ?
+      WHERE id = ? AND status = 'confirmed'`,
+  )
   const upsertTurnLedgerStmt = db.prepare(`
     INSERT INTO memory_turn_ledger(turn_key, record_ids_json, created_at)
     VALUES (?, ?, ?)
@@ -968,6 +978,10 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     },
     attachConfirmedProposalFactId(id, factId) {
       return attachConfirmedProposalFactIdStmt.run(factId, id).changes > 0
+    },
+    expireConfirmedProposal(id, at) {
+      return expireConfirmedProposalStmt
+        .run(at ?? new Date().toISOString(), id).changes > 0
     },
     upsertTurnLedger(turnKey, recordIds, at) {
       const key = turnKey.trim()

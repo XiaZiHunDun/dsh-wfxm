@@ -135,13 +135,19 @@ export async function fetchAgentRagSlotConflicts(
   }
 }
 
-export function createAgentRagRecordProbe(
+/**
+ * Tri-state presence probe. `unknown` means the corpus could not answer
+ * (non-2xx, bad payload, timeout) — callers must not treat it as "record gone".
+ */
+export type AgentRagRecordState = 'exists' | 'absent' | 'unknown'
+
+export function createAgentRagRecordStateProbe(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,
-): (recordId: string) => Promise<boolean> {
+): (recordId: string) => Promise<AgentRagRecordState> {
   return async (recordId: string) => {
     const trimmed = recordId.trim()
-    if (trimmed === '') return false
+    if (trimmed === '') return 'absent'
     try {
       const search = new URLSearchParams({ ownerId: config.owner, id: trimmed })
       const response = await fetchImpl(`${config.url}/v1/history?${search.toString()}`, {
@@ -149,13 +155,14 @@ export function createAgentRagRecordProbe(
         headers: { authorization: `Bearer ${config.token}` },
         signal: AbortSignal.timeout(config.timeoutMs),
       })
-      if (!response.ok) return false
+      if (!response.ok) return 'unknown'
       const payload = (await response.json()) as unknown
-      if (typeof payload !== 'object' || payload === null) return false
+      if (typeof payload !== 'object' || payload === null) return 'unknown'
       const history = (payload as { history?: unknown }).history
-      return Array.isArray(history) && history.length > 0
+      if (!Array.isArray(history)) return 'unknown'
+      return history.length > 0 ? 'exists' : 'absent'
     } catch {
-      return false
+      return 'unknown'
     }
   }
 }
@@ -252,6 +259,56 @@ export function createAgentRagProvider(
     },
 
     async remember(input: MemoryRememberInput): Promise<MemoryRememberResult> {
+      const explicitSupersedes = input.supersedes ?? []
+      const projectScope = input.scope === 'project'
+        && input.projectId !== null
+        && input.projectId !== undefined
+      let slotIds: string[] = []
+      if (explicitSupersedes.length === 0) {
+        // docs/36 §3.5: one active record per slot. Recall the scope without a
+        // lexical query and filter to the same kind+title so repeated writes
+        // revise the existing record (supersede chain) instead of duplicating.
+        try {
+          const payload = await call('/v1/recall', {
+            text: '',
+            ...projectScope ? { projectId: input.projectId } : {},
+            kinds: [input.kind],
+            limit: 50,
+          })
+          const title = input.title.trim().toLowerCase()
+          slotIds = hitsOf(payload.hits)
+            .filter((hit) => hit.scope === input.scope
+              && hit.kind === input.kind
+              && hit.title.trim().toLowerCase() === title)
+            .map((hit) => hit.id)
+        } catch {
+          // Best-effort: a failed lookup must not block the write.
+          slotIds = []
+        }
+      }
+      if (explicitSupersedes.length === 0 && slotIds.length === 1) {
+        const payload = await call('/v1/revise', {
+          id: slotIds[0],
+          ...projectScope ? { projectId: input.projectId } : {},
+          patch: {
+            text: input.text,
+            ...input.facts === undefined ? {} : { facts: input.facts },
+            ...input.tags === undefined ? {} : { tags: input.tags },
+            ...input.confidence === undefined ? {} : { confidence: input.confidence },
+          },
+        })
+        const record = asRecord(payload.record)
+        const recordId = record !== null && typeof record.id === 'string' ? record.id : null
+        return {
+          written: recordId !== null,
+          recordId,
+          reason: 'revised existing slot record in agent-rag',
+        }
+      }
+      const supersedes = [
+        ...explicitSupersedes,
+        ...slotIds.filter((id) => !explicitSupersedes.includes(id)),
+      ]
       const payload = await call('/v1/remember', {
         scope: input.scope,
         ...input.projectId === null || input.projectId === undefined
@@ -262,7 +319,7 @@ export function createAgentRagProvider(
         text: input.text,
         ...input.facts === undefined ? {} : { facts: input.facts },
         ...input.tags === undefined ? {} : { tags: input.tags },
-        ...input.supersedes === undefined ? {} : { supersedes: input.supersedes },
+        ...supersedes.length === 0 ? {} : { supersedes },
         ...input.confidence === undefined ? {} : { confidence: input.confidence },
       })
       const record = asRecord(payload.record)

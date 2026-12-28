@@ -78,7 +78,7 @@ import {
   renderMailTodos,
   searchMail,
 } from '@dsh-wfxm/mail'
-import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createAgentRagRecordProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagCorpusSnapshot, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, snapshotAgentRagCorpusHealth, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
+import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createAgentRagRecordStateProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagCorpusSnapshot, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, snapshotAgentRagCorpusHealth, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
 import { createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
@@ -1782,11 +1782,18 @@ async function main() {
           let agentRagSlotConflicts = 0
           let agentRagOpsHint = null
           if (memoryProvider?.name === 'agent-rag') {
+            const ragConfig = readMemoryProviderConfig(process.env)
+            // docs/36 A.6 drift pass: reconcile retires confirmed proposals whose
+            // corpus record is gone, so it needs the same tri-state probe as O2.
+            const recordState = ragConfig.agentRag === null
+              ? undefined
+              : createAgentRagRecordStateProbe(ragConfig.agentRag)
             try {
               const reconcile = await reconcileAgentRagConfirmedProposals({
                 store: memoryStore,
                 provider: memoryProvider,
                 probe: createPathProbe(),
+                ...recordState === undefined ? {} : { recordState },
               })
               reconcileHint = formatAgentRagProposalReconcile(reconcile)
               g5Orphans = reconcile.stillOrphaned
@@ -1797,11 +1804,10 @@ async function main() {
               log('patrol:warn', `G5 reconcile failed: ${error instanceof Error ? error.message : String(error)}`)
             }
             try {
-              const ragConfig = readMemoryProviderConfig(process.env)
               if (ragConfig.agentRag !== null) {
                 const snapshot = await snapshotAgentRagCorpusHealth({
                   store: memoryStore,
-                  recordExists: createAgentRagRecordProbe(ragConfig.agentRag),
+                  recordState: createAgentRagRecordStateProbe(ragConfig.agentRag),
                   agentRag: ragConfig.agentRag,
                   now: to,
                 })

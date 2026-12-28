@@ -28,7 +28,7 @@ import {
   createCapabilitiesAdminRoutes,
   type AdminRoute,
 } from './web/capabilities-admin.js'
-import { createAgentRagRecordProbe } from './agent-rag-provider.js'
+import { createAgentRagRecordStateProbe } from './agent-rag-provider.js'
 import { snapshotAgentRagCorpusHealth, type AgentRagCorpusHealthSnapshot } from './agent-rag-ops-health.js'
 import {
   DEFAULT_MEMORY_CHARS,
@@ -1044,7 +1044,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         if (ragConfig.agentRag !== null) {
           agentRagCorpus = await snapshotAgentRagCorpusHealth({
             store: deps.store,
-            recordExists: createAgentRagRecordProbe(ragConfig.agentRag, deps.fetchImpl),
+            recordState: createAgentRagRecordStateProbe(ragConfig.agentRag, deps.fetchImpl),
             agentRag: ragConfig.agentRag,
             fetchImpl: deps.fetchImpl,
             now: at,

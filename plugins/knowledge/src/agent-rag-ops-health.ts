@@ -3,8 +3,8 @@
  * Read-only: local split-corpus drift + confirmed proposal fact_id presence.
  */
 
+import { fetchAgentRagSlotConflicts, type AgentRagRecordState } from './agent-rag-provider.js'
 import type { AgentRagMemoryConfig } from './memory-provider.js'
-import { fetchAgentRagSlotConflicts } from './agent-rag-provider.js'
 import type { MemoryStore } from './store.js'
 
 export interface AgentRagOpsHealthReport {
@@ -19,7 +19,11 @@ export interface AgentRagOpsHealthReport {
 
 export interface AgentRagOpsHealthOptions {
   store: MemoryStore
-  recordExists: (recordId: string) => Promise<boolean>
+  /**
+   * Tri-state probe: only `absent` counts as drift. `unknown` (corpus down or
+   * old version without `/v1/history`) must not raise drift alarms.
+   */
+  recordState: (recordId: string) => Promise<AgentRagRecordState>
   proposalDriftLimit?: number
   now?: Date
 }
@@ -41,8 +45,8 @@ export async function checkAgentRagOpsHealth(
   let proposalDriftCount = 0
   for (const row of confirmed.slice(0, driftLimit)) {
     const factId = row.factId as string
-    const exists = await options.recordExists(factId)
-    if (exists) continue
+    const state = await options.recordState(factId)
+    if (state !== 'absent') continue
     proposalDriftCount += 1
     if (driftSample.length < 3) {
       driftSample.push(`${row.id.slice(0, 8)}→${factId.slice(0, 8)}`)

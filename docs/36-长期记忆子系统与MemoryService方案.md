@@ -164,6 +164,11 @@ candidate ──(reject)──► rejected
 
 迁移与 API：**对外以 agent-rag kind/status 为准**；dsh 工具层做适配，不再新增 `task_outcome` 列值。
 
+**同槽写入（2026-12-28）**：dsh 经 agent-rag 写入（G5 confirm / `mem_remember` / 对账补写）时，先按
+scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`（旧记录 `status=superseded`，
+新记录带 `supersedes`/`prevId` 链），避免重复写入堆出同槽冲突；`PMEM` 真机夹具同槽同文复用、异文修订，
+重跑不再新增 convention。见 [16 §12.318](16-部署与运行.md)。
+
 ---
 
 ## 四、管家层 vs 任务层：双 View、单 Service
@@ -553,6 +558,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2 | MemoryClient | `POST /v1/remember`（或 task report 形） |
 | 3 | ops | `confirmed` + `fact_id`=远端 `recordId` |
 | 失败 | 对账队列 | proposal=confirmed 但无 recordId → 告警 + 重试 |
+| 漂移 | 对账队列 | proposal=confirmed 但 `fact_id` 在正本已无记录（遗忘/库重置）→ **标 `expired`，不重放**；记录探测三态、仅 `absent` 动手（[16 §12.317](16-部署与运行.md)、[15 §17.7](15-数据与契约.md)） |
 
 ---
 
@@ -625,3 +631,5 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-25 | v1.2 补：agent-rag 尚无 `environment` kind，迁入须在阶段 0 映射表拍板 |
 | 2026-12-25 | v1.3：附录 A 字段/kind 映射草案；附录 B 记忆职责全景与 P0–P2 缺口 |
 | 2026-12-25 | v1.4：**A.4 方案甲定为默认**（扩展 `environment` kind + A.4.1 evidence 样例）；弃用方案乙 |
+| 2026-12-28 | v1.5：A.6 补「漂移」行——confirmed 但正本记录已不存在时标 `expired`（尊重遗忘），探测改三态，见 [16 §12.317](16-部署与运行.md) |
+| 2026-12-28 | v1.6：§3.5 补同槽写入——dsh 写 agent-rag 前查槽，唯一命中走 `revise`（旧记录 `superseded`），PMEM 夹具同槽复用，见 [16 §12.318](16-部署与运行.md) |

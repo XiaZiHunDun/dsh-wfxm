@@ -110,6 +110,29 @@ export function judgeAgentRagRememberOk(result) {
   }
 }
 
+/**
+ * Keep PMEM slot writes idempotent (docs/36 §3.5): re-running the smoke must
+ * not pile up same-kind+title conventions. Reuse an identical record, revise
+ * a changed one, and only write when the slot is empty.
+ *
+ * @param {Array<{ id?: string, scope?: string, kind?: string, title?: string, text?: string }>} hits
+ * @param {{ scope: string, kind: string, title: string, text: string }} target
+ * @returns {{ action: 'reuse' | 'revise' | 'write', recordId: string | null }}
+ */
+export function decideAgentRagSlotWrite(hits, target) {
+  const wantedTitle = target.title.trim().toLowerCase()
+  const matches = (hits ?? []).filter((hit) => typeof hit?.id === 'string'
+    && hit.id !== ''
+    && hit.scope === target.scope
+    && hit.kind === target.kind
+    && typeof hit.title === 'string'
+    && hit.title.trim().toLowerCase() === wantedTitle)
+  if (matches.length === 0) return { action: 'write', recordId: null }
+  const identical = matches.find((hit) => hit.text === target.text)
+  if (identical !== undefined) return { action: 'reuse', recordId: identical.id }
+  return { action: 'revise', recordId: matches[0].id }
+}
+
 /** @param {Array<{ scope?: string, text?: string }>} hits @param {string} port */
 export function judgeAgentRagProjectHit(hits, port = PMEM_PROJECT_SENTINEL_PORT) {
   const texts = (hits ?? []).map((h) => (typeof h.text === 'string' ? h.text : '')).join('\n')

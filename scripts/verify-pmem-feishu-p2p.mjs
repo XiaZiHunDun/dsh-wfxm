@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import {
+  decideAgentRagSlotWrite,
   judgeAgentRagProjectHit,
   judgeAgentRagProjectRoot,
   judgeAgentRagRememberOk,
@@ -137,6 +138,33 @@ check('judgeCrossProjectRefusal rejects leaked port', () => {
     { leakPort: '8787' },
   )
   assert.equal(result.ok, false)
+})
+
+check('decideAgentRagSlotWrite reuses identical slot, revises changed, writes empty', () => {
+  const target = {
+    scope: 'project',
+    kind: 'convention',
+    title: '集成测试哨兵端口',
+    text: '本项目集成测试哨兵端口是 19443',
+  }
+  const hits = [{
+    id: 'r-1',
+    scope: 'project',
+    kind: 'convention',
+    title: '集成测试哨兵端口',
+    text: '本项目集成测试哨兵端口是 19443',
+  }]
+  assert.deepEqual(decideAgentRagSlotWrite(hits, target), { action: 'reuse', recordId: 'r-1' })
+  assert.deepEqual(
+    decideAgentRagSlotWrite(hits, { ...target, text: '本项目集成测试哨兵端口是 19555' }),
+    { action: 'revise', recordId: 'r-1' },
+  )
+  assert.deepEqual(decideAgentRagSlotWrite([], target), { action: 'write', recordId: null })
+  // Different kind or title is a different slot.
+  assert.deepEqual(
+    decideAgentRagSlotWrite([{ ...hits[0], title: '仓库根目录' }], target),
+    { action: 'write', recordId: null },
+  )
 })
 
 console.log(`\npmem-feishu-p2p judges: ${passed} passed, ${failed} failed`)
