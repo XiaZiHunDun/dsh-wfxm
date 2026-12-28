@@ -171,7 +171,26 @@ try {
       components.push('config')
     }
     if (agentRagDataDir !== null && existsSync(agentRagDataDir)) {
-      cpSync(agentRagDataDir, join(staging, 'agent-rag-data'), { recursive: true, dereference: false })
+      const ragOut = join(staging, 'agent-rag-data')
+      mkdirSync(ragOut, { recursive: true })
+      const ragSqlite = join(agentRagDataDir, 'memory.sqlite')
+      if (existsSync(ragSqlite)) {
+        // Same rule as ops.sqlite: a standalone VACUUM INTO snapshot folds WAL in.
+        // Never copy memory.sqlite + -wal + -shm hot (not atomic under live writes).
+        const ragDb = new DatabaseSync(ragSqlite, { readOnly: true })
+        try {
+          const escaped = join(ragOut, 'memory.sqlite').replaceAll("'", "''")
+          ragDb.exec(`VACUUM INTO '${escaped}'`)
+          const integrity = ragDb.prepare('PRAGMA integrity_check').get().integrity_check
+          if (integrity !== 'ok') fail(`agent-rag memory.sqlite integrity_check = ${integrity}`)
+        } finally {
+          ragDb.close()
+        }
+      }
+      for (const entry of readdirSync(agentRagDataDir)) {
+        if (entry === 'memory.sqlite' || entry === 'memory.sqlite-wal' || entry === 'memory.sqlite-shm') continue
+        cpSync(join(agentRagDataDir, entry), join(ragOut, entry), { recursive: true, dereference: false })
+      }
       components.push('agent-rag-data')
     }
 

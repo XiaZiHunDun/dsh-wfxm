@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 
 import { createMemoryStore } from '@dsh-wfxm/knowledge'
 
@@ -87,10 +88,17 @@ writeFileSync(join(dataDir, 'media', '2026-12-03', 'generated.png'), 'media payl
 const agentRagDataDir = join(dataDir, 'agent-rag-data')
 mkdirSync(agentRagDataDir, { recursive: true })
 writeFileSync(join(agentRagDataDir, 'memory.json'), '{"records":[]}\n')
+// Seed agent-rag's sqlite store in WAL mode and keep the writer open so the
+// committed row lives in memory.sqlite-wal while backup runs (docs/16 §七).
+const ragDb = new DatabaseSync(join(agentRagDataDir, 'memory.sqlite'))
+ragDb.exec('PRAGMA journal_mode = WAL')
+ragDb.exec('CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)')
+ragDb.exec("INSERT INTO meta (k, v) VALUES ('wal-row', 'committed')")
 
 let archivePath = null
 
 check('backup：产生归档 + sha256 + manifest，restic 未配置时明说跳过', () => {
+  assert(existsSync(join(agentRagDataDir, 'memory.sqlite-wal')), 'seed did not leave WAL data')
   const result = node([scripts.backup, '--data-dir', dataDir, '--out', outDir], {
     env: { DSH_WFXM_AGENT_RAG_DATA_DIR: agentRagDataDir },
   })
@@ -106,6 +114,7 @@ check('backup：产生归档 + sha256 + manifest，restic 未配置时明说跳�
   assert(result.output.includes('restic: skipped'), result.output)
   return `${archives[0]}`
 })
+ragDb.close()
 
 check('restore-drill：还原到干净目录，integrity/计数一致，八步自检通过', () => {
   const into = join(tempDir('restore'), 'copy')
@@ -124,6 +133,19 @@ check('restore-drill：还原到干净目录，integrity/计数一致，八步�
   assert(existsSync(join(into, 'snapshots', 'blob-1.txt')), 'snapshot component not restored')
   assert(existsSync(join(into, 'media', '2026-12-03', 'generated.png')), 'media component not restored')
   assert(existsSync(join(into, 'agent-rag-data', 'memory.json')), 'agent-rag-data component not restored')
+  const restoredRag = join(into, 'agent-rag-data', 'memory.sqlite')
+  assert(existsSync(restoredRag), 'agent-rag sqlite snapshot not restored')
+  assert(!existsSync(`${restoredRag}-wal`) && !existsSync(`${restoredRag}-shm`), 'restored snapshot carries -wal/-shm')
+  const restoredDb = new DatabaseSync(restoredRag, { readOnly: true })
+  try {
+    assert(
+      restoredDb.prepare("SELECT v FROM meta WHERE k = 'wal-row'").get()?.v === 'committed',
+      'committed WAL row missing from restored sqlite snapshot',
+    )
+    assert(restoredDb.prepare('PRAGMA integrity_check').get().integrity_check === 'ok', 'restored sqlite integrity failed')
+  } finally {
+    restoredDb.close()
+  }
   assert(existsSync(join(into, 'manifest.json')), 'manifest not restored')
   assert(!existsSync(join(into, 'must-not-be-used.sqlite')), 'inherited DSH_WFXM_DB was used')
   assert(!existsSync(join(into, 'must-not-be-used-workspace')), 'inherited DSH_WFXM_WORKDIR was used')
