@@ -559,6 +559,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 3 | ops | `confirmed` + `fact_id`=远端 `recordId` |
 | 失败 | 对账队列 | proposal=confirmed 但无 recordId → 告警 + 重试 |
 | 漂移 | 对账队列 | proposal=confirmed 但 `fact_id` 在正本已无记录（遗忘/库重置）→ **标 `expired`，不重放**；记录探测三态、仅 `absent` 动手（[16 §12.317](16-部署与运行.md)、[15 §17.7](15-数据与契约.md)） |
+| 同槽 | 确认 / 对账 | 同槽（scope+project+kind+subject+predicate）仅保留最新一条 `confirmed`，旧行标 `expired`；确认时即时退场、对账清理存量（[15 §17.9](15-数据与契约.md)、[16 §12.320](16-部署与运行.md)） |
 
 ---
 
@@ -633,3 +634,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-25 | v1.4：**A.4 方案甲定为默认**（扩展 `environment` kind + A.4.1 evidence 样例）；弃用方案乙 |
 | 2026-12-28 | v1.5：A.6 补「漂移」行——confirmed 但正本记录已不存在时标 `expired`（尊重遗忘），探测改三态，见 [16 §12.317](16-部署与运行.md) |
 | 2026-12-28 | v1.6：§3.5 补同槽写入——dsh 写 agent-rag 前查槽，唯一命中走 `revise`（旧记录 `superseded`），PMEM 夹具同槽复用，见 [16 §12.318](16-部署与运行.md) |
+| 2026-12-28 | v1.7：A.6 补同槽行——提案确认/对账每槽保留最新 `confirmed`；agent-rag audit 忽略 `validTo` 过期记录 |
