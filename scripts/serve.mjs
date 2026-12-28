@@ -556,6 +556,15 @@ async function main() {
               projectId: task.projectId ?? null,
               omitRecordIds: deskIds,
             })
+            // docs/36 §4.3 / §十三: record-level observation of same-turn
+            // duplicate injection (usage-report aggregates `task:memory` lines).
+            const overlap = block.recordIds.filter((id) => deskIds.includes(id)).length
+            log('task:memory', JSON.stringify({
+              taskId: task.id,
+              desk: deskIds.length,
+              injected: block.recordIds.length,
+              overlap,
+            }))
             return finalizeTaskMemoryContext(block, deskIds)
           },
           // Slice BK (I5): tokens always recorded; USD only when prices are set.

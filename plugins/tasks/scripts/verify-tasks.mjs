@@ -4166,6 +4166,36 @@ await check('usage-report：--since 支持 7d / 24h / ISO 日期', async () => {
   return 'ok'
 })
 
+await check('usage-report：同 turn 重复注入按记录级统计（docs/36 §十三）', async () => {
+  const { parseTaskMemoryLog, summarizeMemoryDedup } = await import('../../../scripts/usage-report.mjs')
+  const log = [
+    '[2026-12-28T14:00:00.000Z] task:memory {"taskId":"t1","desk":2,"injected":1,"overlap":0}',
+    '[2026-12-28T14:01:00.000Z] task:memory {"taskId":"t2","desk":1,"injected":2,"overlap":1}',
+    '[2026-12-28T14:02:00.000Z] task:memory not-json',
+    'noise line',
+  ].join('\n')
+  const entries = parseTaskMemoryLog(log)
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].taskId, 't1')
+  assert.equal(entries[1].overlap, 1)
+  const turns = [
+    { record_ids_json: '["a","b"]' },
+    { record_ids_json: '["c"]' },
+  ]
+  const summary = summarizeMemoryDedup(turns, entries)
+  assert.equal(summary.deskTurns, 2)
+  assert.equal(summary.deskRecords, 3)
+  assert.equal(summary.injectedRecords, 3)
+  assert.equal(summary.duplicateRecords, 1)
+  assert.equal(summary.rate, 1 / 6)
+  assert.equal(summary.pass, false)
+  const clean = summarizeMemoryDedup(turns, [entries[0]])
+  assert.equal(clean.duplicateRecords, 0)
+  assert.equal(clean.pass, true)
+  assert.equal(summarizeMemoryDedup([], []).pass, null)
+  return summary
+})
+
 rmSync(dir, { recursive: true, force: true })
 rmSync(outboxDir, { recursive: true, force: true })
 

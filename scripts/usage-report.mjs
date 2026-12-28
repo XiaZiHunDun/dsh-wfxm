@@ -22,8 +22,8 @@
  * Defaults: db `$DSH_WFXM_DATA_DIR/ops.sqlite`, window 7 days.
  */
 
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -144,6 +144,73 @@ export function summarizeInjection(rows) {
   }
 }
 
+/**
+ * Parse `task:memory` lines written by serve.mjs (docs/36 §4.3):
+ * `[<ISO time>] task:memory {"taskId":"…","desk":N,"injected":N,"overlap":N}`.
+ */
+export function parseTaskMemoryLog(text) {
+  const entries = []
+  for (const line of String(text ?? '').split('\n')) {
+    const marker = '] task:memory '
+    const at = line.indexOf(marker)
+    if (at < 0) continue
+    const stamp = line.startsWith('[') ? line.slice(1, at) : ''
+    const time = Date.parse(stamp)
+    if (Number.isNaN(time)) continue
+    let payload = null
+    try {
+      payload = JSON.parse(line.slice(at + marker.length))
+    } catch {
+      continue
+    }
+    if (payload === null || typeof payload !== 'object') continue
+    entries.push({
+      at: time,
+      taskId: typeof payload.taskId === 'string' ? payload.taskId : '',
+      desk: Number(payload.desk ?? 0) || 0,
+      injected: Number(payload.injected ?? 0) || 0,
+      overlap: Number(payload.overlap ?? 0) || 0,
+    })
+  }
+  return entries
+}
+
+/**
+ * Same-turn full-text duplicate injection rate (docs/36 §十三, record level):
+ * duplicates / (desk ledger records + task injected records).
+ */
+export function summarizeMemoryDedup(turns, logEntries, options = {}) {
+  const threshold = options.threshold ?? 0.05
+  let deskRecords = 0
+  for (const turn of turns ?? []) {
+    let ids = []
+    try {
+      ids = JSON.parse(String(turn.record_ids_json ?? '[]'))
+    } catch {
+      ids = []
+    }
+    if (Array.isArray(ids)) deskRecords += ids.length
+  }
+  let injectedRecords = 0
+  let duplicateRecords = 0
+  for (const entry of logEntries ?? []) {
+    injectedRecords += Number(entry.injected ?? 0) || 0
+    duplicateRecords += Number(entry.overlap ?? 0) || 0
+  }
+  const total = deskRecords + injectedRecords
+  const rate = total === 0 ? 0 : duplicateRecords / total
+  return {
+    deskTurns: (turns ?? []).length,
+    taskInjections: (logEntries ?? []).length,
+    deskRecords,
+    injectedRecords,
+    duplicateRecords,
+    rate,
+    threshold,
+    pass: total === 0 ? null : rate < threshold,
+  }
+}
+
 function option(name, fallback) {  const args = process.argv.slice(2)
   const index = args.indexOf(`--${name}`)
   return index === -1 ? fallback : args[index + 1]
@@ -181,7 +248,26 @@ function main() {
     // Table arrives with gateway migration 012; an older library must not fail.
     injectionRows = []
   }
+  let ledgerRows = []
+  try {
+    ledgerRows = db.prepare(`
+      SELECT turn_key, record_ids_json, created_at
+      FROM memory_turn_ledger
+      WHERE created_at >= ?
+    `).all(new Date(start).toISOString())
+  } catch {
+    ledgerRows = []
+  }
   db.close()
+  const logPath = option('log', join(dirname(dbPath), 'serve.log'))
+  let logText = ''
+  try {
+    if (existsSync(logPath)) logText = readFileSync(logPath, 'utf8')
+  } catch {
+    logText = ''
+  }
+  const memoryEntries = parseTaskMemoryLog(logText).filter((entry) => entry.at >= start)
+  const dedup = summarizeMemoryDedup(ledgerRows, memoryEntries)
   const summary = summarizeUsage(rows)
   const injection = summarizeInjection(injectionRows)
   if (json) {
@@ -191,6 +277,7 @@ function main() {
       start: new Date(start).toISOString(),
       ...summary,
       injection,
+      dedup,
     }, null, 2))
     return
   }
@@ -218,6 +305,13 @@ function main() {
     console.log(`  被裁剪：${injection.trimmed.length === 0
       ? '无'
       : injection.trimmed.map((item) => `${item.block} ${fmt(item.count)} 次`).join(' · ')}`)
+  }
+  if (dedup.deskTurns === 0 && dedup.taskInjections === 0) {
+    console.log('记忆去重：本窗口内没有样本（需管家轮账本或任务注入日志）。')
+  } else {
+    const ratePct = (dedup.rate * 100).toFixed(1)
+    const verdict = dedup.pass === null ? '无样本' : dedup.pass ? '通过' : '未通过'
+    console.log(`记忆去重：管家 ${fmt(dedup.deskTurns)} 轮 / 任务 ${fmt(dedup.taskInjections)} 次 · 记录级重复 ${dedup.duplicateRecords}/${dedup.deskRecords + dedup.injectedRecords} = ${ratePct}%（判据 < ${(dedup.threshold * 100).toFixed(0)}%，${verdict}）`)
   }
   console.log('不做单价（2026-12-18 决定）：只报 token 用量；注入体积按字计（中文约 1 字 ≈ 0.6–0.7 token）。')
 }

@@ -406,7 +406,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 
 ## 十二、明确废弃（目标态生效后）
 
-1. 生产 **json 正本**。
+1. 生产 **json 正本**（2026-12-28 已迁 `memory.sqlite`，`memory.json` 仅作回滚保留）。
 2. **preference 双写**（local facts + agent-rag）。
 3. headless **任务「记住」用户偏好**（S1 仅管家）。
 4. **第三正本**（agentmemory、向量库、session log 当知识库）。
@@ -419,7 +419,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | 维度 | 指标 |
 |------|------|
 | 正确性 | 35 L1 六类场景全绿；跨项目串台 0 |
-| 两层 | 同 turn 全文重复注入率 < 5%（record 级统计） |
+| 两层 | 同 turn 全文重复注入率 < 5%（record 级统计；已接 `usage-report` 观测：`task:memory` 日志 + `memory_turn_ledger`，见 [16 §12.322](16-部署与运行.md)） |
 | 治理 | O2 月度跑通；库水位有趋势；F6 过期可见 |
 | 运维 | 季度 backup restore；migration 可回滚 |
 | 体验 | 显式记住 1s 内可 recall；提案 24h 内可决策 |
@@ -635,3 +635,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-28 | v1.5：A.6 补「漂移」行——confirmed 但正本记录已不存在时标 `expired`（尊重遗忘），探测改三态，见 [16 §12.317](16-部署与运行.md) |
 | 2026-12-28 | v1.6：§3.5 补同槽写入——dsh 写 agent-rag 前查槽，唯一命中走 `revise`（旧记录 `superseded`），PMEM 夹具同槽复用，见 [16 §12.318](16-部署与运行.md) |
 | 2026-12-28 | v1.7：A.6 补同槽行——提案确认/对账每槽保留最新 `confirmed`；agent-rag audit 忽略 `validTo` 过期记录 |
+| 2026-12-28 | v1.8：§十三 重复注入指标接入观测（`task:memory` + `usage-report`）；§十二 #1 json 正本已迁 sqlite |
