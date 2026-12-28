@@ -23,6 +23,7 @@ import {
   projectMemoryContext,
   registerMemoryTools,
   reconcileAgentRagConfirmedProposals,
+  resolveMemoryProposal,
   formatAgentRagProposalReconcile,
   checkAgentRagOpsHealth,
   formatAgentRagOpsHealth,
@@ -727,6 +728,118 @@ await check('reconcile keeps proposals when corpus answer is unknown', async () 
   return result.expired === 0
     && result.errors.length === 0
     && row?.status === 'confirmed'
+})
+
+await check('confirm retires earlier confirmed proposal in the same slot', async () => {
+  const local = createMemoryStore(join(dir, 'conv-slot-retire.sqlite'))
+  let seq = 0
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async () => {
+      seq += 1
+      return { written: true, recordId: `rec-${seq}`, reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const insertPreference = (value) => local.insertProposal({
+    fact: prepareFact({
+      subject: 'owner',
+      predicate: 'response_style',
+      value,
+      kind: 'preference',
+      source: 'user-confirmed',
+      scope: 'global',
+      projectId: null,
+      confidence: 0.9,
+      evidence: null,
+    }, now).fact,
+    reason: 'test slot retire',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const first = insertPreference('简洁')
+  const second = insertPreference('详细')
+  const other = local.insertProposal({
+    fact: prepareFact({
+      subject: 'project',
+      predicate: 'convention',
+      value: '提交前跑 lint',
+      kind: 'environment',
+      source: 'user-confirmed',
+      scope: 'project',
+      projectId: '66666666-6666-6666-6666-666666666666',
+      confidence: null,
+      evidence: {
+        probe: 'user-utterance',
+        value: '提交前跑 lint',
+        observedAt: now.toISOString(),
+        fingerprint: 'slot-other',
+      },
+    }, now).fact,
+    reason: 'test other slot',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const deps = { store: local, provider, probe: createPathProbe(), now: () => now }
+  await resolveMemoryProposal(deps, { id: first.id, decision: 'confirm' })
+  await resolveMemoryProposal(deps, { id: other.id, decision: 'confirm' })
+  await resolveMemoryProposal(deps, { id: second.id, decision: 'confirm' })
+  const firstRow = local.getProposal(first.id)
+  const secondRow = local.getProposal(second.id)
+  const otherRow = local.getProposal(other.id)
+  local.close()
+  return firstRow?.status === 'expired'
+    && firstRow?.resolvedAt !== null
+    && secondRow?.status === 'confirmed'
+    && secondRow?.factId === 'rec-3'
+    && otherRow?.status === 'confirmed'
+})
+
+await check('reconcile retires older confirmed proposals in the same slot', async () => {
+  const local = createMemoryStore(join(dir, 'conv-slot-dedupe.sqlite'))
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async () => ({ written: true, recordId: 'rec-dedupe', reason: 'stub' }),
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const insert = (value) => local.insertProposal({
+    fact: prepareFact({
+      subject: 'owner',
+      predicate: 'response_style',
+      value,
+      kind: 'preference',
+      source: 'user-confirmed',
+      scope: 'global',
+      projectId: null,
+      confidence: 0.9,
+      evidence: null,
+    }, now).fact,
+    reason: 'test reconcile dedupe',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const older = insert('简洁')
+  local.resolveProposal(older.id, 'confirmed', { factId: 'r-old', at: '2026-12-20T00:00:00.000Z' })
+  const newer = insert('详细')
+  local.resolveProposal(newer.id, 'confirmed', { factId: 'r-new', at: '2026-12-21T00:00:00.000Z' })
+  const result = await reconcileAgentRagConfirmedProposals({
+    store: local,
+    provider,
+    probe: createPathProbe(),
+    now: () => now,
+    recordState: async () => 'exists',
+  })
+  const olderRow = local.getProposal(older.id)
+  const newerRow = local.getProposal(newer.id)
+  local.close()
+  return result.deduped === 1
+    && result.expired === 0
+    && olderRow?.status === 'expired'
+    && newerRow?.status === 'confirmed'
 })
 
 await check('agent-rag mem_remember writes probed environment to provider', async () => {

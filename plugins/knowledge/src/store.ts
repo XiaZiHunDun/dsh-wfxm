@@ -177,6 +177,22 @@ export interface MemoryStore {
    * a missing record. Only confirmed rows transition; false when state changed.
    */
   expireConfirmedProposal(id: string, at?: string): boolean
+  /**
+   * docs/36 A.6: a newly confirmed proposal retires older confirmed proposals
+   * in the same slot (scope+project+kind+subject+predicate) so the ledger
+   * keeps one confirmed row per slot instead of accumulating duplicates.
+   */
+  expireConfirmedProposalsInSlot(
+    slot: {
+      scope: 'project' | 'global'
+      projectId: string | null
+      kind: string
+      subject: string
+      predicate: string
+    },
+    keepId: string,
+    at?: string,
+  ): number
   /** docs/36 §4.3: butler recall ids for one inbound turn (`turn_key` e.g. `msg:<id>`). */
   upsertTurnLedger(turnKey: string, recordIds: readonly string[], at: string): void
   getTurnLedger(turnKey: string): string[] | null
@@ -597,6 +613,12 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     `UPDATE memory_proposals SET status = 'expired', resolved_at = ?
       WHERE id = ? AND status = 'confirmed'`,
   )
+  const expireSlotConfirmedProposalsStmt = db.prepare(
+    `UPDATE memory_proposals SET status = 'expired', resolved_at = ?
+      WHERE status = 'confirmed' AND id <> ?
+        AND scope = ? AND kind = ? AND subject = ? AND predicate = ?
+        AND project_id IS ?`,
+  )
   const upsertTurnLedgerStmt = db.prepare(`
     INSERT INTO memory_turn_ledger(turn_key, record_ids_json, created_at)
     VALUES (?, ?, ?)
@@ -982,6 +1004,17 @@ export function createMemoryStore(dbPath: string): MemoryStore {
     expireConfirmedProposal(id, at) {
       return expireConfirmedProposalStmt
         .run(at ?? new Date().toISOString(), id).changes > 0
+    },
+    expireConfirmedProposalsInSlot(slot, keepId, at) {
+      return expireSlotConfirmedProposalsStmt.run(
+        at ?? new Date().toISOString(),
+        keepId,
+        slot.scope,
+        slot.kind,
+        slot.subject,
+        slot.predicate,
+        slot.projectId,
+      ).changes
     },
     upsertTurnLedger(turnKey, recordIds, at) {
       const key = turnKey.trim()

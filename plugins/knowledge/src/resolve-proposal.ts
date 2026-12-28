@@ -218,6 +218,17 @@ export async function resolveMemoryProposal(
       ...(stored.recordId === null ? {} : { factId: stored.recordId }),
       at: at.toISOString(),
     })
+    deps.store.expireConfirmedProposalsInSlot(
+      {
+        scope: proposal.scope,
+        projectId: proposal.projectId,
+        kind: proposal.kind,
+        subject: proposal.subject,
+        predicate: proposal.predicate,
+      },
+      proposal.id,
+      at.toISOString(),
+    )
     return {
       resolved: true,
       status: 'confirmed',
@@ -259,6 +270,19 @@ export async function resolveMemoryProposal(
     factId: stored.id,
     at: at.toISOString(),
   })
+  if (superseded) {
+    deps.store.expireConfirmedProposalsInSlot(
+      {
+        scope: proposal.scope,
+        projectId: proposal.projectId,
+        kind: proposal.kind,
+        subject: proposal.subject,
+        predicate: proposal.predicate,
+      },
+      proposal.id,
+      at.toISOString(),
+    )
+  }
   return {
     resolved: true,
     status: 'confirmed',
@@ -273,6 +297,8 @@ export interface AgentRagProposalReconcileResult {
   fixed: number
   /** Confirmed proposals retired because their corpus record is gone. */
   expired: number
+  /** Older same-slot confirmed proposals retired (ledger keeps one per slot). */
+  deduped: number
   stillOrphaned: number
   errors: string[]
 }
@@ -299,7 +325,7 @@ export async function reconcileAgentRagConfirmedProposals(
     || !('remember' in provider)
     || typeof provider.remember !== 'function'
   ) {
-    return { scanned: 0, fixed: 0, expired: 0, stillOrphaned: 0, errors: [] }
+    return { scanned: 0, fixed: 0, expired: 0, deduped: 0, stillOrphaned: 0, errors: [] }
   }
   const now = deps.now ?? (() => new Date())
   const at = now().toISOString()
@@ -378,10 +404,42 @@ export async function reconcileAgentRagConfirmedProposals(
       }
     }
   }
+  // Ledger slot dedupe: one confirmed proposal per slot, keep the newest.
+  // Covers historical accumulation from before confirm-time retirement.
+  let deduped = 0
+  const confirmedRows = deps.store.listProposals({ status: 'confirmed', limit: 500 })
+  const slots = new Map<string, typeof confirmedRows>()
+  for (const row of confirmedRows) {
+    const key = [row.scope, row.projectId ?? '', row.kind, row.subject, row.predicate].join('\u0000')
+    const bucket = slots.get(key) ?? []
+    bucket.push(row)
+    slots.set(key, bucket)
+  }
+  for (const bucket of slots.values()) {
+    if (bucket.length < 2) continue
+    const newest = [...bucket].sort((left, right) => {
+      const leftAt = Date.parse(left.resolvedAt ?? left.createdAt)
+      const rightAt = Date.parse(right.resolvedAt ?? right.createdAt)
+      return (Number.isNaN(rightAt) ? 0 : rightAt) - (Number.isNaN(leftAt) ? 0 : leftAt)
+        || right.createdAt.localeCompare(left.createdAt)
+    })[0]!
+    deduped += deps.store.expireConfirmedProposalsInSlot(
+      {
+        scope: newest.scope,
+        projectId: newest.projectId,
+        kind: newest.kind,
+        subject: newest.subject,
+        predicate: newest.predicate,
+      },
+      newest.id,
+      at,
+    )
+  }
   return {
     scanned: orphans.length + drifted.length,
     fixed,
     expired,
+    deduped,
     stillOrphaned: orphans.length - fixed,
     errors,
   }
@@ -401,6 +459,9 @@ export function formatAgentRagProposalReconcile(
   }
   if (result.expired > 0) {
     lines.push(`G5 对账：${result.expired} 条 confirmed 的 fact_id 已不在 agent-rag，已标 expired（尊重遗忘，不再计入漂移）`)
+  }
+  if (result.deduped > 0) {
+    lines.push(`G5 对账：${result.deduped} 条同槽旧 confirmed 提案已标 expired（每槽保留最新一条）`)
   }
   if (result.errors.length > 0) {
     const preview = result.errors.slice(0, 2).join('; ')
