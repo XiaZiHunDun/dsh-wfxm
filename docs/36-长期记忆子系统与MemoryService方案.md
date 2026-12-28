@@ -192,12 +192,12 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 | **超时** | 与现行对齐起：**1500ms**（`createProviderMemoryReadPort`）；超时 → AR13 降级 | 3s（`/v1/context`）；失败 warn，任务继续 |
 | **调用方式** | 阶段 2 前：**嵌入式 MemoryClient**（async `MemoryReadPort`）；`assemble/butler` 为服务端原语，可嵌入式或 HTTP | 现行 executor HTTP `/v1/context`；目标 **TaskView** 包装同一原语 |
 | **写** | **仅宿主**：S1 显式、`resolveProposal`、auto-capture（仅渠道入站） | **模型**：`mem_remember` / `mem_propose`（受 kind 白名单，§5.1）；**宿主确定性**：E4 outbox |
-| **preference 写** | ✅ S1 / 确认提案 | **目标** ❌ 任务 `mem_remember` 写 preference（策略硬拒）；**现行** 工具仍可写 agent-rag，靠流程约束，阶段 2 门禁 |
+| **preference 写** | ✅ S1 / 确认提案 | **目标** ❌ 任务 `mem_remember` 写 preference（策略硬拒）；**现行（2026-12-28）** agent-rag 模式任务工具已拒写 preference（`tools.ts`），local 回退模式仍可写 |
 | **kind 可读** | preference, convention, profile, decision（摘要）；**路径类问答**靠 convention 或迁入后的 environment 摘要（§3.4） | 全 project/user 允许 kinds（召回侧） |
-| **kind 可写（目标）** | （不通过任务模型）仅 Ingress §6 | **现行** `environment` \| `preference`；**阶段 2** 扩展 convention/decision 或专用 API |
+| **kind 可写（目标）** | （不通过任务模型）仅 Ingress §6 | **现行** `environment` \| `preference`（agent-rag 模式 preference 拒写）；**阶段 2** 扩展 convention/decision 或专用 API |
 | **headless 写偏好** | ❌ 禁止派任务「记住」 | ❌ |
 
-\* `environment` 须经探针核验三态（13 §2.3）；写入在迁入 MemoryService 前仍落 `memory_facts`。
+\* `environment` 须经探针核验三态（13 §2.3）；agent-rag 模式下经 `gateFact` 后 `POST /v1/remember`（`kind=environment`），无 agent-rag 的部署仍落 `memory_facts`（§17.5/§17.6）。
 
 ### 4.3 去重规则（同 turn）
 
@@ -230,7 +230,7 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 |------|------------|-----------|---------|----------------|------|
 | `preference` | user | ✅ | ✅ | ❌ | 全局偏好 |
 | `profile` | user | ✅ | ✅ | ❌ | 画像 |
-| `convention` | project | ✅ | ✅ | 阶段 2 ✅ | 现行：G5 confirm 可能只在 `memory_facts` |
+| `convention` | project | ✅ | ✅ | 阶段 2 ✅ | 现行：G5 confirm 在 agent-rag 模式写 agent-rag（§17.6） |
 | `decision` | project | 摘要 | ✅ | 阶段 2 ✅ | 架构/技术决策 |
 | `task_summary` | project | ❌ | ✅ | E4 only | 幂等 `task_id`；不经 `mem_*` |
 | `environment` | project | 摘要* | ✅ | ✅** | **目标**：agent-rag 扩展此 kind（**A.4 甲**）；现行仅 dsh `memory_facts` |
