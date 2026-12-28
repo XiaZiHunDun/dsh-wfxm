@@ -204,6 +204,8 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 1. Butler 注入的 `record_id` 集合写入 **turn 账本**（**推荐**专用 `memory_turn_ledger`；若用 `route_decisions` 须限字段大小）。
 2. Task spawn 时：`TaskView` 不得对账本内 id 再注入全文；允许「未注入过的」记录补全。
 3. 子进程 `DSH_WFXM_MEMORY_INJECTED_IDS` 与账本对齐（延续现行 env 语义，单一真源在宿主）。
+4. HTTP 透传：dsh `provider.context` 把账本 id 作为 `excludeRecordIds` 发 `/v1/context`，agent-rag HTTP handler
+   必须透传给 `service.inject`（2026-12-28 `c588ff0f` 前被丢弃，导致同 turn 重复注入；观测见 [16 §12.322](16-部署与运行.md)）。
 
 ### 4.4 端口映射（23 对齐）
 
@@ -636,3 +638,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-28 | v1.6：§3.5 补同槽写入——dsh 写 agent-rag 前查槽，唯一命中走 `revise`（旧记录 `superseded`），PMEM 夹具同槽复用，见 [16 §12.318](16-部署与运行.md) |
 | 2026-12-28 | v1.7：A.6 补同槽行——提案确认/对账每槽保留最新 `confirmed`；agent-rag audit 忽略 `validTo` 过期记录 |
 | 2026-12-28 | v1.8：§十三 重复注入指标接入观测（`task:memory` + `usage-report`）；§十二 #1 json 正本已迁 sqlite |
+| 2026-12-28 | v1.9：§4.3 补 HTTP 透传——`/v1/context` 必须转发 `excludeRecordIds`（`c588ff0f` 修复）；观测首次验收重复率 0.0% |
