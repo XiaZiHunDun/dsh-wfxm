@@ -1,7 +1,7 @@
 # 36 — 长期记忆子系统与 MemoryService 方案（目标态）
 
-> **状态**：目标态定稿 **v1.4（2026-12-25）**——规格冻结入口；**实现按 §九 分阶段**，未开工前以现行
-> [15 §十七](15-数据与契约.md) + [35](35-长期记忆分析优化与验证方案.md) M1～M5 为准。
+> **状态**：目标态定稿 **v1.10（2026-12-28）**——规格冻结入口；**阶段 1 P0 三项已闭环**（§B.3），
+> 实现按 §九 分阶段，阶段 2/3 未开工前以现行 [15 §十七](15-数据与契约.md) + [35](35-长期记忆分析优化与验证方案.md) M1～M5 为准。
 > **附录**：[附录 A](#附录-a-agent-rag--dsh-wfxm-字段与-kind-映射草案) 映射表；[附录 B](#附录-b-personal-agent-记忆职责全景与方案覆盖度) 职责全景（识别/写入/…/冲突）。
 > **角色**：Personal Agent **多年持续使用**下的记忆架构 SSOT（与 [08](08-产品能力构想.md) F1–F6、
 > [11](11-架构锚定.md) 单一写者、[23](23-分层需求与功能设计.md) L2/L3 边界对齐）。
@@ -575,21 +575,21 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | # | 职责 | 产品锚点 | 机制要点 | 现行落点 | 36 / 阶段 | 缺口与优先级 |
 |---|------|----------|----------|----------|-----------|--------------|
 | 1 | **识别**（该不该记） | F4/F3、G5 | 显式规则 + 可选 LLM；噪音过滤 | `extractMemoryCandidate`、`captureMemoryFromTurn`、G5 提案 | E2；§6 | **P1** 陌生域/口语覆盖靠 L3 与 F29；临时指令误写率需持续压（35 D1） |
-| 2 | **写入**（记到哪里） | F3/F4、S-W | 四 Ingress；AR23 门面 | S1、auto-capture、`mem_*`、outbox | §6、§3.4 | **P0** convention confirm 只落 `memory_facts`（§1.4） |
-| 3 | **结构化** | 13 §2.3 | 事实卡 / title+text / profile 图 | dsh 三要素；agent-rag `facts[]`、`profile.relationships` | MemoryService 统一 | **P1** 按 **A.4.1** 在 agent-rag 落地校验（阶段 1） |
-| 4 | **归并**（去重合并） | 35 F23、G5 | 同槽去重、提案去重、画像 merge | recall-first dedup、`mergeSessionProfile`（agent-rag） | MemoryAssembler 账本 | **P1** 同 turn 双注入；**P2** 跨渠道重复 preference |
-| 5 | **更新**（改旧值） | D3、13 | supersede 链，不静默覆盖 | `supersedes`、auto-capture 更新信号、`memory_revise`（agent-rag） | §3.2、§3.5 | **P0** 目标态任务禁写 preference；**P1** salience 排序勿压过相关性（35 M4） |
-| 6 | **版本管理** | 13、O2 | 只取代不删；历史可查 | `superseded_by`、`GET memory_history` / revise | §3.5 | **P1** dsh 与 agent-rag 链字段统一导入 export |
-| 7 | **冲突消解** | 13 §2.3、D3 | 探针三态；多 active 告警 | `gateFact`、`checkFacts`（local）；agent-rag 写入校验 | 策略引擎 §5.2 | **P1** O2「多 active」扩到 MemoryService；**P1** 多助手 concurrent write |
-| 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1** 会话压缩不含事实（13）；记忆 `compact` 须可 restore |
-| 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2** J11 承诺与 `commitment.validTo` 联动 |
-| 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1** 同义改写 D 组；L2 融合门禁 |
-| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0** Butler+Task 去重；AR13 文案 |
-| 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2** 反馈驱动 ranking_profile |
-| 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1** O2 覆盖 agent-rag 正本 |
+| 2 | **写入**（记到哪里） | F3/F4、S-W | 四 Ingress；AR23 门面 | S1、auto-capture、`mem_*`、outbox | §6、§3.4 | **P0 ✅ 已闭环（2026-12-28）**：agent-rag 模式下 preference/convention/environment 确认走 agent-rag 正本，任务禁写 preference；local 仅作无 agent-rag 部署回退（§17.6、§12.322） |
+| 3 | **结构化** | 13 §2.3 | 事实卡 / title+text / profile 图 | dsh 三要素；agent-rag `facts[]`、`profile.relationships` | MemoryService 统一 | **P1 ✅ 已落地（2026-12-28）**：A.4.1 证据校验在 agent-rag（`environmentKindIssues`，§17.6） |
+| 4 | **归并**（去重合并） | 35 F23、G5 | 同槽去重、提案去重、画像 merge | recall-first dedup、`mergeSessionProfile`（agent-rag） | MemoryAssembler 账本 | **P1 ✅ 已闭环（2026-12-28）**：同 turn 双注入由账本 + `omitRecordIds`/`excludeRecordIds`（`c588ff0f`）拦截，观测重复率 0.0%（§12.322）；**P2** 跨渠道重复 preference 未做 |
+| 5 | **更新**（改旧值） | D3、13 | supersede 链，不静默覆盖 | `supersedes`、auto-capture 更新信号、`memory_revise`（agent-rag） | §3.2、§3.5 | **P0 ✅ 已闭环**：agent-rag 模式任务工具拒写 preference（`tools.ts`）；**P1 ✅ 已收口**：M4 salience 融合验收（总 Recall 100%，35 §8.5） |
+| 6 | **版本管理** | 13、O2 | 只取代不删；历史可查 | `superseded_by`、`GET memory_history` / revise | §3.5 | **P1** dsh 与 agent-rag 链字段统一导入 export（未做） |
+| 7 | **冲突消解** | 13 §2.3、D3 | 探针三态；多 active 告警 | `gateFact`、`checkFacts`（local）；agent-rag 写入校验 | 策略引擎 §5.2 | **P1** O2「多 active」扩到 MemoryService（阶段 2）；**P1** 多助手 concurrent write（未做） |
+| 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1** 会话压缩不含事实（13）；记忆 `compact` 须可 restore（阶段 3） |
+| 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2** J11 承诺与 `commitment.validTo` 联动（未做） |
+| 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1 ✅ 已达标**：同义改写 D 组 8.3%→100%（M4 查询扩展，`verify-memory-l1` 门禁）；完整 22 轮 L2 回放按需手跑、不作每发版硬门禁（35 §8.5） |
+| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 剩余**：AR13 文案真机统一 |
+| 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2** 反馈驱动 ranking_profile（未做） |
+| 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅ 已闭环（2026-12-28）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `mem_health.agentRagCorpus` + G5 对账，§12.314/§12.317/§12.320）；`/v1/audit/run` 五类体检属阶段 3 |
 | 14 | **隔离** | E6、D2 | project 过滤 | `liveFacts`、`prepareFact`、recall scope | §5.2 | 已达标（0 串台）；须回归门禁 |
 | 15 | **脱敏 / 敏感级** | H7 | 写入脱敏、secret 过滤 | `redact`、`includeSensitive` | A.5 | 持续：日志/回执/记忆同标准 |
-| 16 | **备份 / 迁机** | M2 | export/import checksum | agent-rag CLI、35 M2 | §8 | **P1** 与 ops 提案 workflow 一并备份说明 |
+| 16 | **备份 / 迁机** | M2 | export/import checksum | agent-rag CLI、35 M2 | §8 | **P1 ✅ 已落地（2026-12-28）**：备份含 `agent-rag-data/`（`memory.sqlite` 走 `VACUUM INTO` 快照、不拷 `-wal`/`-shm`），提案表在 `ops.sqlite` 同归档（§七、§12.324） |
 | 17 | **不可用降级** | AR13 | 明示无记忆 | ReadPort 超时、空 context | §4.2 | 已部分落地；须真机文案统一 |
 | 18 | **会话内记忆** | F1 | 近轮窗口 + 索引 | `session_turns`、`SESSION_INDEX`、dsh log | §3.3；非 MemoryService 正本 | **P1** 与会话压缩边界（B.2） |
 | 19 | **长任务上下文** | F2 | compaction-basic | dsh 插件 | **不在 36 替换** | 36 须**显式非目标**：不换 dsh 压缩器 |
@@ -607,7 +607,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 结论 | 说明 |
 |----------|------|
 | **机制面** | 识别→写→结构→版本→冲突→召回→注入→遗忘→治理 **在 08/13/35/agent-rag 均有对应件**；36 把它们收到 MemoryService + 双 View 下，**没有缺一整类职责**。 |
-| **Personal Agent 体验面** | **P0** 三项先于新功能：**① confirm 与召回同正本**；**② Butler/Task 注入去重**；**③ environment 按 A.4 甲实现并迁完**（探针宿主、证据 A.4.1）。 |
+| **Personal Agent 体验面** | **P0 三项已于 2026-12-28 全部闭环**：**① confirm 与召回同正本**（§17.6）；**② Butler/Task 注入去重**（观测 0.0%，§12.322）；**③ environment 按 A.4 甲实现并迁完**（`memory_facts` 0 条，`memory.sqlite` 正本，§12.322）。 |
 | **不计代价的质量顶** | **P1 队列**：相关性×显著度融合（M4）、O2 全正本、Assembler、对账与映射表落地；**P2**：反馈调权、J11、文档结论抽取。 |
 | **36 自身待补** | 附录 A 已草案化（含 A.4.1 evidence 样例）；**对账 job 规格** 已写入 [16 §12.313](16-部署与运行.md)。 |
 
@@ -639,3 +639,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-28 | v1.7：A.6 补同槽行——提案确认/对账每槽保留最新 `confirmed`；agent-rag audit 忽略 `validTo` 过期记录 |
 | 2026-12-28 | v1.8：§十三 重复注入指标接入观测（`task:memory` + `usage-report`）；§十二 #1 json 正本已迁 sqlite |
 | 2026-12-28 | v1.9：§4.3 补 HTTP 透传——`/v1/context` 必须转发 `excludeRecordIds`（`c588ff0f` 修复）；观测首次验收重复率 0.0% |
+| 2026-12-28 | v1.10：B.1/B.3 状态刷新——阶段 1 P0 三项及 #2/#3/#4/#5/#10/#11/#13/#16 已闭环/达标，剩余项标注为阶段 2/3 或未做 |
