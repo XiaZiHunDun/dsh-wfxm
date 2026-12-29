@@ -350,6 +350,7 @@ export function createAgentRagProvider(
       const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/recall', {
         text: input.text,
+        rankBy: 'feedback',
         ...projectId === null || projectId === undefined
           ? {}
           : { projectId },

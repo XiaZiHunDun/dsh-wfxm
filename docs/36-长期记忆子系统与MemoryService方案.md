@@ -388,7 +388,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | GET | `/v1/health` | 可达 + 延迟 |
 | GET | `/v1/stats` | 条数、scope、kind |
 | POST | `/v1/audit/run` | O2 五类体检（**已实现 2026-12-29**，`30803041`；`mem_health.agentRagCorpus.audit` 已接入） |
-| GET | `/v1/ranking_profile` | 检索配置版本（**规划**；实现随阶段 4） |
+| GET | `/v1/ranking-profile` | 反馈推导的只读排序画像（**已实现 2026-12-29**，agent-rag `79df11b1`；`rankBy: "feedback"` + inject 共用） |
 | POST | `/v1/tasks/report` | **现行**任务结论；E4 宿主 outbox 投递 |
 
 ### 10.5 与现行 `/v1/*` 映射
@@ -598,7 +598,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2** J11 承诺与 `commitment.validTo` 联动（未做） |
 | 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1 ✅ 已达标**：同义改写 D 组 8.3%→100%（M4 查询扩展，`verify-memory-l1` 门禁）；完整 22 轮 L2 回放按需手跑、不作每发版硬门禁（35 §8.5） |
 | 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/assemble/butler`、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 ✅（2026-12-28）**：`/v1/assemble/butler` 落地、TaskView 包装核对无缺口（§12.327）；**P1 剩余**：AR13 文案真机统一 |
-| 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2** 反馈驱动 ranking_profile（未做） |
+| 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2 已实现（2026-12-29）** 反馈驱动 `ranking_profile`：`buildRankingProfile` 只读投影（半衰期 90 天、权重 0.5–1.5），`/v1/recall` `rankBy: "feedback"` 与 inject 共用 |
 | 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅（2026-12-29）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `/v1/audit/run` 五类 + `mem_health.agentRagCorpus.audit` + G5 对账，§12.314/§12.317/§12.320/§12.329），槽键已扩 `facts.subject+predicate`（§12.326） |
 | 14 | **隔离** | E6、D2 | project 过滤 | `liveFacts`、`prepareFact`、recall scope | §5.2 | 已达标（0 串台）；须回归门禁 |
 | 15 | **脱敏 / 敏感级** | H7 | 写入脱敏、secret 过滤 | `redact`、`includeSensitive` | A.5 | 持续：日志/回执/记忆同标准 |

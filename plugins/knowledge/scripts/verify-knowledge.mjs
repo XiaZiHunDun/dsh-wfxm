@@ -2468,6 +2468,7 @@ await check('agent-rag provider maps dsh project UUID to agent-rag prj_ id via /
     && resolveCalls[0].body.localPath === '/home/ailearn/projects/dsh-wfxm'
     && recallCalls.length >= 2
     && recallCalls.every((item) => item.body.projectId === 'prj_canonical')
+    && recallCalls.some((item) => item.body.text === 'x' && item.body.rankBy === 'feedback')
     && rememberCalls.length === 1
     && rememberCalls[0].body.projectId === 'prj_canonical'
   mapStore.close()
