@@ -2694,7 +2694,7 @@ await check('SE: a failing recall degrades to the explicit memory-unavailable li
   return outcome.action === 'reply'
     && outcome.note === 'decision:answer'
     && prompts.length === 1
-    && prompts[0].includes('记忆事实：（长期记忆服务本次不可用')
+    && prompts[0].includes('记忆事实：（长期记忆服务当前不可用')
     && warnings.some((message) => message.includes('memory recall failed'))
 })
 
@@ -2808,7 +2808,7 @@ await check('SBR: 没挂记忆端口时显式写「记忆服务不可用」而�
   host.close()
   return outcome.action === 'reply'
     && prompts.length === 1
-    && prompts[0].includes('记忆事实：（长期记忆服务本次不可用')
+    && prompts[0].includes('记忆事实：（长期记忆服务当前不可用')
 })
 
 // ---- 切片 S-G：开放任务闭环（docs/33 §4.8） -----------------------------------------

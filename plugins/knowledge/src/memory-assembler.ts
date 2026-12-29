@@ -80,15 +80,30 @@ export async function assembleTaskMemoryView(
   })
 }
 
+/**
+ * AR13 task-side wording (2026-12-29): keep one canonical phrase across the
+ * butler prompt, task memory zone and user-facing reply, so an outage is
+ * never rendered as "this owner has no memory".
+ */
+export const TASK_MEMORY_UNAVAILABLE_LINE =
+  '记忆事实：（长期记忆服务当前不可用，本次未读取；请勿假设已知记忆，需要记忆时说明服务不可用）'
+export const TASK_NO_MEMORY_LINE = '记忆事实：（本次无长期记忆）'
+
 /** Merge task block record ids with the butler ledger for executor env injection. */
 export function finalizeTaskMemoryContext(
   block: MemoryContextBlock,
   deskRecordIds: readonly string[],
 ): { text: string; recordIds: string[] } | null {
-  if (block.text === null) return null
+  if (block.text !== null) {
+    return {
+      text: block.text,
+      recordIds: mergeInjectedMemoryRecordIds(block.recordIds, deskRecordIds),
+    }
+  }
+  const degraded = typeof block.degradedReason === 'string' && block.degradedReason.trim() !== ''
   return {
-    text: block.text,
-    recordIds: mergeInjectedMemoryRecordIds(block.recordIds, deskRecordIds),
+    text: degraded ? TASK_MEMORY_UNAVAILABLE_LINE : TASK_NO_MEMORY_LINE,
+    recordIds: [],
   }
 }
 

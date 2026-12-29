@@ -322,6 +322,23 @@ await check('provider read port prefers assembleButler and falls back to recall 
     && fallbackViews[0].recordId === 'r1-00000001'
 })
 
+await check('finalizeTaskMemoryContext renders explicit unavailable/no-memory lines (AR13)', async () => {
+  const unavailable = finalizeTaskMemoryContext({
+    text: null,
+    recordIds: [],
+    degradedReason: 'memory provider agent-rag unavailable: connect ECONNREFUSED',
+  }, ['desk-1'])
+  const empty = finalizeTaskMemoryContext({
+    text: null,
+    recordIds: [],
+    degradedReason: null,
+  }, ['desk-1'])
+  return unavailable?.text.includes('记忆事实：（长期记忆服务当前不可用，本次未读取') === true
+    && unavailable?.recordIds.length === 0
+    && empty?.text === '记忆事实：（本次无长期记忆）'
+    && empty?.recordIds.length === 0
+})
+
 await check('assembleTaskMemoryView omits desk ids and finalize merges injected ids', async () => {
   const provider = {
     name: 'local',

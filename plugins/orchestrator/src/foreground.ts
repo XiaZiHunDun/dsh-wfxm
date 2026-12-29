@@ -1277,7 +1277,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       if (memoryExplicitCapture === null) {
         return {
           action: 'reply',
-          text: '记忆直写暂不可用，请稍后再试。',
+          text: '长期记忆服务当前不可用，本次没有写入记忆；请稍后再试。',
           threadId,
           note: 'desk:memory-explicit-unavailable',
         }
@@ -1299,7 +1299,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         logger?.warn?.(`memory explicit remember failed: ${error instanceof Error ? error.message : String(error)}`)
         return {
           action: 'reply',
-          text: '写入记忆时出错了，请稍后再试。',
+          text: '长期记忆服务当前不可用，本次没有写入记忆；请稍后再试。',
           threadId,
           note,
         }
@@ -1310,7 +1310,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       if (memoryExplicitCapture === null) {
         return {
           action: 'reply',
-          text: '承诺记忆暂不可用，请稍后再试。',
+          text: '长期记忆服务当前不可用，本次没有记下承诺；请稍后再试。',
           threadId,
           note,
         }
@@ -1328,7 +1328,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         logger?.warn?.(`memory commitment remember failed: ${error instanceof Error ? error.message : String(error)}`)
         return {
           action: 'reply',
-          text: '写入承诺时出错了，请稍后再试。',
+          text: '长期记忆服务当前不可用，本次没有记下承诺；请稍后再试。',
           threadId,
           note,
         }
@@ -1391,7 +1391,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       if (memoryProposals === null) {
         return {
           action: 'reply',
-          text: '记忆提案确认暂不可用。',
+          text: '长期记忆服务当前不可用，本次没有确认记忆提案；请稍后再试。',
           threadId,
           note: 'desk:memory-proposal-unavailable',
         }
@@ -1420,7 +1420,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         logger?.warn?.(`memory proposal resolve failed: ${error instanceof Error ? error.message : String(error)}`)
         return {
           action: 'reply',
-          text: '没找到这条记忆提案，可能已经处理过了。',
+          text: '长期记忆服务当前不可用，本次没有确认记忆提案；请稍后再试。',
           threadId,
           note,
         }

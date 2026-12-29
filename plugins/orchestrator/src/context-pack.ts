@@ -163,7 +163,7 @@ export const NO_MEMORY_LINE = '记忆事实：（本次无长期记忆）'
  * 用户侧看起来像“没有记录”，实际是服务不可用。单独一行显式降级，并告诉模型
  * 回答记忆类问题时要说明不可用。
  */
-export const MEMORY_UNAVAILABLE_LINE = '记忆事实：（长期记忆服务本次不可用，未读取；回答记忆相关问题时请说明服务不可用）'
+export const MEMORY_UNAVAILABLE_LINE = '记忆事实：（长期记忆服务当前不可用，本次未读取；回答记忆相关问题时请说明服务不可用）'
 
 /** `waiting_*` is the only state where "who is it waiting for" is meaningful. */
 const WAITING_TEXT: Record<string, string> = {

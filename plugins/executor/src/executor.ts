@@ -354,7 +354,14 @@ export interface ExecutorMemoryBlock {
   text: string | null
   /** Ids already present in `text`; forwarded to the child for de-duplication. */
   recordIds?: string[]
+  /** AR13: provider outage reason; renders the explicit unavailable line. */
+  degradedReason?: string | null
 }
+
+/** AR13 task-side wording; mirrors knowledge's TASK_MEMORY_UNAVAILABLE_LINE. */
+export const TASK_MEMORY_UNAVAILABLE_LINE =
+  '记忆事实：（长期记忆服务当前不可用，本次未读取；请勿假设已知记忆，需要记忆时说明服务不可用）'
+export const TASK_NO_MEMORY_LINE = '记忆事实：（本次无长期记忆）'
 
 export type ExecutorMemoryContext = string | ExecutorMemoryBlock | null
 
@@ -745,12 +752,19 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         if (typeof recalled === 'string') {
           memoryContext = recalled
         } else if (recalled !== null) {
-          memoryContext = recalled.text
+          const degraded = typeof recalled.degradedReason === 'string'
+            && recalled.degradedReason.trim() !== ''
+          memoryContext = recalled.text !== null && recalled.text.trim() !== ''
+            ? recalled.text
+            : degraded ? TASK_MEMORY_UNAVAILABLE_LINE : TASK_NO_MEMORY_LINE
           memoryRecordIds = (recalled.recordIds ?? [])
             .filter((id): id is string => typeof id === 'string' && id !== '')
+        } else {
+          memoryContext = TASK_NO_MEMORY_LINE
         }
       } catch (error) {
-        // Memory is advisory: log and run the task without it.
+        // Memory is advisory: log and run the task with an explicit AR13 line.
+        memoryContext = TASK_MEMORY_UNAVAILABLE_LINE
         options.onError?.(error)
         note({
           event: 'executor.memory_context_failed',

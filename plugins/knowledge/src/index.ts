@@ -172,6 +172,8 @@ export {
   assembleButlerMemoryView,
   assembleTaskMemoryView,
   finalizeTaskMemoryContext,
+  TASK_MEMORY_UNAVAILABLE_LINE,
+  TASK_NO_MEMORY_LINE,
   wrapMemoryReadPortWithLedger,
 } from './memory-assembler.js'
 export type { AssembleButlerInput, AssembleTaskInput } from './memory-assembler.js'

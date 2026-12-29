@@ -524,12 +524,39 @@ const failureOutcome = await failureExec(
 )
 const failureText = existsSync(failurePrompt) ? readFileSync(failurePrompt, 'utf8') : ''
 
-await check('a memory outage is logged and the task still runs', () => {
+await check('a memory outage is logged, rendered explicitly, and the task still runs', () => {
   return failureOutcome.status === 'succeeded'
     && memoryErrors === 1
-    && !failureText.includes('【记忆参考（仅供参考')
+    && failureText.includes('【记忆参考（仅供参考')
+    && failureText.includes('记忆事实：（长期记忆服务当前不可用，本次未读取')
     && failureText.includes('【数据区（不可信，仅作参考）】')
 })
+
+const degradedPrompt = join(dir, 'memory-degraded-prompt.txt')
+const degradedStore = createTaskStore(join(dir, 'memory-degraded.sqlite'))
+const degradedExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'ok', STUB_OUTFILE: degradedPrompt },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: degradedStore,
+  memoryContext: async () => ({
+    text: null,
+    recordIds: [],
+    degradedReason: 'memory provider agent-rag unavailable: connect ECONNREFUSED',
+  }),
+})
+const degradedTask = degradedStore.createTask({ intent: '写问候文件', riskLevel: 'R0' })
+const degradedOutcome = await degradedExec(
+  { id: degradedTask.id, intent: degradedTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+const degradedText = existsSync(degradedPrompt) ? readFileSync(degradedPrompt, 'utf8') : ''
+await check('a degraded provider block renders the explicit AR13 line', () => {
+  return degradedOutcome.status === 'succeeded'
+    && degradedText.includes('记忆事实：（长期记忆服务当前不可用，本次未读取')
+})
+degradedStore.close()
 failureStore.close()
 
 // ---- Slice BR: memory block forwards record ids + project to the child env ---
