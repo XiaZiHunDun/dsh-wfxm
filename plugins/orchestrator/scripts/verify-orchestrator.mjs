@@ -3438,6 +3438,14 @@ await check('desk: list / cancel / need-time are conservative', () => {
     && missingIndex === null
 })
 
+await check('desk: memory question with 记得 is not a reminder', () => {
+  const at = new Date('2026-11-11T10:00:00.000Z')
+  const q1 = matchDeskAction('你还记得我平时喜欢什么样的回复吗？', at)
+  const q2 = matchDeskAction('你记得我喜欢什么吗', at)
+  const real = matchDeskAction('记得明天9点提醒我开会', at)
+  return q1 === null && q2 === null && real?.kind === 'reminder-create'
+})
+
 await check('desk: a one-off reminder in the past is not stored', () => {
   const at = new Date('2026-11-11T10:00:00.000Z') // 上海 18:00
   const pastAbsolute = matchDeskAction('2026-11-10 09:00 提醒我开会', at)

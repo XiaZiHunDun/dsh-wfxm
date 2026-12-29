@@ -612,6 +612,8 @@ function matchLeads(text: string): LeadPlan {
 }
 
 const REMINDER_CUE = /(提醒|记得|别忘了)/
+/** 「你还记得…吗？」是记忆提问，不是提醒；仅当句中没有明确提醒词时排除。 */
+const REMEMBER_QUESTION = /(?:你|您)?(?:还)?记得.*(?:吗|嘛|么|[？?])\s*$/
 const REMINDER_LIST = /(我的提醒|提醒列表|提醒清单|有哪些提醒|提醒有哪些|看看提醒|查看提醒)/
 const REMINDER_CANCEL = /(取消|删除|删掉|清掉)/
 /** 取消命令只能用取消动词开头（可带礼貌前缀）；「明天上午的提醒取消」不算。 */
@@ -753,6 +755,7 @@ function matchReminder(text: string, wall: WallClock, now: Date): DeskMatch | nu
   }
 
   if (!REMINDER_CUE.test(text)) return undefined
+  if (!/(提醒|别忘了)/.test(text) && REMEMBER_QUESTION.test(text)) return null
 
   const time = parseTime(text, wall, now)
   if (time === null) {
