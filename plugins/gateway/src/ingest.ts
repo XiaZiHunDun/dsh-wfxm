@@ -342,6 +342,34 @@ const LIVE_STATUSES: readonly string[] = [
 
 const WAKEABLE_STATUSES: readonly string[] = ['succeeded']
 
+/**
+ * 2026-12-29 真机：线程里有 live 任务时，跨项目切换会被前台以
+ * `project-switch-blocked` 拦下。拦截时不能先把线程/会话/记忆项目粘性改掉，
+ * 否则回复说“未切换”而粘性已变。这里只读 `v_task_anchors`，与前台判定同源。
+ */
+function hasLiveTaskInOtherProject(
+  store: GatewayStore,
+  query: { channelId: string; chatId: string; threadId: string },
+  targetProjectId: string,
+): boolean {
+  const threadIds: string[] = [query.threadId]
+  for (const thread of store.listThreads({
+    channelId: query.channelId,
+    chatId: query.chatId,
+    limit: 200,
+  })) {
+    if (!threadIds.includes(thread.id)) threadIds.push(thread.id)
+  }
+  for (const threadId of threadIds) {
+    for (const anchor of store.listTaskAnchors(threadId)) {
+      if (anchor.status === null || !LIVE_STATUSES.includes(anchor.status)) continue
+      if (anchor.projectId === null || anchor.projectId === '') continue
+      if (anchor.projectId !== targetProjectId) return true
+    }
+  }
+  return false
+}
+
 function isJsonObject(value: Json): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -1511,19 +1539,26 @@ export async function ingestInbound(
   const routeDirectiveResolution = routeAlias === null || deps.project === undefined || deps.project === null
     ? null
     : resolveProject({ port: deps.project, explicitAlias: routeAlias })
-  const routeSwitched = routeDirectiveResolution !== null && routeDirectiveResolution.projectId !== null
-  if (routeSwitched && thread !== null) {
-    store.setThreadProject(thread.id, routeDirectiveResolution.projectId)
+  const routeTargetProjectId = routeDirectiveResolution?.projectId ?? null
+  const routeSwitched = routeTargetProjectId !== null
+  const switchBlockedByLive = routeSwitched && thread !== null && routeTargetProjectId !== null
+    && hasLiveTaskInOtherProject(store, {
+      channelId: input.channelId,
+      chatId: thread.chatId,
+      threadId: thread.id,
+    }, routeTargetProjectId)
+  if (routeTargetProjectId !== null && thread !== null && !switchBlockedByLive) {
+    store.setThreadProject(thread.id, routeTargetProjectId)
     store.setSessionProject({
       channelId: input.channelId,
       chatId: thread.chatId,
       sessionKind: 'orchestrator',
-      projectId: routeDirectiveResolution.projectId,
+      projectId: routeTargetProjectId,
     })
   }
   if (directiveAlias !== null && routeDirectiveResolution !== null
-    && routeDirectiveResolution.projectId !== null && thread !== null) {
-    store.setThreadMemoryProject(thread.id, routeDirectiveResolution.projectId)
+    && routeTargetProjectId !== null && thread !== null && !switchBlockedByLive) {
+    store.setThreadMemoryProject(thread.id, routeTargetProjectId)
   }
   const routeProject: ProjectResolution = routeSwitched && routeDirectiveResolution !== null
     ? routeDirectiveResolution
@@ -1542,7 +1577,7 @@ export async function ingestInbound(
       port: deps.project ?? null,
       anchorProjectId: followUp.projectId,
     })
-  } else if (directiveAlias !== null && routeDirectiveResolution !== null) {
+  } else if (directiveAlias !== null && routeDirectiveResolution !== null && !switchBlockedByLive) {
     memoryProject = routeDirectiveResolution
   } else {
     memoryProject = resolveProject({
@@ -1554,6 +1589,7 @@ export async function ingestInbound(
   }
   const memoryRouteSplit = mentionAlias !== null
     && routeSwitched
+    && !switchBlockedByLive
     && (routeProject.projectId ?? null) !== (memoryProject.projectId ?? null)
   const project: ProjectResolution = {
     ...routeProject,

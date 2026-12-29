@@ -2645,6 +2645,25 @@ await check('「切到 X 项目」与「在 X 项目里」同级：切路由与�
     && thread.memoryProjectId === 'proj_alpha'
 })
 
+await check('跨项目切换被 live 任务拦住时，不提交线程/会话/记忆项目粘性', async () => {
+  const beforeThread = anchorStore.getThread(threadOne.id)
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_proj_switch_blocked_live',
+    externalUserId: 'open_anc',
+    content: { text: '切到 beta 项目' },
+    chatId: 'chat_one',
+  })
+  const afterThread = anchorStore.getThread(threadOne.id)
+  const route = anchorStore.getSessionRoute('cli_anc', 'chat_one', 'orchestrator')
+  return result.target.kind === 'orchestrator'
+    && result.project.projectId === 'proj_beta'
+    && result.project.matchedBy === 'explicit'
+    && afterThread.projectId === beforeThread.projectId
+    && afterThread.memoryProjectId === beforeThread.memoryProjectId
+    && (route?.projectId ?? null) === (beforeThread.projectId ?? null)
+})
+
 await check('正文点名项目（「alpha 那个…」）压过粘性并更新粘性', async () => {
   // 2026-12-03 真机：会话粘在 agent-rag 时，用户说「fieldtest 那个收藏列表页」
   // 仍被粘性带走；现在已知项目名出现在正文即视为 explicit。
@@ -2950,7 +2969,8 @@ scenarioTask('scn_f03', { taskId: 'task_scn_f03', projectId: 'proj_alpha', statu
 scenarioTask('scn_f04', { taskId: 'task_scn_f04', projectId: 'proj_alpha', sticky: 'proj_alpha' })
 
 // P-09/P-10 share a chat: the live task (alpha) is what the switch must not
-// pollute.
+// pollute. 2026-12-29: a cross-project switch blocked by that live task must
+// not commit sticky either (foreground replies project-switch-blocked).
 
 const projectRows = [
   { id: 'P-01', chat: 'scn_p01', steps: ['/use a'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'project', command: 'use', routeProjectId: 'proj_alpha' } },
@@ -2961,7 +2981,7 @@ const projectRows = [
   { id: 'P-06', chat: 'scn_p06', steps: ['在 不存在的项目里改点东西'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta' } },
   { id: 'P-07', chat: 'scn_p07', steps: ['对比 alpha 和 beta 的日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta' } },
   { id: 'P-08', chat: 'scn_p08', steps: ['看下日志'], expect: { projectId: null, matchedBy: 'asked', target: 'project', bypassReason: 'ambiguous-project', candidates: 2 } },
-  { id: 'P-09', chat: 'scn_p09', steps: ['在 beta 项目里加一个健康检查页面'], expect: { projectId: 'proj_beta', matchedBy: 'explicit', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' }, after: () => scenarioDb.prepare("SELECT status FROM tasks WHERE id = 'task_scn_p09'").get().status === 'running' },
+  { id: 'P-09', chat: 'scn_p09', steps: ['在 beta 项目里加一个健康检查页面'], expect: { projectId: 'proj_beta', matchedBy: 'explicit', target: 'orchestrator', routeProjectId: null, relay: false, followUp: 'none' }, after: () => scenarioDb.prepare("SELECT status FROM tasks WHERE id = 'task_scn_p09'").get().status === 'running' },
   { id: 'P-10', chat: 'scn_p09', steps: ['alpha 再补一个接口'], expect: { projectId: 'proj_alpha', matchedBy: 'explicit', target: 'task', taskId: 'task_scn_p09', routeProjectId: 'proj_alpha', relay: true } },
   { id: 'P-11', chat: 'scn_p11', steps: ['再跑一遍测试'], expect: { projectId: 'proj_alpha', matchedBy: 'sticky', target: 'task', taskId: 'task_scn_p11', relay: true } },
   { id: 'P-12', chat: 'scn_p11', steps: ['/use beta', '看下日志'], expect: { projectId: 'proj_beta', matchedBy: 'sticky', target: 'orchestrator', routeProjectId: 'proj_beta', relay: false, followUp: 'none' } },
