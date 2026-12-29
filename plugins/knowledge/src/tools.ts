@@ -3,7 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
   MemoryError,
   normalizeFactValue,
@@ -1130,7 +1130,13 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         if (error instanceof MemoryError) throw error
         throw new MemoryError('not-found', `document does not exist: ${args.path}`)
       }
-      const docPath = args.path.replace(/\\/g, '/').replace(/^\.\//, '')
+      const project = deps.store.getProject(projectId)
+      const rawPath = args.path.replace(/\\/g, '/').replace(/^\.\//, '')
+      let docPath = rawPath
+      if (project !== null) {
+        const rel = relative(project.rootPath, absolute).replace(/\\/g, '/')
+        if (rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)) docPath = rel
+      }
       const conclusions = extractDocConclusions({
         path: docPath,
         content,
@@ -1138,7 +1144,6 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         ...(args.limit === undefined ? {} : { limit: args.limit }),
       })
       const at = now()
-      const project = deps.store.getProject(projectId)
       const subject = (project?.name ?? projectId).slice(0, 200)
       const pending = deps.store.listProposals({ status: 'pending', limit: 500 })
       const items: Array<{

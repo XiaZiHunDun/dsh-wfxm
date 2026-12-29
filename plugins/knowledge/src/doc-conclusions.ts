@@ -39,7 +39,8 @@ const DECISION_KEYWORDS = /(决策|决定|Decision|ADR)/i
 function cleanText(raw: string): string {
   return raw
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`~]+/g, '')
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/\*/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^[：:，,、\-\s]+/, '')

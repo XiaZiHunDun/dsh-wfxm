@@ -1281,9 +1281,9 @@ await check('extractDocConclusions reads conclusion sections, markers, skips fen
   const sample = [
     '# ADR-001',
     '## 决策',
-    '- 采用 SQLite WAL 作为唯一正本。',
+    '- 采用 record_id 与 SQLite WAL 作为唯一正本。',
     '- 记忆正文不进入 agent-rag。',
-    '- 采用 SQLite WAL 作为唯一正本。',
+    '- 采用 record_id 与 SQLite WAL 作为唯一正本。',
     '## 说明',
     '- 这一条不在结论区。',
     '约定：所有工具风险等级必须登记。',
@@ -1294,7 +1294,7 @@ await check('extractDocConclusions reads conclusion sections, markers, skips fen
   ].join('\n')
   const out = extractDocConclusions({ path: 'docs/adr.md', content: sample })
   return out.length === 4
-    && out[0].text === '采用 SQLite WAL 作为唯一正本。'
+    && out[0].text === '采用 record_id 与 SQLite WAL 作为唯一正本。'
     && out[0].kind === 'decision'
     && out[0].line === 3
     && out[0].locator === 'docs/adr.md:3'
@@ -1347,7 +1347,7 @@ await check('mem_doc_propose files tagged project proposals and reruns are dupli
     && wal?.kind === 'decision'
     && wal?.subject === 'doc-demo'
     && wal?.predicate.startsWith('doc.')
-    && wal?.tags.some((tag) => tag.startsWith('doc:') && tag.includes('#L2'))
+    && wal?.tags.includes('doc:adr.md#L2')
     && wal?.tags.includes('source:doc')
     && wal?.reason.includes('文档结论')
 })
