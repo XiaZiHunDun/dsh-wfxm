@@ -67,7 +67,7 @@ function writeSkill(dir, name) {
   )
 }
 
-await check('migration adds task_id / approval_id and bumps memory to v11', () => {
+await check('migration adds task_id / approval_id and bumps memory to v12', () => {
   const db = new DatabaseConstructor(dbPath, { readonly: true })
   const columns = db
     .prepare('PRAGMA table_info(capability_proposals)')
@@ -78,7 +78,7 @@ await check('migration adds task_id / approval_id and bumps memory to v11', () =
     .get()
     .version
   db.close()
-  return columns.includes('task_id') && columns.includes('approval_id') && version === 11
+  return columns.includes('task_id') && columns.includes('approval_id') && version === 12
 })
 
 await check('proposal records taskId and the approval ticket', () => {

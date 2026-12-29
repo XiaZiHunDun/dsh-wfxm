@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import DatabaseConstructor from 'better-sqlite3'
@@ -37,6 +37,7 @@ import {
   resolveDeskRecordIdsForTask,
   wrapMemoryReadPortWithLedger,
   takePendingDeskMemoryRecordIds,
+  extractDocConclusions,
 } from '../lib/index.js'
 // Cross-module acceptance only: the real port must satisfy ①'s resolver (11 §5.3.1).
 import { resolveProject } from '@dsh-wfxm/gateway'
@@ -121,7 +122,7 @@ await check('migration creates projects, memory_facts, memory_edges', () => {
     && names.includes('capability_proposals')
     && names.includes('memory_turn_ledger')
     && names.includes('schema_migrations')
-    && version.version === 11
+    && version.version === 12
 })
 
 await check('migration is idempotent on reopen', () => {
@@ -406,13 +407,14 @@ const { ctx, registered } = makeCtx()
 registerMemoryTools(ctx, { store, probe: createPathProbe(), now: () => now })
 const tools = new Map(registered.map((tool) => [tool.name, tool]))
 
-await check('registers sixteen tools with their risk baseline', () => {
-  return registered.length === 16
+await check('registers seventeen tools with their risk baseline', () => {
+  return registered.length === 17
     && tools.has('mem_facts')
     && tools.has('mem_recall')
     && tools.has('mem_feedback')
     && tools.has('mem_remember')
     && tools.has('mem_propose')
+    && tools.has('mem_doc_propose')
     && tools.has('mem_proposals')
     && tools.has('mem_resolve')
     && tools.has('mem_health')
@@ -429,6 +431,7 @@ await check('registers sixteen tools with their risk baseline', () => {
     && MEMORY_TOOL_RISK.mem_feedback === 'R0'
     && MEMORY_TOOL_RISK.mem_remember === 'R1'
     && MEMORY_TOOL_RISK.mem_propose === 'R1'
+    && MEMORY_TOOL_RISK.mem_doc_propose === 'R1'
     && MEMORY_TOOL_RISK.mem_proposals === 'R0'
     && MEMORY_TOOL_RISK.mem_resolve === 'R1'
     && MEMORY_TOOL_RISK.mem_health === 'R0'
@@ -1274,6 +1277,130 @@ await check('mem_resolve reject writes nothing', async () => {
     && store.getProposal(created.proposalId)?.status === 'rejected'
 })
 
+await check('extractDocConclusions reads conclusion sections, markers, skips fences and dedupes', async () => {
+  const sample = [
+    '# ADR-001',
+    '## 决策',
+    '- 采用 SQLite WAL 作为唯一正本。',
+    '- 记忆正文不进入 agent-rag。',
+    '- 采用 SQLite WAL 作为唯一正本。',
+    '## 说明',
+    '- 这一条不在结论区。',
+    '约定：所有工具风险等级必须登记。',
+    'Decision: 文档正文留在 git。',
+    '```',
+    '结论：fence 内不算。',
+    '```',
+  ].join('\n')
+  const out = extractDocConclusions({ path: 'docs/adr.md', content: sample })
+  return out.length === 4
+    && out[0].text === '采用 SQLite WAL 作为唯一正本。'
+    && out[0].kind === 'decision'
+    && out[0].line === 3
+    && out[0].locator === 'docs/adr.md:3'
+    && out[1].text === '记忆正文不进入 agent-rag。'
+    && out[2].kind === 'convention'
+    && out[3].kind === 'decision'
+    && !out.some((item) => item.text.includes('fence') || item.text.includes('不在结论区'))
+})
+
+await check('mem_doc_propose files tagged project proposals and reruns are duplicates', async () => {
+  const docDir = mkdtempSync(join(tmpdir(), 'knowledge-doc-'))
+  const docFile = join(docDir, 'adr.md')
+  writeFileSync(docFile, [
+    '## 决策',
+    '- 采用 SQLite WAL 作为唯一正本。',
+    '- 记忆正文不进入 agent-rag。',
+    '约定：所有工具风险等级必须登记。',
+  ].join('\n'))
+  const docStore = createMemoryStore(join(docDir, 'ops.sqlite'))
+  const project = docStore.upsertProject({ name: 'doc-demo', rootPath: docDir })
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: docStore,
+    probe: createPathProbe(),
+    now: () => now,
+  })
+  const docTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const first = await docTools.get('mem_doc_propose').execute({
+    path: docFile,
+    projectId: project.id,
+  })
+  const pending = docStore.listProposals({ status: 'pending', limit: 50 })
+  const rerun = await docTools.get('mem_doc_propose').execute({
+    path: docFile,
+    projectId: project.id,
+  })
+  const pendingAfter = docStore.listProposals({ status: 'pending', limit: 50 })
+  const wal = pending.find((item) => item.value.includes('SQLite WAL'))
+  docStore.close()
+  rmSync(docDir, { recursive: true, force: true })
+  return first.extracted === 3
+    && first.proposed === 3
+    && first.duplicate === 0
+    && pending.length === 3
+    && pendingAfter.length === 3
+    && rerun.proposed === 0
+    && rerun.duplicate === 3
+    && wal?.scope === 'project'
+    && wal?.projectId === project.id
+    && wal?.kind === 'decision'
+    && wal?.subject === 'doc-demo'
+    && wal?.predicate.startsWith('doc.')
+    && wal?.tags.some((tag) => tag.startsWith('doc:') && tag.includes('#L2'))
+    && wal?.tags.includes('source:doc')
+    && wal?.reason.includes('文档结论')
+})
+
+await check('mem_doc_propose + mem_resolve forwards doc tags to agent-rag', async () => {
+  const docDir = mkdtempSync(join(tmpdir(), 'knowledge-doc-rag-'))
+  const docFile = join(docDir, 'adr.md')
+  writeFileSync(docFile, '## 决策\n- 文档正文留在 git。\n')
+  const local = createMemoryStore(join(docDir, 'ops.sqlite'))
+  const remembered = []
+  const provider = {
+    name: 'agent-rag',
+    context: async () => ({ text: null, recordIds: [] }),
+    recall: async () => [],
+    remember: async (input) => {
+      remembered.push(input)
+      return { written: true, recordId: 'rag-doc-1', reason: 'stub' }
+    },
+    feedback: async () => ({ accepted: 1, reason: 'stub' }),
+  }
+  const harness = makeCtx()
+  registerMemoryTools(harness.ctx, {
+    store: local,
+    probe: createPathProbe(),
+    now: () => now,
+    provider,
+  })
+  const agentTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
+  const projId = '44444444-4444-4444-4444-444444444444'
+  const filed = await agentTools.get('mem_doc_propose').execute({
+    path: docFile,
+    projectId: projId,
+  })
+  const proposalId = filed.items[0].proposalId
+  const resolved = await agentTools.get('mem_resolve').execute({
+    id: proposalId,
+    decision: 'confirm',
+  })
+  local.close()
+  rmSync(docDir, { recursive: true, force: true })
+  return filed.extracted === 1
+    && filed.proposed === 1
+    && resolved.resolved === true
+    && resolved.reason === 'stored in agent-rag'
+    && remembered.length === 1
+    && remembered[0].scope === 'project'
+    && remembered[0].projectId === projId
+    && remembered[0].kind === 'decision'
+    && remembered[0].text === '文档正文留在 git。'
+    && remembered[0].tags?.includes('source:doc')
+    && remembered[0].tags?.some((tag) => tag.startsWith('doc:') && tag.includes('#L2'))
+})
+
 await check('an expired proposal cannot be confirmed', async () => {
   const expired = store.insertProposal({
     fact: prepareFact({
@@ -1693,7 +1820,7 @@ await check('a v1 memory database upgrades to the latest schema', () => {
   reopened.addProjectAlias({ projectId: 'p-zeta', alias: 'z' })
   const hit = reopened.resolveProjectAlias('z')
   reopened.close()
-  return version.version === 11
+  return version.version === 12
     && upgraded?.vcs === 'none'
     && upgraded?.mergeMode === 'manual'
     && upgraded?.verifyCmd === null

@@ -42,6 +42,7 @@ export const PLUGIN_TOOL_RISK: Readonly<Record<string, 'R0' | 'R1' | 'R2' | 'R3'
   mail_search: 'R0',
   mail_send: 'R3',
   mem_compact: 'R1',
+  mem_doc_propose: 'R1',
   mem_expire: 'R1',
   mem_facts: 'R0',
   mem_feedback: 'R0',

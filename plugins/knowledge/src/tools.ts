@@ -1,15 +1,19 @@
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { createHash } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
   MemoryError,
+  normalizeFactValue,
   prepareFact,
   type FactKind,
   type FactScope,
   type FactSource,
   type PreparedFact,
 } from './facts.js'
+import { extractDocConclusions } from './doc-conclusions.js'
 import { checkFacts } from './health.js'
 import { createPathProbe } from './probes.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
@@ -61,6 +65,7 @@ export const MEMORY_TOOL_RISK = {
   mem_feedback: 'R0',
   mem_remember: 'R1',
   mem_propose: 'R1',
+  mem_doc_propose: 'R1',
   mem_proposals: 'R0',
   mem_resolve: 'R1',
   mem_health: 'R0',
@@ -192,6 +197,32 @@ const REMEMBER_SCHEMA = {
     factId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
     superseded: { type: 'boolean', required: true },
     redactions: { type: 'integer', required: true },
+  },
+} as const
+
+const DOC_PROPOSE_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    proposalId: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
+    kind: { type: 'string', required: true },
+    value: { type: 'string', required: true },
+    locator: { type: 'string', required: true },
+    status: { type: 'string', required: true },
+    reason: { type: 'string', required: true },
+  },
+} as const
+
+const DOC_PROPOSE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', required: true },
+    projectId: { type: 'string', required: true },
+    extracted: { type: 'integer', required: true },
+    proposed: { type: 'integer', required: true },
+    duplicate: { type: 'integer', required: true },
+    items: { type: 'array', required: true, items: DOC_PROPOSE_ITEM_SCHEMA },
   },
 } as const
 
@@ -498,6 +529,7 @@ function factOf(proposal: MemoryProposal): PreparedFact {
     value: proposal.value,
     source: proposal.source,
     kind: proposal.kind,
+    tags: proposal.tags,
     evidence: proposal.evidence,
     confidence: proposal.confidence,
     validFrom: proposal.validFrom,
@@ -1048,6 +1080,165 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         supersedes: proposal.supersedes,
         alreadyPending: false,
         expiresAt: proposal.expiresAt,
+      }
+    },
+  }))
+
+  register(defineTool({
+    name: 'mem_doc_propose',
+    description: 'Extract durable conclusions from one project document (Markdown/text) and file them as G5 memory proposals. The document body stays in git; only short conclusion lines are proposed, tagged with `doc:<path>#L<line>`. Deterministic (no model); the owner confirms with mem_resolve or "记住 <id>". kind=decision|convention (project scope).',
+    parameters: {
+      path: { type: 'string', required: true, description: 'Document path (absolute or relative to the task workspace).' },
+      projectId: { type: 'string', description: 'Project id; defaults to the task project when the host passed one.' },
+      kind: { type: 'string', enum: ['decision', 'convention'], description: 'Force the fact kind; defaults to decision for decision sections/markers, convention otherwise.' },
+      limit: { type: 'integer', description: 'Max conclusions, 1-50. Defaults to 20.' },
+    },
+    output: {
+      schema: DOC_PROPOSE_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.extracted === 0
+          ? `no document conclusions found in ${value.path}`
+          : `document ${value.path}: extracted ${value.extracted}, proposed ${value.proposed}, duplicate ${value.duplicate}\n`
+            + value.items.map((item) =>
+              `- [${item.kind}] ${item.value} (${item.locator}) ${item.proposalId === null ? `duplicate: ${item.reason}` : `proposal ${item.proposalId}`}`,
+            ).join('\n')
+            + (value.proposed > 0 ? '\nAsk the owner to confirm with 记住 <id> / 不记 <id>.' : ''),
+      }],
+    },
+    async execute(args) {
+      const projectId = args.projectId?.trim()
+        || deps.env?.DSH_WFXM_MEMORY_PROJECT_ID?.trim()
+        || ''
+      if (projectId === '') {
+        throw new MemoryError('missing-project', 'mem_doc_propose requires projectId or a task project context')
+      }
+      const absolute = resolve(args.path)
+      let content: string
+      try {
+        const stat = statSync(absolute)
+        if (!stat.isFile()) throw new MemoryError('not-found', `not a regular file: ${args.path}`)
+        if (stat.size > 1_000_000) {
+          throw new MemoryError('invalid-fact', `document exceeds 1000000 bytes: ${args.path}`)
+        }
+        const buffer = readFileSync(absolute)
+        if (buffer.subarray(0, 8192).includes(0)) {
+          throw new MemoryError('invalid-fact', `binary document is not readable as text: ${args.path}`)
+        }
+        content = buffer.toString('utf8')
+      } catch (error) {
+        if (error instanceof MemoryError) throw error
+        throw new MemoryError('not-found', `document does not exist: ${args.path}`)
+      }
+      const docPath = args.path.replace(/\\/g, '/').replace(/^\.\//, '')
+      const conclusions = extractDocConclusions({
+        path: docPath,
+        content,
+        ...(args.kind === undefined ? {} : { kind: args.kind as 'decision' | 'convention' }),
+        ...(args.limit === undefined ? {} : { limit: args.limit }),
+      })
+      const at = now()
+      const project = deps.store.getProject(projectId)
+      const subject = (project?.name ?? projectId).slice(0, 200)
+      const pending = deps.store.listProposals({ status: 'pending', limit: 500 })
+      const items: Array<{
+        proposalId: string | null
+        kind: string
+        value: string
+        locator: string
+        status: string
+        reason: string
+      }> = []
+      let proposed = 0
+      let duplicate = 0
+      for (const conclusion of conclusions) {
+        const hash = createHash('sha256')
+          .update(normalizeFactValue(conclusion.text))
+          .digest('hex')
+          .slice(0, 12)
+        const predicate = `doc.${hash}`
+        const { fact } = prepareFact({
+          subject,
+          predicate,
+          value: conclusion.text,
+          kind: conclusion.kind,
+          source: 'summary',
+          scope: 'project',
+          projectId,
+          tags: [`doc:${docPath}#L${conclusion.line}`, 'source:doc'],
+        }, at)
+        const normalize = normalizeFactValue(fact.value)
+        const sameSlotLive = deps.store.liveFacts({
+          scope: 'project',
+          projectId,
+          subject: fact.subject,
+          predicate: fact.predicate,
+        }).some((row) => normalizeFactValue(row.value) === normalize)
+        const samePending = pending.some((row) =>
+          row.scope === 'project'
+          && row.projectId === projectId
+          && row.kind === fact.kind
+          && row.subject === fact.subject
+          && row.predicate === fact.predicate
+          && normalizeFactValue(row.value) === normalize)
+        let activeInAgentRag = false
+        if (
+          !sameSlotLive
+          && !samePending
+          && providerName === 'agent-rag'
+          && typeof provider.recall === 'function'
+        ) {
+          try {
+            const expectedTitle = `${fact.subject}.${fact.predicate}`.trim().toLowerCase()
+            const hits = await provider.recall({
+              text: fact.value,
+              projectId,
+              limit: 5,
+            })
+            activeInAgentRag = hits.some((hit) =>
+              hit.scope === 'project'
+              && hit.kind === fact.kind
+              && hit.title.trim().toLowerCase() === expectedTitle
+              && normalizeFactValue(hit.text) === normalize)
+          } catch {
+            // Best-effort duplicate check; confirmation still re-checks the slot.
+          }
+        }
+        if (sameSlotLive || samePending || activeInAgentRag) {
+          duplicate += 1
+          items.push({
+            proposalId: null,
+            kind: fact.kind,
+            value: fact.value,
+            locator: conclusion.locator,
+            status: 'duplicate',
+            reason: samePending ? 'already-pending' : 'already-live',
+          })
+          continue
+        }
+        const proposal = deps.store.insertProposal({
+          fact,
+          reason: `文档结论 ${docPath}:${conclusion.line}${conclusion.section === null ? '' : `（${conclusion.section}）`}`,
+          expiresAt: proposalExpiry(at),
+          supersedes: null,
+        })
+        proposed += 1
+        items.push({
+          proposalId: proposal.id,
+          kind: fact.kind,
+          value: fact.value,
+          locator: conclusion.locator,
+          status: 'pending',
+          reason: 'waiting for owner confirmation',
+        })
+      }
+      return {
+        path: docPath,
+        projectId,
+        extracted: conclusions.length,
+        proposed,
+        duplicate,
+        items,
       }
     },
   }))

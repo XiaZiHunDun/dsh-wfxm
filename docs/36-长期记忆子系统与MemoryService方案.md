@@ -606,7 +606,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 17 | **不可用降级** | AR13 | 明示无记忆 | ReadPort 超时、空 context | §4.2 | 已部分落地；须真机文案统一 |
 | 18 | **会话内记忆** | F1 | 近轮窗口 + 索引 | `session_turns`、`SESSION_INDEX`、dsh log | §3.3；非 MemoryService 正本 | **P1** 与会话压缩边界（B.2） |
 | 19 | **长任务上下文** | F2 | compaction-basic | dsh 插件 | **不在 36 替换** | 36 须**显式非目标**：不换 dsh 压缩器 |
-| 20 | **项目文档知识** | F3 延伸 | 正文在 git | `project_knowledge` | §3.4 不吞并 | **P2** 结论进 memory 的抽取管线 |
+| 20 | **项目文档知识** | F3 延伸 | 正文在 git | `project_knowledge` | §3.4 不吞并 | **P2 ✅（2026-12-29）**：`mem_doc_propose` 确定性抽取文档结论（结论/决策/约定段与显式标记，跳过代码块与疑似密钥）→ G5 提案（project scope `kind=decision\|convention`，tags 记 `doc:<path>#L<line>`），owner 确认后入 MemoryService；正文不入库 |
 
 ### B.2 两种「压缩」边界（易混，必须分责）
 
@@ -621,7 +621,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 |----------|------|
 | **机制面** | 识别→写→结构→版本→冲突→召回→注入→遗忘→治理 **在 08/13/35/agent-rag 均有对应件**；36 把它们收到 MemoryService + 双 View 下，**没有缺一整类职责**。 |
 | **Personal Agent 体验面** | **P0 三项已于 2026-12-28 全部闭环**：**① confirm 与召回同正本**（§17.6）；**② Butler/Task 注入去重**（观测 0.0%，§12.322）；**③ environment 按 A.4 甲实现并迁完**（`memory_facts` 0 条，`memory.sqlite` 正本，§12.322）。 |
-| **不计代价的质量顶** | **P1 队列**：相关性×显著度融合（M4）已达标；O2 全正本、Assembler（`/v1/assemble/butler` + TaskView）、任务写 convention/decision、对账与映射表已落地（§12.327）；**P2**：反馈调权、J11、文档结论抽取。 |
+| **不计代价的质量顶** | **P1 队列**：相关性×显著度融合（M4）已达标；O2 全正本、Assembler（`/v1/assemble/butler` + TaskView）、任务写 convention/decision、对账与映射表已落地（§12.327）；**P2**：反馈调权、J11、文档结论抽取均已落地（2026-12-29）。 |
 | **36 自身待补** | 附录 A 已草案化（含 A.4.1 evidence 样例）；**对账 job 规格** 已写入 [16 §12.313](16-部署与运行.md)。 |
 
 ### B.4 与主文阶段映射

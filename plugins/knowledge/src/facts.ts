@@ -68,6 +68,8 @@ export interface MemoryFact {
   value: string
   source: FactSource
   kind: FactKind
+  /** Source references such as `doc:docs/36.md#L12`; never the document body. */
+  tags: string[]
   evidence: FactEvidence | null
   confidence: number | null
   /** Last cold-boundary injection; `null` = never injected (19 D19-4). */
@@ -96,6 +98,7 @@ export interface FactInput {
   evidence?: FactEvidenceInput | null
   confidence?: number | null
   validFrom?: string
+  tags?: string[]
 }
 
 /** A validated row, ready for `store.insertFact` (id / timestamps are store-owned). */
@@ -107,6 +110,7 @@ export interface PreparedFact {
   value: string
   source: FactSource
   kind: FactKind
+  tags: string[]
   evidence: FactEvidence | null
   confidence: number | null
   validFrom: string
@@ -214,6 +218,24 @@ export function prepareFact(
   const redactedValue = redactText(input.value)
   redactions.push(...redactedValue.hits)
 
+  const tags: string[] = []
+  for (const rawTag of input.tags ?? []) {
+    if (typeof rawTag !== 'string') {
+      throw new MemoryError('invalid-fact', 'tags must be an array of strings')
+    }
+    const trimmed = rawTag.trim()
+    if (trimmed === '') continue
+    if (trimmed.length > MAX_FIELD) {
+      throw new MemoryError('invalid-fact', `tag exceeds ${MAX_FIELD} characters`)
+    }
+    const redactedTag = redactText(trimmed)
+    redactions.push(...redactedTag.hits)
+    if (!tags.includes(redactedTag.value)) tags.push(redactedTag.value)
+  }
+  if (tags.length > 16) {
+    throw new MemoryError('invalid-fact', 'tags must contain at most 16 items')
+  }
+
   let evidence: FactEvidence | null = null
   if (input.kind === 'environment') {
     if (input.evidence === undefined || input.evidence === null) {
@@ -254,6 +276,7 @@ export function prepareFact(
       value: redactedValue.value,
       source: input.source,
       kind: input.kind,
+      tags,
       evidence,
       confidence,
       validFrom,

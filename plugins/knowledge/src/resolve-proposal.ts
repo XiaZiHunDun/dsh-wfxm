@@ -45,6 +45,7 @@ function agentRagConfirmWrite(
       kind: 'preference',
       title,
       text: fact.value,
+      ...(fact.tags.length === 0 ? {} : { tags: fact.tags }),
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
     }
   }
@@ -59,6 +60,7 @@ function agentRagConfirmWrite(
       kind: fact.kind,
       title,
       text: fact.value,
+      ...(fact.tags.length === 0 ? {} : { tags: fact.tags }),
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
     }
   }
@@ -76,6 +78,7 @@ function agentRagConfirmWrite(
       kind: 'convention',
       title,
       text: fact.value,
+      ...(fact.tags.length === 0 ? {} : { tags: fact.tags }),
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
     }
   }
@@ -93,6 +96,7 @@ function agentRagConfirmWrite(
       title,
       text: fact.value,
       facts: probeFacts,
+      ...(fact.tags.length === 0 ? {} : { tags: fact.tags }),
       ...(fact.confidence === null ? {} : { confidence: fact.confidence }),
     }
   }
@@ -111,6 +115,7 @@ function factOf(proposal: MemoryProposal) {
     confidence: proposal.confidence,
     evidence: proposal.evidence,
     validFrom: proposal.validFrom,
+    tags: proposal.tags,
   })
   return fact
 }

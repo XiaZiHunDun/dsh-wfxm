@@ -28,6 +28,7 @@ export interface MemoryProposal {
   value: string
   source: FactSource
   kind: FactKind
+  tags: string[]
   evidence: FactEvidence | null
   confidence: number | null
   validFrom: string

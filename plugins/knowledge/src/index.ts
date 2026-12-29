@@ -10,7 +10,14 @@ export type {
   MemoryFact,
   PreparedFact,
 } from './facts.js'
-export { MAX_EVIDENCE_VALUE, MemoryError, factKey, prepareFact } from './facts.js'
+export { MAX_EVIDENCE_VALUE, MemoryError, factKey, normalizeFactValue, normalizePreferenceValue, prepareFact } from './facts.js'
+export type { DocConclusion, DocConclusionKind, ExtractDocConclusionsInput } from './doc-conclusions.js'
+export {
+  DOC_CONCLUSION_DEFAULT_LIMIT,
+  DOC_CONCLUSION_MAX_CHARS,
+  DOC_CONCLUSION_MAX_LIMIT,
+  extractDocConclusions,
+} from './doc-conclusions.js'
 export type {
   FactFilter,
   MemoryEdge,

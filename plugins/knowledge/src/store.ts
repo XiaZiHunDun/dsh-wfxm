@@ -265,6 +265,7 @@ interface FactRow {
   value_json: string
   source: FactSource
   kind: FactKind
+  tags_json: string | null
   evidence_json: string | null
   last_injected_at: string | null
   confidence: number | null
@@ -298,6 +299,7 @@ interface ProposalRow {
   value_json: string
   source: FactSource
   kind: FactKind
+  tags_json: string | null
   evidence_json: string | null
   confidence: number | null
   valid_from: string
@@ -373,6 +375,18 @@ function toProject(row: ProjectRow): Project {
   }
 }
 
+function parseTags(raw: string | null | undefined): string[] {
+  if (raw === null || raw === undefined || raw === '') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
 function toFact(row: FactRow): MemoryFact {
   const parsed: unknown = JSON.parse(row.value_json)
   return {
@@ -384,6 +398,7 @@ function toFact(row: FactRow): MemoryFact {
     value: typeof parsed === 'string' ? parsed : String(parsed),
     source: row.source,
     kind: row.kind,
+    tags: parseTags(row.tags_json),
     evidence: row.evidence_json === null ? null : JSON.parse(row.evidence_json) as FactEvidence,
     confidence: row.confidence,
     lastInjectedAt: row.last_injected_at,
@@ -413,6 +428,7 @@ function toProposal(row: ProposalRow): MemoryProposal {
     value: typeof parsed === 'string' ? parsed : String(parsed),
     source: row.source,
     kind: row.kind,
+    tags: parseTags(row.tags_json),
     evidence: row.evidence_json === null ? null : JSON.parse(row.evidence_json) as FactEvidence,
     confidence: row.confidence,
     validFrom: row.valid_from,
@@ -571,8 +587,8 @@ export function createMemoryStore(dbPath: string): MemoryStore {
   const insertFactStmt = db.prepare(`
     INSERT INTO memory_facts(
       id, scope, project_id, subject, predicate, value_json, source, kind,
-      evidence_json, last_injected_at, confidence, valid_from, superseded_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
+      tags_json, evidence_json, last_injected_at, confidence, valid_from, superseded_by, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
   `)
   const selectFact = db.prepare('SELECT * FROM memory_facts WHERE id = ?')
   const supersedeStmt = db.prepare(
@@ -592,9 +608,9 @@ export function createMemoryStore(dbPath: string): MemoryStore {
   const insertProposalStmt = db.prepare(`
     INSERT INTO memory_proposals(
       id, scope, project_id, subject, predicate, value_json, source, kind,
-      evidence_json, confidence, valid_from, reason, status, fact_id, supersedes,
+      tags_json, evidence_json, confidence, valid_from, reason, status, fact_id, supersedes,
       created_at, expires_at, resolved_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, NULL)
   `)
   const selectProposal = db.prepare('SELECT * FROM memory_proposals WHERE id = ?')
   const expireProposalsStmt = db.prepare(
@@ -864,6 +880,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         value: fact.value,
         source: fact.source,
         kind: fact.kind,
+        tags: fact.tags ?? [],
         evidence: fact.evidence,
         confidence: fact.confidence,
         lastInjectedAt: null,
@@ -880,6 +897,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         JSON.stringify(record.value),
         record.source,
         record.kind,
+        JSON.stringify(record.tags),
         record.evidence === null ? null : JSON.stringify(record.evidence),
         record.confidence,
         record.validFrom,
@@ -957,6 +975,7 @@ export function createMemoryStore(dbPath: string): MemoryStore {
         JSON.stringify(record.value),
         record.source,
         record.kind,
+        JSON.stringify(record.tags),
         record.evidence === null ? null : JSON.stringify(record.evidence),
         record.confidence,
         record.validFrom,

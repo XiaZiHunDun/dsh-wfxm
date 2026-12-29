@@ -613,6 +613,7 @@ export function createLocalMemoryProvider(options: LocalMemoryProviderOptions): 
           ? {}
           : { projectId: input.projectId },
         ...input.confidence === undefined ? {} : { confidence: input.confidence },
+        ...input.tags === undefined ? {} : { tags: input.tags },
         evidence: null,
       }, at)
       const gate = await gateFact(prepared.fact, {
