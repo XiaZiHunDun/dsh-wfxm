@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import type { ReminderStore, WatchSubscription } from './store.js'
 
 export const DEFAULT_WATCH_INTERVAL_MS = 300_000
@@ -88,7 +89,7 @@ export async function assertPublicHttpUrl(raw: string): Promise<URL> {
   if (host === '' || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new Error('private host is not allowed')
   }
-  if (isPrivateAddress(host)) throw new Error('private address is not allowed')
+  if (isIP(host) !== 0 && isPrivateAddress(host)) throw new Error('private address is not allowed')
   let addresses: Array<{ address: string }>
   try {
     addresses = await lookup(host, { all: true })
