@@ -597,13 +597,13 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1 ✅（2026-12-29）**：记忆 `compact` → `mem_forgotten` → `restore` 链路已由 `compact-api` 覆盖；会话压缩不含事实仍属 dsh |
 | 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2 ✅（2026-12-29）** J11 承诺与 `commitment.validTo` 联动：显式「记住…前/截止…」写 agent-rag `kind=commitment` + `validTo`，同时建到期提醒（无钟点 validTo=当日 23:59、提醒 09:00）；重复同截止跳过、改期 supersede 旧记录（agent-rag-only，local 显式 skipped） |
 | 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1 ✅ 已达标**：同义改写 D 组 8.3%→100%（M4 查询扩展，`verify-memory-l1` 门禁）；完整 22 轮 L2 回放按需手跑、不作每发版硬门禁（35 §8.5） |
-| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/assemble/butler`、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 ✅（2026-12-28）**：`/v1/assemble/butler` 落地、TaskView 包装核对无缺口（§12.327）；**P1 剩余**：AR13 文案真机统一 |
+| 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/assemble/butler`、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 ✅（2026-12-28）**：`/v1/assemble/butler` 落地、TaskView 包装核对无缺口（§12.327）；**P1 ✅（2026-12-29）**：AR13 文案统一——管家 prompt / 任务记忆区 / 管家回执（召回、直写、承诺、提案确认）统一以「长期记忆服务当前不可用」开头，任务侧失败/降级显式渲染不可用行（§12.345） |
 | 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2 已实现（2026-12-29）** 反馈驱动 `ranking_profile`：`buildRankingProfile` 只读投影（半衰期 90 天、权重 0.5–1.5），`/v1/recall` `rankBy: "feedback"` 与 inject 共用 |
 | 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅（2026-12-29）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `/v1/audit/run` 五类 + `mem_health.agentRagCorpus.audit` + G5 对账，§12.314/§12.317/§12.320/§12.329），槽键已扩 `facts.subject+predicate`（§12.326） |
 | 14 | **隔离** | E6、D2 | project 过滤 | `liveFacts`、`prepareFact`、recall scope | §5.2 | 已达标（0 串台）；须回归门禁 |
 | 15 | **脱敏 / 敏感级** | H7 | 写入脱敏、secret 过滤 | `redact`、`includeSensitive` | A.5 | 持续：日志/回执/记忆同标准 |
 | 16 | **备份 / 迁机** | M2 | export/import checksum | agent-rag CLI、35 M2 | §8 | **P1 ✅ 已落地（2026-12-28）**：备份含 `agent-rag-data/`（`memory.sqlite` 走 `VACUUM INTO` 快照、不拷 `-wal`/`-shm`），提案表在 `ops.sqlite` 同归档（§七、§12.324） |
-| 17 | **不可用降级** | AR13 | 明示无记忆 | ReadPort 超时、空 context | §4.2 | 已部分落地；须真机文案统一 |
+| 17 | **不可用降级** | AR13 | 明示无记忆 | ReadPort 超时、空 context | §4.2 | **P1 ✅（2026-12-29）**：管家/任务/工具面统一显式「长期记忆服务当前不可用」文案；真机停 agent-rag 复测召回与直写均显式不可用，恢复后正常召回（§12.345） |
 | 18 | **会话内记忆** | F1 | 近轮窗口 + 索引 | `session_turns`、`SESSION_INDEX`、dsh log | §3.3；非 MemoryService 正本 | **P1** 与会话压缩边界（B.2） |
 | 19 | **长任务上下文** | F2 | compaction-basic | dsh 插件 | **不在 36 替换** | 36 须**显式非目标**：不换 dsh 压缩器 |
 | 20 | **项目文档知识** | F3 延伸 | 正文在 git | `project_knowledge` | §3.4 不吞并 | **P2 ✅（2026-12-29）**：`mem_doc_propose` 确定性抽取文档结论（结论/决策/约定段与显式标记，跳过代码块与疑似密钥）→ G5 提案（project scope `kind=decision\|convention`，tags 记 `doc:<path>#L<line>`），owner 确认后入 MemoryService；正文不入库 |
