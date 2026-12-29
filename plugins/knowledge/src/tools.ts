@@ -255,6 +255,31 @@ const HEALTH_SCHEMA = {
           proposalDriftSample: { type: 'array', required: true, items: { type: 'string' } },
           orphanProposalIds: { type: 'array', required: true, items: { type: 'string' } },
           conflictSamples: { type: 'array', required: true, items: { type: 'string' } },
+          audit: {
+            oneOf: [{ type: 'null' }, {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                status: { type: 'string', required: true },
+                scanned: { type: 'integer', required: true },
+                findings: { type: 'integer', required: true },
+                counts: {
+                  type: 'object',
+                  required: true,
+                  additionalProperties: false,
+                  properties: {
+                    conflict: { type: 'integer', required: true },
+                    expired: { type: 'integer', required: true },
+                    'no-source': { type: 'integer', required: true },
+                    orphan: { type: 'integer', required: true },
+                    stale: { type: 'integer', required: true },
+                  },
+                },
+                samples: { type: 'array', required: true, items: { type: 'string' } },
+              },
+            }],
+            required: true,
+          },
         },
       }],
       required: true,
@@ -496,6 +521,24 @@ function renderFacts(facts: Array<{
   }).join('\n')
 }
 
+type AgentRagCorpusRender = {
+  localPreferenceSplit: number
+  proposalDrift: number
+  confirmedWithoutFactId: number
+  activeSlotConflictGroups: number
+  localSplitSample: readonly string[]
+  proposalDriftSample: readonly string[]
+  orphanProposalIds: readonly string[]
+  conflictSamples: readonly string[]
+  audit: {
+    status: string
+    scanned: number
+    findings: number
+    counts: { conflict: number; expired: number; 'no-source': number; orphan: number; stale: number }
+    samples: readonly string[]
+  } | null
+}
+
 function renderHealth(report: {
   checkedAt: string
   scanned: number
@@ -504,7 +547,7 @@ function renderHealth(report: {
   findings: Array<{ check: string; subject: string; predicate: string; detail: string }>
   reviewCandidates: Array<{ subject: string; predicate: string; ageDays: number }>
   probeUnavailable: number
-  agentRagCorpus: AgentRagCorpusHealthSnapshot | null
+  agentRagCorpus: AgentRagCorpusRender | null
 }): string {
   const head = `fact health: ${report.status} — ${report.scanned} live fact(s) @ ${report.checkedAt}`
   const counts = `conflict ${report.counts.conflict} / expired ${report.counts.expired} / no-source ${report.counts['no-source']} / orphan ${report.counts.orphan} / stale ${report.counts.stale}`
@@ -523,7 +566,7 @@ function renderHealth(report: {
   return lines.join('\n')
 }
 
-function formatAgentRagCorpusLines(snapshot: AgentRagCorpusHealthSnapshot): string {
+function formatAgentRagCorpusLines(snapshot: AgentRagCorpusRender): string {
   const parts: string[] = []
   if (snapshot.localPreferenceSplit > 0) {
     parts.push(`${snapshot.localPreferenceSplit} local preference split`)
@@ -536,6 +579,14 @@ function formatAgentRagCorpusLines(snapshot: AgentRagCorpusHealthSnapshot): stri
   }
   // Always surface slot count so task receipts can quote it (0 is omitted when >0-only).
   parts.push(`${snapshot.activeSlotConflictGroups} slot conflict group(s)`)
+  if (snapshot.audit !== null && snapshot.audit.findings > 0) {
+    const c = snapshot.audit.counts
+    const sample = snapshot.audit.samples.length === 0 ? '' : ` (${snapshot.audit.samples.join(', ')})`
+    parts.push(
+      `O2 audit: conflict ${c.conflict} / expired ${c.expired} / no-source ${c['no-source']}`
+      + ` / orphan ${c.orphan} / stale ${c.stale}${sample}`,
+    )
+  }
   if (parts.length === 1 && snapshot.activeSlotConflictGroups === 0) {
     return 'agent-rag corpus: ok (0 slot conflict group(s))'
   }
@@ -1104,7 +1155,17 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         && (agentRagCorpus.localPreferenceSplit > 0
           || agentRagCorpus.proposalDrift > 0
           || agentRagCorpus.confirmedWithoutFactId > 0
-          || agentRagCorpus.activeSlotConflictGroups > 0)
+          || agentRagCorpus.activeSlotConflictGroups > 0
+          || (agentRagCorpus.audit !== null && agentRagCorpus.audit.findings > 0))
+      const auditValue: AgentRagCorpusHealthSnapshot['audit'] = agentRagCorpus?.audit == null
+        ? null
+        : {
+          status: agentRagCorpus.audit.status,
+          scanned: agentRagCorpus.audit.scanned,
+          findings: agentRagCorpus.audit.findings,
+          counts: { ...agentRagCorpus.audit.counts },
+          samples: [...agentRagCorpus.audit.samples],
+        }
       return {
         ...base,
         status: base.status === 'warn' || corpusWarn ? 'warn' : 'ok',
@@ -1119,6 +1180,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
             proposalDriftSample: [...agentRagCorpus.proposalDriftSample],
             orphanProposalIds: [...agentRagCorpus.orphanProposalIds],
             conflictSamples: [...agentRagCorpus.conflictSamples],
+            audit: auditValue,
           },
       }
     },

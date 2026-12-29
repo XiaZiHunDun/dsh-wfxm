@@ -137,6 +137,78 @@ export async function fetchAgentRagSlotConflicts(
   }
 }
 
+export interface AgentRagAuditCounts {
+  conflict: number
+  expired: number
+  'no-source': number
+  orphan: number
+  stale: number
+}
+
+export interface AgentRagAuditSummary {
+  status: 'ok' | 'warn'
+  scanned: number
+  findings: number
+  counts: AgentRagAuditCounts
+  samples: string[]
+}
+
+/** POST /v1/audit/run — O2 five-class audit over the agent-rag corpus (read-only). */
+export async function fetchAgentRagAuditRun(
+  config: AgentRagMemoryConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AgentRagAuditSummary | null> {
+  try {
+    const response = await fetchImpl(`${config.url}/v1/audit/run`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${config.token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ ownerId: config.owner }),
+      signal: AbortSignal.timeout(config.timeoutMs),
+    })
+    if (!response.ok) return null
+    const payload = (await response.json()) as {
+      status?: unknown
+      scanned?: unknown
+      counts?: Record<string, unknown>
+      findings?: Array<{ check?: unknown; title?: unknown; recordId?: unknown }>
+    }
+    if (typeof payload.status !== 'string' || typeof payload.counts !== 'object' || payload.counts === null) {
+      return null
+    }
+    const rawCounts = payload.counts as Record<string, unknown>
+    const count = (key: string): number => {
+      const value = rawCounts[key]
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0
+    }
+    const findings = Array.isArray(payload.findings) ? payload.findings : []
+    const samples = findings.slice(0, 3).map((finding) => {
+      const check = typeof finding.check === 'string' ? finding.check : '?'
+      const title = typeof finding.title === 'string' && finding.title !== ''
+        ? finding.title
+        : typeof finding.recordId === 'string' ? finding.recordId.slice(0, 8) : '?'
+      return `${check}:${title}`
+    })
+    return {
+      status: payload.status === 'warn' ? 'warn' : 'ok',
+      scanned: typeof payload.scanned === 'number' ? payload.scanned : 0,
+      findings: findings.length,
+      counts: {
+        conflict: count('conflict'),
+        expired: count('expired'),
+        'no-source': count('no-source'),
+        orphan: count('orphan'),
+        stale: count('stale'),
+      },
+      samples,
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Tri-state presence probe. `unknown` means the corpus could not answer
  * (non-2xx, bad payload, timeout) — callers must not treat it as "record gone".

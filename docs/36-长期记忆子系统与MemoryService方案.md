@@ -1,6 +1,6 @@
 # 36 — 长期记忆子系统与 MemoryService 方案（目标态）
 
-> **状态**：目标态定稿 **v1.12（2026-12-28）**——规格冻结入口；**阶段 1 P0 三项已闭环**（§B.3），
+> **状态**：目标态定稿 **v1.13（2026-12-29）**——规格冻结入口；**阶段 1 P0 三项已闭环**（§B.3），
 > 实现按 §九 分阶段，阶段 2/3 未开工前以现行 [15 §十七](15-数据与契约.md) + [35](35-长期记忆分析优化与验证方案.md) M1～M5 为准；
 > **阶段 2 经 owner 拍板（2026-12-28 复评）**：四项具体缺口已按需补齐（`/v1/assemble/butler`、TaskView 核对无缺口、
 > 任务写 convention/decision、多 active 扩 MemoryService），**独立 MemoryService 进程 / 统一 MemoryClient 迁移暂不启动，维持观察**。
@@ -387,7 +387,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 |------|------|------|
 | GET | `/v1/health` | 可达 + 延迟 |
 | GET | `/v1/stats` | 条数、scope、kind |
-| POST | `/v1/audit/run` | O2 五类体检（**规划**；实现随阶段 3） |
+| POST | `/v1/audit/run` | O2 五类体检（**已实现 2026-12-29**，`30803041`；`mem_health.agentRagCorpus.audit` 已接入） |
 | GET | `/v1/ranking_profile` | 检索配置版本（**规划**；实现随阶段 4） |
 | POST | `/v1/tasks/report` | **现行**任务结论；E4 宿主 outbox 投递 |
 
@@ -594,12 +594,12 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 5 | **更新**（改旧值） | D3、13 | supersede 链，不静默覆盖 | `supersedes`、auto-capture 更新信号、`memory_revise`（agent-rag） | §3.2、§3.5 | **P0 ✅ 已闭环**：agent-rag 模式任务工具拒写 preference（`tools.ts`）；**P1 ✅ 已收口**：M4 salience 融合验收（总 Recall 100%，35 §8.5） |
 | 6 | **版本管理** | 13、O2 | 只取代不删；历史可查 | `superseded_by`、`GET memory_history` / revise | §3.5 | **P1** dsh 与 agent-rag 链字段统一导入 export（未做） |
 | 7 | **冲突消解** | 13 §2.3、D3 | 探针三态；多 active 告警 | `gateFact`、`checkFacts`（local）；agent-rag 写入校验 | 策略引擎 §5.2 | **P1 ✅ 已闭环（2026-12-28）**：O2「多 active」已覆盖 agent-rag 正本，槽键 `facts.subject+predicate` 优先、否则回退 `kind+title`（`428396f0`，§12.326）；`mem_propose` 在 agent-rag 模式按 kind+title 查同槽活跃记录（§12.327）；**P1** 多助手 concurrent write（未做） |
-| 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1** 会话压缩不含事实（13）；记忆 `compact` 须可 restore（阶段 3） |
+| 8 | **压缩**（两类） | F2 vs F6/D4 | **勿混** | 见 B.2 | §7 + 阶段 3 | **P1 ✅（2026-12-29）**：记忆 `compact` → `mem_forgotten` → `restore` 链路已由 `compact-api` 覆盖；会话压缩不含事实仍属 dsh |
 | 9 | **遗忘 / 过期** | F6、08 | TTL、archive、硬删例外 | `mem_expire`/`forget`/`restore`、F28 | 阶段 3 O2 | **P2** J11 承诺与 `commitment.validTo` 联动（未做） |
 | 10 | **检索 / 排序** | F5、D2/D4 | L0→L1→L2 | BM25/salience、shadow | §7、阶段 4 | **P1 ✅ 已达标**：同义改写 D 组 8.3%→100%（M4 查询扩展，`verify-memory-l1` 门禁）；完整 22 轮 L2 回放按需手跑、不作每发版硬门禁（35 §8.5） |
 | 11 | **注入 / 装配** | F1/F2、13 §2.1 | 预算、来源标注、降级 | ReadPort、`/v1/assemble/butler`、`/v1/context`、插件 environment 行 | §4、阶段 2 Assembler | **P0 ✅ 已闭环（2026-12-28）**：Butler+Task 去重（MemoryAssembler + `memory_turn_ledger` + `DSH_WFXM_MEMORY_INJECTED_IDS`），观测重复率 0.0%（§12.322）；**P1 ✅（2026-12-28）**：`/v1/assemble/butler` 落地、TaskView 包装核对无缺口（§12.327）；**P1 剩余**：AR13 文案真机统一 |
 | 12 | **反馈闭环** | 35、agent-rag | adopted/corrected/ignored | `mem_feedback` | 保留 | **P2** 反馈驱动 ranking_profile（未做） |
-| 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅ 已闭环（2026-12-28）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `mem_health.agentRagCorpus` + G5 对账，§12.314/§12.317/§12.320），槽键已扩 `facts.subject+predicate`（§12.326）；`/v1/audit/run` 五类体检属阶段 3 |
+| 13 | **治理体检** | O2、G5 | 五类检查 + 提案 | `checkFacts`（local）、巡检 compact 预览 | 阶段 3 | **P1 ✅（2026-12-29）**：O2 覆盖 agent-rag 正本（`/v1/audit/conflicts` + `/v1/audit/run` 五类 + `mem_health.agentRagCorpus.audit` + G5 对账，§12.314/§12.317/§12.320/§12.329），槽键已扩 `facts.subject+predicate`（§12.326） |
 | 14 | **隔离** | E6、D2 | project 过滤 | `liveFacts`、`prepareFact`、recall scope | §5.2 | 已达标（0 串台）；须回归门禁 |
 | 15 | **脱敏 / 敏感级** | H7 | 写入脱敏、secret 过滤 | `redact`、`includeSensitive` | A.5 | 持续：日志/回执/记忆同标准 |
 | 16 | **备份 / 迁机** | M2 | export/import checksum | agent-rag CLI、35 M2 | §8 | **P1 ✅ 已落地（2026-12-28）**：备份含 `agent-rag-data/`（`memory.sqlite` 走 `VACUUM INTO` 快照、不拷 `-wal`/`-shm`），提案表在 `ops.sqlite` 同归档（§七、§12.324） |
@@ -655,3 +655,4 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 2026-12-28 | v1.10：B.1/B.3 状态刷新——阶段 1 P0 三项及 #2/#3/#4/#5/#10/#11/#13/#16 已闭环/达标，剩余项标注为阶段 2/3 或未做 |
 | 2026-12-28 | v1.11：O2 槽键扩 `facts.subject+predicate`（缺字段回退 `kind+title`），B.1 #7/#13 标已闭环；owner 拍板阶段 2 暂不启动、维持观察 |
 | 2026-12-28 | v1.12：阶段 2 四项缺口按需补齐——`/v1/assemble/butler`（`5ee2bfca`）、TaskView 核对、任务写 convention/decision（migration v11）、`mem_propose` 扩 agent-rag 同槽检查；独立进程/MemoryClient 迁移仍观察 |
+| 2026-12-29 | v1.13：阶段 3 `/v1/audit/run` 五类体检落地（agent-rag `30803041`，dsh `mem_health.agentRagCorpus.audit` 接入）；compact → forgotten → restore 链路核对已覆盖；发布 `2026.12.29-1` |

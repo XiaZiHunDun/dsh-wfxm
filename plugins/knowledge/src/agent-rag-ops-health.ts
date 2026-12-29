@@ -3,7 +3,12 @@
  * Read-only: local split-corpus drift + confirmed proposal fact_id presence.
  */
 
-import { fetchAgentRagSlotConflicts, type AgentRagRecordState } from './agent-rag-provider.js'
+import {
+  fetchAgentRagAuditRun,
+  fetchAgentRagSlotConflicts,
+  type AgentRagAuditSummary,
+  type AgentRagRecordState,
+} from './agent-rag-provider.js'
 import type { AgentRagMemoryConfig } from './memory-provider.js'
 import type { MemoryStore } from './store.js'
 
@@ -71,6 +76,7 @@ export interface AgentRagCorpusHealthSnapshot {
   proposalDriftSample: readonly string[]
   orphanProposalIds: readonly string[]
   conflictSamples: readonly string[]
+  audit: AgentRagAuditSummary | null
 }
 
 export interface SnapshotAgentRagCorpusOptions extends AgentRagOpsHealthOptions {
@@ -90,10 +96,12 @@ export async function snapshotAgentRagCorpusHealth(
     .map((row) => row.id)
   let activeSlotConflictGroups = 0
   let conflictSamples: readonly string[] = []
+  let audit: AgentRagAuditSummary | null = null
   if (options.agentRag !== undefined && options.agentRag !== null) {
     const conflicts = await fetchAgentRagSlotConflicts(options.agentRag, options.fetchImpl)
     activeSlotConflictGroups = conflicts.groupCount
     conflictSamples = conflicts.samples
+    audit = await fetchAgentRagAuditRun(options.agentRag, options.fetchImpl)
   }
   return {
     localPreferenceSplit: ops.localSplitCount,
@@ -104,6 +112,7 @@ export async function snapshotAgentRagCorpusHealth(
     proposalDriftSample: ops.proposalDriftSample,
     orphanProposalIds,
     conflictSamples,
+    audit,
   }
 }
 
@@ -132,6 +141,16 @@ export function formatAgentRagCorpusSnapshot(snapshot: AgentRagCorpusHealthSnaps
       ? ''
       : ` (${snapshot.conflictSamples.join(', ')})`
     lines.push(`agent-rag O2: ${snapshot.activeSlotConflictGroups} 组同槽多 active${sample}`)
+  }
+  if (snapshot.audit !== null && snapshot.audit.findings > 0) {
+    const counts = snapshot.audit.counts
+    const sample = snapshot.audit.samples.length === 0
+      ? ''
+      : ` (${snapshot.audit.samples.join(', ')})`
+    lines.push(
+      `agent-rag O2 五类: 冲突 ${counts.conflict} / 过期 ${counts.expired} / 无来源 ${counts['no-source']}`
+      + ` / 孤儿 ${counts.orphan} / 失效 ${counts.stale}${sample}`,
+    )
   }
   if (lines.length === 0) return 'agent-rag corpus: ok (no split, drift, or orphan proposals)'
   return lines.join('\n')

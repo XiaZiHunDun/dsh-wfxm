@@ -28,6 +28,7 @@ import {
   checkAgentRagOpsHealth,
   formatAgentRagOpsHealth,
   createAgentRagRecordStateProbe,
+  fetchAgentRagAuditRun,
   fetchAgentRagSlotConflicts,
   memoryDbPath,
   assembleTaskMemoryView,
@@ -1348,6 +1349,41 @@ await check('fetchAgentRagSlotConflicts calls GET /v1/audit/conflicts', async ()
     && calls[0].includes('/v1/audit/conflicts')
 })
 
+await check('fetchAgentRagAuditRun calls POST /v1/audit/run and maps counts', async () => {
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    calls.push({ url: String(url), method: init?.method, body: JSON.parse(String(init?.body)) })
+    return new Response(JSON.stringify({
+      status: 'warn',
+      scanned: 5,
+      counts: { conflict: 1, expired: 0, 'no-source': 0, orphan: 1, stale: 1 },
+      findings: [
+        { check: 'conflict', recordId: 'r1', title: 'tone' },
+        { check: 'orphan', recordId: 'r2', title: 'orphan' },
+      ],
+    }), { status: 200 })
+  }
+  const out = await fetchAgentRagAuditRun({
+    url: 'http://rag.local',
+    token: 'tok',
+    owner: 'owner-1',
+    maxChars: 1200,
+    timeoutMs: 1000,
+  }, fakeFetch)
+  return out !== null
+    && out.status === 'warn'
+    && out.scanned === 5
+    && out.findings === 2
+    && out.counts.conflict === 1
+    && out.counts.orphan === 1
+    && out.counts.stale === 1
+    && out.samples[0] === 'conflict:tone'
+    && calls.length === 1
+    && calls[0].url.includes('/v1/audit/run')
+    && calls[0].method === 'POST'
+    && calls[0].body.ownerId === 'owner-1'
+})
+
 await check('formatAgentRagProposalReconcile summarizes fixed, orphans, and errors', () => {
   const quiet = formatAgentRagProposalReconcile({ scanned: 0, fixed: 0, stillOrphaned: 0, errors: [] })
   const fixed = formatAgentRagProposalReconcile({ scanned: 1, fixed: 1, stillOrphaned: 0, errors: [] })
@@ -1889,6 +1925,14 @@ await check('mem_health includes agent-rag corpus fields when provider=agent-rag
       if (String(url).includes('/v1/audit/conflicts')) {
         return new Response(JSON.stringify({ scanned: 3, groups: [] }), { status: 200 })
       }
+      if (String(url).includes('/v1/audit/run')) {
+        return new Response(JSON.stringify({
+          status: 'ok',
+          scanned: 3,
+          counts: { conflict: 0, expired: 0, 'no-source': 0, orphan: 0, stale: 0 },
+          findings: [],
+        }), { status: 200 })
+      }
       return new Response(JSON.stringify({ history: [] }), { status: 200 })
     },
   })
@@ -1903,6 +1947,9 @@ await check('mem_health includes agent-rag corpus fields when provider=agent-rag
     && value.agentRagCorpus.localPreferenceSplit === 1
     && value.agentRagCorpus.proposalDrift === 0
     && value.agentRagCorpus.activeSlotConflictGroups === 0
+    && value.agentRagCorpus.audit !== null
+    && value.agentRagCorpus.audit.status === 'ok'
+    && value.agentRagCorpus.audit.findings === 0
     && text.includes('0 slot conflict group(s)')
 })
 

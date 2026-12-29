@@ -178,9 +178,15 @@ export type { WrapMemoryReadPortOptions } from './memory-assembler.js'
 export {
   createAgentRagProvider,
   createAgentRagRecordStateProbe,
+  fetchAgentRagAuditRun,
   fetchAgentRagSlotConflicts,
 } from './agent-rag-provider.js'
-export type { AgentRagRecordState, AgentRagSlotConflictSummary } from './agent-rag-provider.js'
+export type {
+  AgentRagAuditCounts,
+  AgentRagAuditSummary,
+  AgentRagRecordState,
+  AgentRagSlotConflictSummary,
+} from './agent-rag-provider.js'
 export {
   checkAgentRagOpsHealth,
   formatAgentRagCorpusSnapshot,
