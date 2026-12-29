@@ -136,6 +136,49 @@ export interface ExpiryStore {
   remove(nameOrId: string): boolean
 }
 
+/** J8: web subscription + content hash snapshot for change-only notifications. */
+export interface WatchSubscription {
+  id: string
+  name: string
+  url: string
+  intervalMinutes: number
+  threadId: string | null
+  lastCheckedAt: string | null
+  lastChangedAt: string | null
+  lastHash: string | null
+  lastContent: string | null
+  lastError: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WatchUpsertInput {
+  name: string
+  url: string
+  intervalMinutes?: number
+  threadId?: string | null
+  now?: Date
+}
+
+export interface WatchCheckInput {
+  id: string
+  hash: string
+  content: string
+  checkedAt: Date
+  changed: boolean
+}
+
+export interface WatchStore {
+  upsert(input: WatchUpsertInput): { item: WatchSubscription; updated: boolean }
+  list(limit?: number): WatchSubscription[]
+  findByName(name: string): WatchSubscription | null
+  get(id: string): WatchSubscription | null
+  listDue(now: Date, limit?: number): WatchSubscription[]
+  recordCheck(input: WatchCheckInput): WatchSubscription | null
+  recordError(id: string, error: string, checkedAt: Date): WatchSubscription | null
+  remove(nameOrId: string): boolean
+}
+
 export interface ReminderStore {
   create(input: CreateReminderInput): Reminder
   get(id: string): Reminder | null
@@ -159,6 +202,8 @@ export interface ReminderStore {
   skip(id: string, now?: Date): Reminder | null
   /** J11 expiry items live in the same ops.sqlite module/migration chain. */
   expiry: ExpiryStore
+  /** J8 web subscriptions live in the same ops.sqlite module/migration chain. */
+  watch: WatchStore
   close(): void
 }
 
@@ -258,6 +303,38 @@ interface ExpiryRow {
   alerted_for: string | null
   created_at: string
   updated_at: string
+}
+
+interface WatchRow {
+  id: string
+  name: string
+  url: string
+  interval_minutes: number
+  thread_id: string | null
+  last_checked_at: string | null
+  last_changed_at: string | null
+  last_hash: string | null
+  last_content: string | null
+  last_error: string | null
+  created_at: string
+  updated_at: string
+}
+
+function toWatch(row: WatchRow): WatchSubscription {
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    intervalMinutes: row.interval_minutes,
+    threadId: row.thread_id,
+    lastCheckedAt: row.last_checked_at,
+    lastChangedAt: row.last_changed_at,
+    lastHash: row.last_hash,
+    lastContent: row.last_content,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
 }
 
 function toExpiry(row: ExpiryRow): ExpiryItem {
@@ -415,6 +492,128 @@ export function createReminderStore(dbPath: string): ReminderStore {
   `)
   const deleteExpiryById = db.prepare('DELETE FROM expiry_items WHERE id = ?')
   const deleteExpiryByName = db.prepare('DELETE FROM expiry_items WHERE lower(name) = lower(?)')
+
+  const insertWatch = db.prepare(`
+    INSERT INTO watch_subscriptions(
+      id, name, url, interval_minutes, thread_id, last_checked_at, last_changed_at,
+      last_hash, last_content, last_error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)
+  `)
+  const selectWatchById = db.prepare('SELECT * FROM watch_subscriptions WHERE id = ?')
+  const selectWatchByName = db.prepare('SELECT * FROM watch_subscriptions WHERE lower(name) = lower(?) LIMIT 1')
+  const listWatchStmt = db.prepare(`
+    SELECT * FROM watch_subscriptions ORDER BY created_at ASC, id ASC LIMIT ?
+  `)
+  const updateWatchMeta = db.prepare(`
+    UPDATE watch_subscriptions
+       SET name = ?, url = ?, interval_minutes = ?, thread_id = ?, updated_at = ?
+     WHERE id = ?
+  `)
+  const resetWatchSnapshot = db.prepare(`
+    UPDATE watch_subscriptions
+       SET last_checked_at = NULL, last_changed_at = NULL, last_hash = NULL,
+           last_content = NULL, last_error = NULL, updated_at = ?
+     WHERE id = ?
+  `)
+  const recordWatchCheck = db.prepare(`
+    UPDATE watch_subscriptions
+       SET last_checked_at = ?, last_hash = ?, last_content = ?, last_error = NULL,
+           last_changed_at = CASE WHEN ? = 1 THEN ? ELSE last_changed_at END,
+           updated_at = ?
+     WHERE id = ?
+  `)
+  const recordWatchError = db.prepare(`
+    UPDATE watch_subscriptions
+       SET last_checked_at = ?, last_error = ?, updated_at = ?
+     WHERE id = ?
+  `)
+  const deleteWatchById = db.prepare('DELETE FROM watch_subscriptions WHERE id = ?')
+  const deleteWatchByName = db.prepare('DELETE FROM watch_subscriptions WHERE lower(name) = lower(?)')
+
+  const watch: WatchStore = {
+    upsert(input) {
+      const name = requiredText(input.name, 'name', 60)
+      const url = requiredText(input.url, 'url', 500)
+      let parsed: URL
+      try {
+        parsed = new URL(url)
+      } catch {
+        throw new ReminderError('url must be a valid http(s) URL')
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new ReminderError('url must use http or https')
+      }
+      const rawInterval = input.intervalMinutes ?? 60
+      if (!Number.isInteger(rawInterval) || rawInterval < 5 || rawInterval > 1440) {
+        throw new ReminderError('intervalMinutes must be an integer 5..1440')
+      }
+      const now = input.now ?? new Date()
+      const nowIso = now.toISOString()
+      const existing = selectWatchByName.get(name) as WatchRow | undefined
+      if (existing !== undefined) {
+        updateWatchMeta.run(name, url, rawInterval, input.threadId ?? existing.thread_id, nowIso, existing.id)
+        if (existing.url !== url) resetWatchSnapshot.run(nowIso, existing.id)
+        return { item: toWatch(selectWatchById.get(existing.id) as WatchRow), updated: true }
+      }
+      const id = randomUUID()
+      insertWatch.run(id, name, url, rawInterval, input.threadId ?? null, nowIso, nowIso)
+      return { item: toWatch(selectWatchById.get(id) as WatchRow), updated: false }
+    },
+
+    list(limit = 50) {
+      return (listWatchStmt.all(Math.max(1, limit)) as WatchRow[]).map(toWatch)
+    },
+
+    findByName(name) {
+      const row = selectWatchByName.get(name.trim()) as WatchRow | undefined
+      return row === undefined ? null : toWatch(row)
+    },
+
+    get(id) {
+      const row = selectWatchById.get(id) as WatchRow | undefined
+      return row === undefined ? null : toWatch(row)
+    },
+
+    listDue(now, limit = 10) {
+      const rows = listWatchStmt.all(500) as WatchRow[]
+      const nowMs = now.getTime()
+      const due: WatchSubscription[] = []
+      for (const row of rows) {
+        const item = toWatch(row)
+        if (item.lastCheckedAt !== null) {
+          const last = Date.parse(item.lastCheckedAt)
+          if (!Number.isNaN(last) && last + item.intervalMinutes * 60_000 > nowMs) continue
+        }
+        due.push(item)
+        if (due.length >= limit) break
+      }
+      return due
+    },
+
+    recordCheck(input) {
+      const changed = recordWatchCheck.run(
+        input.checkedAt.toISOString(), input.hash, input.content,
+        input.changed ? 1 : 0, input.checkedAt.toISOString(), input.checkedAt.toISOString(), input.id,
+      ).changes
+      if (changed === 0) return null
+      return toWatch(selectWatchById.get(input.id) as WatchRow)
+    },
+
+    recordError(id, error, checkedAt) {
+      const changed = recordWatchError.run(
+        checkedAt.toISOString(), error.slice(0, 500), checkedAt.toISOString(), id,
+      ).changes
+      if (changed === 0) return null
+      return toWatch(selectWatchById.get(id) as WatchRow)
+    },
+
+    remove(nameOrId) {
+      const trimmed = nameOrId.trim()
+      if (trimmed === '') return false
+      if (deleteWatchById.run(trimmed).changes > 0) return true
+      return deleteWatchByName.run(trimmed).changes > 0
+    },
+  }
 
   function expiryFind(nameOrId: string): ExpiryRow | null {
     const byId = selectExpiryById.get(nameOrId) as ExpiryRow | undefined
@@ -647,6 +846,7 @@ export function createReminderStore(dbPath: string): ReminderStore {
     },
 
     expiry,
+    watch,
 
     close() {
       db.close()

@@ -13,6 +13,10 @@ export type {
   ReminderPrecipitation,
   ReminderStatus,
   ReminderStore,
+  WatchCheckInput,
+  WatchStore,
+  WatchSubscription,
+  WatchUpsertInput,
 } from './store.js'
 export { ReminderError, createReminderStore, nextExpiryDate, shanghaiDate } from './store.js'
 export type {
@@ -22,6 +26,28 @@ export type {
   ExpiryReminderPatrol,
   ExpiryReminderPatrolOptions,
 } from './expiry-reminders.js'
+export {
+  DEFAULT_WATCH_INTERVAL_MS,
+  WATCH_FETCH_TIMEOUT_MS,
+  WATCH_MAX_BYTES,
+  WATCH_MAX_CONTENT_CHARS,
+  assertPublicHttpUrl,
+  createWatchPatrol,
+  extractTextFromHtml,
+  fetchWatchPage,
+  formatWatchChange,
+  watchContentHash,
+} from './watch-reminders.js'
+export type {
+  WatchPage,
+  WatchPatrol,
+  WatchPatrolBinding,
+  WatchPatrolGateway,
+  WatchPatrolLogger,
+  WatchPatrolOptions,
+} from './watch-reminders.js'
+export { createWatchPort } from './watch-port.js'
+export type { WatchPortLike, WatchPortView } from './watch-port.js'
 export {
   DEFAULT_EXPIRY_INTERVAL_MS,
   createExpiryReminderPatrol,

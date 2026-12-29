@@ -79,7 +79,7 @@ import {
   searchMail,
 } from '@dsh-wfxm/mail'
 import { applyCapabilityApprovalDecision, assembleTaskMemoryView, captureMemoryFromTurn, checkFacts, createAgentRagRecordStateProbe, createMemoryExplicitCapturePort, createMemoryProposalPort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createPathProbe, createProjectLookupPort, createProviderMemoryReadPort, finalizeTaskMemoryContext, formatAgentRagCorpusSnapshot, formatAgentRagProposalReconcile, formatFactHealth, formatPendingProposals, indexSessionTurn, pruneSessionTurns, readMemoryProviderConfig, reconcileAgentRagConfirmedProposals, resolveDeskRecordIdsForTask, snapshotAgentRagCorpusHealth, takePendingDeskMemoryRecordIds, wrapMemoryReadPortWithLedger } from '@dsh-wfxm/knowledge'
-import { createExpiryPort, createExpiryReminderPatrol, createReminderPort, createReminderStore, createTodoPort, createTodoStore } from '@dsh-wfxm/reminder'
+import { createExpiryPort, createExpiryReminderPatrol, createReminderPort, createReminderStore, createTodoPort, createTodoStore, createWatchPatrol, createWatchPort } from '@dsh-wfxm/reminder'
 // Slice S-Q: 月度预算与超支提醒（本地 `finance_budgets`，无外部账号）。
 import { buildReport, createBudgetPort, createBudgetReminderPatrol, createFinanceStore, validateReportArgs } from '@dsh-wfxm/finance'
 // Slice S-U: 只读查询层直连本地账本/清单，不经过任务层。
@@ -422,6 +422,7 @@ async function main() {
   let financeStore = null
   let budgetReminder = null
   let expiryReminder = null
+  let watchPatrol = null
   // Slice S-U: 健康汇总与生活清单同样只读这两份本地库（与任务层同库不同表）。
   let healthStore = null
   let homeStore = null
@@ -964,6 +965,8 @@ async function main() {
               todos: createTodoPort(stores.todos),
               // J11: 到期事项（账单/订阅/证件/续费）只写本地表，到期前由巡逻另发提醒。
               expiry: createExpiryPort(stores.reminders),
+              // J8: 网页监控订阅只写本地表，抓取/对比/变化通知由宿主巡逻完成。
+              watch: createWatchPort(stores.reminders),
               // Slice S-Q: 预算只写本地 `finance_budgets`，超支由巡逻另发提醒。
               budgets: createBudgetPort(financeStore),
               // Slice S-V: 喝水在前台直接落一条健康记录（R1 本地写，不建任务）。
@@ -1298,6 +1301,7 @@ async function main() {
   startCalendarReminders()
   startBudgetReminders()
   startExpiryReminders()
+  startWatchPatrol()
   startMailRulePatrol()
   startCapabilityApprovalScan()
   log('ready', { pid: process.pid, channel: config.channel })
@@ -1438,6 +1442,35 @@ async function main() {
       log('expiry:reminder', `enabled (every=${intervalMs / 1000}s)`)
     } catch (error) {
       log('expiry:reminder:warn', `failed to start: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * J8: 网页监控巡检。默认 5 分钟一轮，按订阅自身间隔抓取公开网页；
+   * 首次只建基线，内容 hash 变化才经 outbox 通知。
+   * `DSH_WFXM_WATCH_INTERVAL_SECONDS=0` 可关闭。
+   */
+  function startWatchPatrol() {
+    const intervalSeconds = Number(process.env.DSH_WFXM_WATCH_INTERVAL_SECONDS ?? 300)
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
+      log('watch:patrol', 'disabled (DSH_WFXM_WATCH_INTERVAL_SECONDS=0)')
+      return
+    }
+    const intervalMs = intervalSeconds * 1000
+    try {
+      watchPatrol = createWatchPatrol({
+        store: stores.reminders,
+        gateway: host.stores.gateway,
+        intervalMs,
+        logger: {
+          info: (message) => log('watch:patrol', message),
+          warn: (message) => log('watch:patrol:warn', message),
+        },
+      })
+      watchPatrol.start()
+      log('watch:patrol', `enabled (every=${intervalMs / 1000}s)`)
+    } catch (error) {
+      log('watch:patrol:warn', `failed to start: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -2146,6 +2179,11 @@ async function main() {
       expiryReminder?.stop()
     } catch (error) {
       log('shutdown:warn', `expiry reminder stop failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      watchPatrol?.stop()
+    } catch (error) {
+      log('shutdown:warn', `watch patrol stop failed: ${error instanceof Error ? error.message : String(error)}`)
     }
     try {
       mailRulePatrol?.stop()

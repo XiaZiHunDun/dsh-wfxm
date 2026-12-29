@@ -1780,11 +1780,14 @@ await check('SA: the closed families mirror the unions they describe', () =>
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
     // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
-    && DESK_KINDS.length === 25
+    && DESK_KINDS.length === 28
     && DESK_KINDS.includes('expiry-create')
     && DESK_KINDS.includes('expiry-list')
     && DESK_KINDS.includes('expiry-done')
     && DESK_KINDS.includes('expiry-delete')
+    && DESK_KINDS.includes('watch-add')
+    && DESK_KINDS.includes('watch-list')
+    && DESK_KINDS.includes('watch-delete')
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
@@ -1894,6 +1897,89 @@ await check('J11: foreground expiry create/list/done/delete round-trips through 
     && removed.text.includes('已删除到期事项：房租')
     && missing.action === 'reply'
     && missing.text.includes('没有找到到期事项「不存在」')
+})
+
+await check('J8: watch desk commands parse add/list/delete and interval', () => {
+  const now = new Date('2026-12-29T03:00:00.000Z')
+  const add = matchDeskAction('订阅网页：官网公告 https://example.com/news 每30分钟', now)
+  const hours = matchDeskAction('添加网页监控 价格页 https://example.com/price 每2小时', now)
+  const bare = matchDeskAction('监控网页 https://example.com', now)
+  const list = matchDeskAction('查看网页监控', now)
+  const remove = matchDeskAction('删除网页监控：官网公告', now)
+  const noUrl = matchDeskAction('订阅网页：官网公告 每30分钟', now)
+  return add?.kind === 'watch-add'
+    && add.name === '官网公告'
+    && add.url === 'https://example.com/news'
+    && add.intervalMinutes === 30
+    && hours?.kind === 'watch-add'
+    && hours.name === '价格页'
+    && hours.intervalMinutes === 120
+    && bare?.kind === 'watch-add'
+    && bare.name === 'example.com'
+    && bare.intervalMinutes === 60
+    && list?.kind === 'watch-list'
+    && remove?.kind === 'watch-delete'
+    && remove.query === '官网公告'
+    && noUrl === null
+})
+
+await check('J8: foreground watch add/list/delete round-trips through port', async () => {
+  const { host } = makeHost({ decide: async () => '{"action":"answer","text":"不该走到这里"}' })
+  const items = new Map()
+  const port = {
+    upsert(input) {
+      const existing = [...items.values()].find((item) => item.name === input.name)
+      const item = {
+        id: existing?.id ?? 'watch-1',
+        ...input,
+        lastCheckedAt: null,
+        lastChangedAt: null,
+        lastError: null,
+      }
+      items.set(item.id, item)
+      return { item, updated: existing !== undefined }
+    },
+    list() {
+      return [...items.values()]
+    },
+    remove(name) {
+      const item = [...items.values()].find((entry) => entry.name === name)
+      if (item === undefined) return false
+      items.delete(item.id)
+      return true
+    },
+  }
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+    watch: port,
+    now: () => new Date('2026-12-29T03:00:00.000Z'),
+  })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_watch' })
+  const send = (text) => foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: `inbox_${text}`, msgId: `m_${text}` },
+    },
+    text,
+  })
+  const created = await send('订阅网页：官网公告 https://example.com/news 每30分钟')
+  const listed = await send('查看网页监控')
+  const removed = await send('删除网页监控：官网公告')
+  const missing = await send('删除网页监控：不存在')
+  host.close()
+  return created.action === 'reply'
+    && created.text.includes('已添加网页监控：官网公告（https://example.com/news，每 30 分钟检查）')
+    && listed.action === 'reply'
+    && listed.text.includes('网页监控：')
+    && listed.text.includes('官网公告 — https://example.com/news（每 30 分钟，尚未检查）')
+    && removed.action === 'reply'
+    && removed.text.includes('已删除网页监控：官网公告')
+    && missing.action === 'reply'
+    && missing.text.includes('没有找到网页监控「不存在」')
 })
 
 await check('SA: every bypass target yields exactly one target:<kind> reason', async () => {

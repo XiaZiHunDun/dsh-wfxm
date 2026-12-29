@@ -129,6 +129,10 @@ export type DeskMatch =
   | { kind: 'expiry-list' }
   | { kind: 'expiry-done'; query: string }
   | { kind: 'expiry-delete'; query: string }
+  /** J8: web monitoring subscriptions (fetch + diff + change-only notify). */
+  | { kind: 'watch-add'; name: string; url: string; intervalMinutes: number }
+  | { kind: 'watch-list' }
+  | { kind: 'watch-delete'; query: string }
 
 const PROPOSAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -1520,6 +1524,57 @@ export function matchExpiryAction(text: string, wall: { year: number; month: num
   return null
 }
 
+const WATCH_CREATE_PREFIX = /^(?:订阅网页|网页订阅|网页监控|添加网页监控|监控网页|添加网页订阅|订阅监控)\s*[:：]?\s*(.+)$/
+const WATCH_URL_RE = /https?:\/\/[^\s]+/i
+
+export function parseWatchCreate(rest: string): { name: string; url: string; intervalMinutes: number } | null {
+  const urlMatch = WATCH_URL_RE.exec(rest)
+  if (urlMatch === null) return null
+  const url = urlMatch[0]!.replace(/[，,。；;]+$/, '')
+  let intervalMinutes = 60
+  const interval = /每\s*(\d+)\s*(分钟|小时)/.exec(rest)
+  if (interval !== null) {
+    const amount = Number(interval[1])
+    if (!Number.isInteger(amount) || amount <= 0) return null
+    intervalMinutes = interval[2] === '小时' ? amount * 60 : amount
+  } else if (/每小时/.test(rest)) {
+    intervalMinutes = 60
+  }
+  if (intervalMinutes < 5) intervalMinutes = 5
+  if (intervalMinutes > 1440) intervalMinutes = 1440
+  let name = rest.replace(urlMatch[0], ' ')
+  name = name.replace(/每\s*\d+\s*(?:分钟|小时)/g, ' ').replace(/每小时/g, ' ')
+  name = name.replace(/^[\s:：,，;；\-—]+|[\s:：,，;；\-—]+$/g, '').replace(/\s+/g, ' ').trim()
+  if (name === '') {
+    try {
+      name = new URL(url).hostname
+    } catch {
+      return null
+    }
+  }
+  if (name.length > 60 || url.length > 500) return null
+  return { name, url, intervalMinutes }
+}
+
+export function matchWatchAction(text: string): DeskMatch | null {
+  const trimmed = text.trim().replace(/[？?。!！]+$/, '')
+  if (trimmed === '') return null
+  if (/^(?:查看|列出|看看|我的)?(?:网页监控|网页订阅|订阅监控)(?:列表|清单)?(?:有哪些)?$/.test(trimmed)) {
+    return { kind: 'watch-list' }
+  }
+  const remove = /^(?:删除|取消|移除)(?:网页监控|网页订阅|订阅监控)\s*[:：]?\s*(.+)$/.exec(trimmed)
+  if (remove !== null) {
+    const query = remove[1]!.trim()
+    if (query !== '' && query.length <= 60) return { kind: 'watch-delete', query }
+  }
+  const create = WATCH_CREATE_PREFIX.exec(trimmed)
+  if (create !== null) {
+    const parsed = parseWatchCreate(create[1]!)
+    if (parsed !== null) return { kind: 'watch-add', ...parsed }
+  }
+  return null
+}
+
 export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   const trimmed = text.trim()
   if (trimmed === '') return null
@@ -1548,6 +1603,8 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
     return { kind: 'memory-explicit-remember', text: trimmed }
   }
   const wall = shanghaiWall(now)
+  const watch = matchWatchAction(trimmed)
+  if (watch !== null) return watch
   const expiry = matchExpiryAction(trimmed, wall)
   if (expiry !== null) return expiry
   const mailRule = matchMailRule(trimmed)

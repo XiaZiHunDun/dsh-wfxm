@@ -185,6 +185,29 @@ export interface ExpiryPort {
   remove(name: string): boolean
 }
 
+/** J8 网页监控订阅视图；不依赖 reminder 包。 */
+export interface WatchView {
+  id: string
+  name: string
+  url: string
+  intervalMinutes: number
+  lastCheckedAt: string | null
+  lastChangedAt: string | null
+  lastError: string | null
+}
+
+/** 前台能做的网页监控订阅写入；抓取与通知在宿主巡逻完成。 */
+export interface WatchPort {
+  upsert(input: {
+    name: string
+    url: string
+    intervalMinutes: number
+    threadId: string
+  }): { item: WatchView; updated: boolean }
+  list(limit?: number): WatchView[]
+  remove(name: string): boolean
+}
+
 /**
  * 前台用的预算视图（S-Q `finance.budget`）；金额是整数「分」，与 finance 端口结构一致。
  */
@@ -673,6 +696,7 @@ export interface OrchestratorForegroundOptions {
   todos?: TodoPort | null
   /** J11: 到期事项端口；缺失时前台不提供到期事项动作。 */
   expiry?: ExpiryPort | null
+  watch?: WatchPort | null
   /** Slice S-Q: 月度预算端口；缺失时前台不提供预算动作。 */
   budgets?: BudgetPort | null
   /** Slice S-V: 健康记录端口；缺失时前台不提供记饮水动作。 */
@@ -1038,6 +1062,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const reminders = options.reminders ?? null
   const todos = options.todos ?? null
   const expiry = options.expiry ?? null
+  const watch = options.watch ?? null
   const budgets = options.budgets ?? null
   const health = options.health ?? null
   const mailRules = options.mailRules ?? null
@@ -1333,6 +1358,61 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           threadId,
           note,
         }
+      }
+    }
+
+    if (match.kind === 'watch-list') {
+      if (watch === null) {
+        return { action: 'reply', text: '当前没有接入网页监控能力。', threadId, note }
+      }
+      const items = watch.list(20)
+      if (items.length === 0) {
+        return { action: 'reply', text: '目前没有网页监控订阅。', threadId, note }
+      }
+      const lines = items.map((item, index) => {
+        const checked = item.lastCheckedAt === null
+          ? '尚未检查'
+          : `上次检查 ${new Date(item.lastCheckedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`
+        const err = item.lastError === null ? '' : `，上次失败：${item.lastError}`
+        return `${index + 1}. ${item.name} — ${item.url}（每 ${item.intervalMinutes} 分钟，${checked}${err}）`
+      })
+      return { action: 'reply', text: `网页监控：\n${lines.join('\n')}`, threadId, note }
+    }
+
+    if (match.kind === 'watch-add') {
+      if (watch === null) {
+        return { action: 'reply', text: '当前没有接入网页监控能力。', threadId, note }
+      }
+      try {
+        const { item, updated } = watch.upsert({
+          name: match.name,
+          url: match.url,
+          intervalMinutes: match.intervalMinutes,
+          threadId,
+        })
+        const verb = updated ? '已更新' : '已添加'
+        return {
+          action: 'reply',
+          text: `${verb}网页监控：${item.name}（${item.url}，每 ${item.intervalMinutes} 分钟检查）。`,
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`watch create failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '网页监控没有保存成功，请检查名称、网址和间隔后重试。', threadId, note }
+      }
+    }
+
+    if (match.kind === 'watch-delete') {
+      if (watch === null) {
+        return { action: 'reply', text: '当前没有接入网页监控能力。', threadId, note }
+      }
+      const removed = watch.remove(match.query)
+      return {
+        action: 'reply',
+        text: removed ? `已删除网页监控：${match.query}。` : `没有找到网页监控「${match.query}」。`,
+        threadId,
+        note,
       }
     }
 

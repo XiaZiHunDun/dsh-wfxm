@@ -121,6 +121,10 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'expiry-list': true,
   'expiry-done': true,
   'expiry-delete': true,
+  // J8: 网页监控订阅（定时抓取 + diff + 变化通知）。
+  'watch-add': true,
+  'watch-list': true,
+  'watch-delete': true,
   // Slice S-P: `plan.compose`（一条消息同时写待办 + 提醒）。
   'plan-compose': true,
   // Slice S-Q: `finance_budget`（本月/下月分类预算，超支由宿主巡逻提醒）。

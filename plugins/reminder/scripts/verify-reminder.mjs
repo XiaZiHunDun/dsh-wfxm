@@ -11,12 +11,17 @@ import DatabaseConstructor from 'better-sqlite3'
 import {
   MAX_TODO_TEXT,
   ReminderError,
+  assertPublicHttpUrl,
   createExpiryPort,
   createExpiryReminderPatrol,
   createReminderPort,
   createReminderStore,
   createTodoStore,
+  createWatchPatrol,
+  createWatchPort,
+  extractTextFromHtml,
   formatExpiryReminder,
+  watchContentHash,
   nextExpiryDate,
   deferFallback,
   formatReminderDue,
@@ -321,7 +326,7 @@ await check('reminder migration v6 adds condition kind / fallback / weather colu
     const version = db
       .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
       .get().version
-    return version === 7
+    return version === 8
       && ['condition_kind', 'fallback_at', 'fallback_used', 'condition_location', 'condition_precip', 'condition_date']
         .every((name) => columns.includes(name))
   } finally {
@@ -524,7 +529,7 @@ await check('todo migration v4 adds priority / due_at / note / updated_at (modul
     const index = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_todos_owner_due'")
       .get()
-    return version === 7
+    return version === 8
       && ['priority', 'due_at', 'note', 'updated_at'].every((name) => columns.includes(name))
       && index !== undefined
   } finally {
@@ -655,7 +660,7 @@ await check('expiry migration v7 creates expiry_items and index', () => {
     const index = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_expiry_due'")
       .get()
-    return version === 7
+    return version === 8
       && ['name', 'kind', 'due_date', 'repeat', 'lead_days', 'status', 'alerted_for']
         .every((name) => columns.includes(name))
       && index !== undefined
@@ -830,6 +835,218 @@ await check('expiry port maps store views and formatted overdue text', () => {
 })
 
 expiryStore.close()
+
+// ---- J8 网页监控与订阅 -------------------------------------------------------------
+
+const watchPath = join(dir, 'watch.sqlite')
+const watchStore = createReminderStore(watchPath)
+
+await check('J8: watch migration v8 creates watch_subscriptions and index', () => {
+  const db = new DatabaseConstructor(watchPath, { readonly: true })
+  try {
+    const columns = db.prepare('PRAGMA table_info(watch_subscriptions)').all().map((row) => row.name)
+    const version = db
+      .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
+      .get().version
+    const index = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_watch_checked'")
+      .get()
+    return version === 8
+      && ['name', 'url', 'interval_minutes', 'last_checked_at', 'last_hash', 'last_content', 'last_error']
+        .every((name) => columns.includes(name))
+      && index !== undefined
+  } finally {
+    db.close()
+  }
+})
+
+await check('J8: watch upsert is case-insensitive by name and resets snapshot on URL change', () => {
+  const created = watchStore.watch.upsert({
+    name: 'Example 公告',
+    url: 'https://example.com/',
+    intervalMinutes: 60,
+    now: base,
+  })
+  const updated = watchStore.watch.upsert({
+    name: 'example 公告',
+    url: 'https://example.com/',
+    intervalMinutes: 30,
+    now: base,
+  })
+  watchStore.watch.recordCheck({
+    id: created.item.id,
+    hash: 'h1',
+    content: 'old',
+    checkedAt: base,
+    changed: false,
+  })
+  const moved = watchStore.watch.upsert({
+    name: 'Example 公告',
+    url: 'https://example.org/',
+    intervalMinutes: 30,
+    now: base,
+  })
+  let badUrl = false
+  let badInterval = false
+  try {
+    watchStore.watch.upsert({ name: 'x', url: 'ftp://example.com/a', intervalMinutes: 60 })
+  } catch (error) {
+    badUrl = error instanceof ReminderError
+  }
+  try {
+    watchStore.watch.upsert({ name: 'x', url: 'https://example.com', intervalMinutes: 2 })
+  } catch (error) {
+    badInterval = error instanceof ReminderError
+  }
+  return created.updated === false
+    && updated.updated === true
+    && updated.item.id === created.item.id
+    && updated.item.intervalMinutes === 30
+    && watchStore.watch.findByName('EXAMPLE 公告')?.id === created.item.id
+    && moved.item.url === 'https://example.org/'
+    && moved.item.lastHash === null
+    && moved.item.lastContent === null
+    && badUrl
+    && badInterval
+})
+
+await check('J8: watch listDue honors per-subscription interval and error recording', () => {
+  const s = createReminderStore(join(dir, 'watch-due.sqlite'))
+  const { item } = s.watch.upsert({
+    name: '价格页',
+    url: 'https://example.com/price',
+    intervalMinutes: 10,
+    now: base,
+  })
+  const first = s.watch.listDue(new Date('2026-12-01T00:00:00.000Z'))
+  s.watch.recordCheck({
+    id: item.id,
+    hash: 'h1',
+    content: 'v1',
+    checkedAt: new Date('2026-12-01T00:00:00.000Z'),
+    changed: false,
+  })
+  const early = s.watch.listDue(new Date('2026-12-01T00:05:00.000Z'))
+  const due = s.watch.listDue(new Date('2026-12-01T00:11:00.000Z'))
+  const errored = s.watch.recordError(item.id, 'HTTP 500', new Date('2026-12-01T00:12:00.000Z'))
+  const after = s.watch.listDue(new Date('2026-12-01T00:13:00.000Z'))
+  s.close()
+  return first.length === 1
+    && early.length === 0
+    && due.length === 1
+    && errored?.lastError === 'HTTP 500'
+    && errored?.lastHash === 'h1'
+    && after.length === 0
+})
+
+await check('J8: html extraction strips scripts/styles and hashes normalized text', () => {
+  const text = extractTextFromHtml('<html><head><style>.a{}</style><script>alert(1)</script></head><body><h1>价格 &amp; 公告</h1><p>¥199</p></body></html>')
+  return text === '价格 & 公告 ¥199'
+    && watchContentHash('a') !== watchContentHash('b')
+    && watchContentHash(text) === watchContentHash(text)
+})
+
+await check('J8: public URL guard rejects private hosts and accepts public literals', async () => {
+  const rejects = []
+  for (const url of ['http://127.0.0.1/x', 'http://localhost/x', 'http://10.0.0.1/x', 'http://192.168.1.1/x', 'http://[::1]/x', 'ftp://example.com/x']) {
+    try {
+      await assertPublicHttpUrl(url)
+    } catch {
+      rejects.push(url)
+    }
+  }
+  const ok = await assertPublicHttpUrl('https://93.184.216.34/notice')
+  return rejects.length === 6 && ok.hostname === '93.184.216.34'
+})
+
+await check('J8: watch patrol baselines first fetch, notifies only on change, and retries without binding', async () => {
+  const s = createReminderStore(join(dir, 'watch-patrol.sqlite'))
+  const { item } = s.watch.upsert({
+    name: '公告页',
+    url: 'https://example.com/news',
+    intervalMinutes: 5,
+    now: base,
+  })
+  let page = '版本 1'
+  let clock = new Date('2026-12-01T00:00:00.000Z')
+  const sent = []
+  let bindings = [{ externalUserId: 'ou_owner' }]
+  const patrol = createWatchPatrol({
+    store: s,
+    intervalMs: 60_000,
+    now: () => clock,
+    fetchPage: async () => ({ text: page }),
+    gateway: {
+      listBindings: () => bindings,
+      enqueueOutbox: (input) => {
+        sent.push(input)
+        return { id: `outbox-${sent.length}` }
+      },
+    },
+  })
+  const baseline = await patrol.runOnce()
+  clock = new Date('2026-12-01T00:06:00.000Z')
+  const unchanged = await patrol.runOnce()
+  page = '版本 2'
+  clock = new Date('2026-12-01T00:12:00.000Z')
+  bindings = []
+  const noBinding = await patrol.runOnce()
+  const stillOld = s.watch.get(item.id)
+  bindings = [{ externalUserId: 'ou_owner' }]
+  clock = new Date('2026-12-01T00:13:00.000Z')
+  const changed = await patrol.runOnce()
+  const updated = s.watch.get(item.id)
+  const text = sent[0]?.payload.text ?? ''
+  const dedupe = sent[0]?.dedupeKey
+  s.close()
+  return baseline === 0
+    && unchanged === 0
+    && noBinding === 0
+    && stillOld?.lastHash === watchContentHash('版本 1')
+    && changed === 1
+    && sent.length === 1
+    && dedupe === `watch:${item.id}:${watchContentHash('版本 2')}`
+    && sent[0]?.payload.openId === 'ou_owner'
+    && text.includes('网页更新：公告页')
+    && text.includes('版本 1') && text.includes('版本 2')
+    && updated?.lastHash === watchContentHash('版本 2')
+    && updated?.lastChangedAt !== null
+})
+
+await check('J8: watch patrol records fetch errors and watch port maps views', async () => {
+  const s = createReminderStore(join(dir, 'watch-error.sqlite'))
+  const { item } = s.watch.upsert({
+    name: '错误页',
+    url: 'https://example.com/error',
+    intervalMinutes: 5,
+    now: base,
+  })
+  const patrol = createWatchPatrol({
+    store: s,
+    intervalMs: 60_000,
+    now: () => base,
+    fetchPage: async () => {
+      throw new Error('HTTP 503')
+    },
+    gateway: { listBindings: () => [{ externalUserId: 'ou_owner' }], enqueueOutbox: () => ({ id: 'x' }) },
+  })
+  const sent = await patrol.runOnce()
+  const failed = s.watch.get(item.id)
+  const port = createWatchPort(s)
+  const view = port.list()[0]
+  const removed = port.remove('错误页')
+  const remaining = port.list().length
+  s.close()
+  return sent === 0
+    && failed?.lastError === 'HTTP 503'
+    && failed?.lastCheckedAt !== null
+    && view?.name === '错误页'
+    && view?.intervalMinutes === 5
+    && removed === true
+    && remaining === 0
+})
+
+watchStore.close()
 todos.close()
 store.close()
 rmSync(dir, { recursive: true, force: true })
