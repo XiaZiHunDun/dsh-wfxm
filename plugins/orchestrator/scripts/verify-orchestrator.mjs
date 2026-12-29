@@ -3687,6 +3687,16 @@ await check('S-AM: 不带保留的时段取消按钟点收窄', () => {
     && period.toAt === '2026-12-18T12:00:00+08:00'
 })
 
+await check('S-AM: 取消明天 9 点的提醒（无时段词）也按钟点收窄', () => {
+  const at = new Date('2026-12-17T02:00:00.000Z')
+  const clock = matchDeskAction('取消明天 9 点的提醒', at)
+  return clock?.kind === 'reminder-cancel-filter'
+    && clock.fromAt === '2026-12-18T09:00:00+08:00'
+    && clock.toAt === '2026-12-18T10:00:00+08:00'
+    && clock.label === '明天9点'
+    && clock.keep === null
+})
+
 await check('S-AM: 按文取消只认提醒片段，序号与含糊句不误抢', () => {
   const at = new Date('2026-12-17T02:00:00.000Z')
   const text = matchDeskAction('取消开会的提醒', at)

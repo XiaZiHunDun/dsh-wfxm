@@ -673,14 +673,16 @@ function matchReminderCancelFilter(text: string, wall: WallClock): DeskMatch | n
  * 「取消［今天/明天/后天］上午/早上/下午/晚上的提醒」，可带钟点（「10点」「10:30」）。
  * 给了钟点时窗口收窄到该小时，否则是整个时段；日期缺省「明天」，与 S-AA 同口径。
  */
-const REMINDER_CANCEL_WINDOW = /^(?:帮我)?(?:取消|删除|删掉|清掉)\s*(今天|明天|后天)?\s*(上午|早上|下午|晚上)\s*(?:(\d{1,2})\s*(?:点|[:：])\s*(半|\d{1,2})?\s*分?)?\s*(?:的)?\s*提醒(?:事项)?\s*[。！!]?$/
+const REMINDER_CANCEL_WINDOW = /^(?:帮我|请|麻烦)?\s*(?:取消|删除|删掉|清掉)\s*(今天|明天|后天)?\s*(上午|早上|下午|晚上)?\s*(?:(\d{1,2})\s*(?:点|[:：])\s*(半|\d{1,2})?\s*分?)?\s*(?:的)?\s*提醒(?:事项)?\s*[。！!]?$/
 
 function matchReminderCancelWindow(text: string, wall: WallClock): DeskMatch | null {
   const m = REMINDER_CANCEL_WINDOW.exec(text)
   if (m === null) return null
+  // 没有时段就必须给钟点（「取消明天 9 点的提醒」），否则只是含糊的「取消明天的提醒」。
+  if (m[2] === undefined && m[3] === undefined) return null
   const dayWord = m[1] ?? '明天'
   const period = m[2]
-  const window = REMINDER_FILTER_PERIOD[period]
+  const window = period === undefined ? [0, 24] as const : REMINDER_FILTER_PERIOD[period]
   if (window === undefined) return null
   const offset = dayWord === '今天' ? 0 : dayWord === '后天' ? 2 : 1
   const day = shiftDay(wall, offset)
@@ -704,7 +706,7 @@ function matchReminderCancelWindow(text: string, wall: WallClock): DeskMatch | n
     kind: 'reminder-cancel-filter',
     fromAt: wallToOffsetIso(from),
     toAt: wallToOffsetIso(to),
-    label: `${dayWord}${period}${clockLabel}`,
+    label: `${dayWord}${period ?? ''}${clockLabel}`,
     keep: null,
   }
 }
