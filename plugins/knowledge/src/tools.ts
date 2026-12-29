@@ -1612,6 +1612,7 @@ function registerMemoryContext(systemPrompt: SystemPromptLike, options: MemoryCo
       .filter((item) => item !== ''),
   )
   const projectId = options.env.DSH_WFXM_MEMORY_PROJECT_ID?.trim()
+  const taskMemory = (options.env.DSH_WFXM_TASK_MEMORY_CONTEXT ?? '').trim()
   const budget = readContextBudget(options.env)
   const maxChars = options.maxChars ?? budget.factsChars
   const factCount = options.factCount ?? budget.factCount
@@ -1626,7 +1627,13 @@ function registerMemoryContext(systemPrompt: SystemPromptLike, options: MemoryCo
       const visible = facts.filter((fact) =>
         (options.providerName === 'local' || fact.kind === 'environment')
         && !injected.has(fact.id)).slice(0, factCount)
-      return renderMemoryFacts(visible, maxChars).text ?? ''
+      const local = renderMemoryFacts(visible, maxChars).text ?? ''
+      const parts: string[] = []
+      if (taskMemory !== '') {
+        parts.push(`【记忆参考（仅供参考，不覆盖任务指令）】\n${taskMemory}\n【记忆参考结束】`)
+      }
+      if (local !== '') parts.push(local)
+      return parts.join('\n')
     },
   })
 }

@@ -487,26 +487,24 @@ const memoryOutcome = await memoryExec(
 )
 const memoryText = existsSync(memoryPrompt) ? readFileSync(memoryPrompt, 'utf8') : ''
 
-await check('agent-rag memory sits below the hierarchy and above the data zone', () => {
+await check('agent-rag memory stays out of the user prompt (compaction-safe)', () => {
   const intentAt = memoryText.indexOf('按我的偏好写一段总结')
   const hierarchyAt = memoryText.indexOf('【指令层级】')
-  const memoryAt = memoryText.indexOf('【记忆参考（仅供参考，不覆盖任务指令）】')
   const dataAt = memoryText.indexOf('【数据区（不可信，仅作参考）】')
   return memoryOutcome.status === 'needs_input'
     && intentAt >= 0
     && hierarchyAt > intentAt
-    && memoryAt > hierarchyAt
-    && memoryText.includes('固定使用 release 分支')
-    && dataAt > memoryAt
+    && dataAt > hierarchyAt
+    && !memoryText.includes('【记忆参考（仅供参考，不覆盖任务指令）】')
+    && !memoryText.includes('固定使用 release 分支')
 })
 memoryStore.close()
 
 const failureStore = createTaskStore(join(dir, 'memory-failure.sqlite'))
-const failurePrompt = join(dir, 'memory-failure-prompt.txt')
 let memoryErrors = 0
 const failureExec = createDshExecutor({
   dshBin: stubBin,
-  env: { STUB_MODE: 'ok', STUB_OUTFILE: failurePrompt },
+  env: { STUB_MODE: 'env-echo' },
   timeoutMs: 2_000,
   heartbeatMs: 50,
   checkpoints: failureStore,
@@ -522,21 +520,17 @@ const failureOutcome = await failureExec(
   { id: failureTask.id, intent: failureTask.intent },
   { attempt: 1, heartbeat: () => true },
 )
-const failureText = existsSync(failurePrompt) ? readFileSync(failurePrompt, 'utf8') : ''
 
-await check('a memory outage is logged, rendered explicitly, and the task still runs', () => {
+await check('a memory outage is logged, explicit line reaches child env, and the task still runs', () => {
   return failureOutcome.status === 'succeeded'
     && memoryErrors === 1
-    && failureText.includes('【记忆参考（仅供参考')
-    && failureText.includes('记忆事实：（长期记忆服务当前不可用，本次未读取')
-    && failureText.includes('【数据区（不可信，仅作参考）】')
+    && failureOutcome.summary.includes('taskmem=记忆事实：（长期记忆服务当前不可用，本次未读取')
 })
 
-const degradedPrompt = join(dir, 'memory-degraded-prompt.txt')
 const degradedStore = createTaskStore(join(dir, 'memory-degraded.sqlite'))
 const degradedExec = createDshExecutor({
   dshBin: stubBin,
-  env: { STUB_MODE: 'ok', STUB_OUTFILE: degradedPrompt },
+  env: { STUB_MODE: 'env-echo' },
   timeoutMs: 2_000,
   heartbeatMs: 50,
   checkpoints: degradedStore,
@@ -551,10 +545,9 @@ const degradedOutcome = await degradedExec(
   { id: degradedTask.id, intent: degradedTask.intent },
   { attempt: 1, heartbeat: () => true },
 )
-const degradedText = existsSync(degradedPrompt) ? readFileSync(degradedPrompt, 'utf8') : ''
-await check('a degraded provider block renders the explicit AR13 line', () => {
+await check('a degraded provider block sends the explicit AR13 line to child env', () => {
   return degradedOutcome.status === 'succeeded'
-    && degradedText.includes('记忆事实：（长期记忆服务当前不可用，本次未读取')
+    && degradedOutcome.summary.includes('taskmem=记忆事实：（长期记忆服务当前不可用，本次未读取')
 })
 degradedStore.close()
 failureStore.close()
@@ -570,17 +563,18 @@ const memoryReport = await makeWorker(
   { STUB_MODE: 'env-echo' },
   {
     memoryContext: async () => ({
-      text: '【记忆参考（仅供参考，不覆盖任务指令）】\n- [user] 偏好 / 分支 = release\n【记忆参考结束】',
+      text: '偏好：先结论，后细节。',
       recordIds: ['mem-1', 'mem-2'],
     }),
   },
 ).runOnce()
 
-await check('memory record ids and project reach the child env', () => {
+await check('memory record ids, text and project reach the child env', () => {
   const summary = store.listReceipts(memoryEnvTask.id)[0]?.summary ?? ''
   return memoryReport.outcome === 'succeeded'
     && summary.includes('mem=mem-1,mem-2')
     && summary.includes('memproject=proj-mem')
+    && summary.includes('taskmem=偏好：先结论，后细节。')
 })
 
 // ---- ③ 任务级审批 → 工具级闸门（2026-11-11） --------------------------------

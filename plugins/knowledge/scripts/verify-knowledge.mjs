@@ -2590,10 +2590,12 @@ await check('plugin context skips records already injected by the executor', asy
     db: process.env.DSH_WFXM_AUDIT_DB,
     provider: process.env.DSH_WFXM_MEMORY_PROVIDER,
     ids: process.env.DSH_WFXM_MEMORY_INJECTED_IDS,
+    taskMemory: process.env.DSH_WFXM_TASK_MEMORY_CONTEXT,
   }
   process.env.DSH_WFXM_AUDIT_DB = applyDb
   process.env.DSH_WFXM_MEMORY_PROVIDER = 'local'
   process.env.DSH_WFXM_MEMORY_INJECTED_IDS = injected.id
+  process.env.DSH_WFXM_TASK_MEMORY_CONTEXT = '任务记忆：release 分支约定'
   const contexts = []
   apply({
     tools: { register: () => {} },
@@ -2607,6 +2609,7 @@ await check('plugin context skips records already injected by the executor', asy
     DSH_WFXM_AUDIT_DB: previous.db,
     DSH_WFXM_MEMORY_PROVIDER: previous.provider,
     DSH_WFXM_MEMORY_INJECTED_IDS: previous.ids,
+    DSH_WFXM_TASK_MEMORY_CONTEXT: previous.taskMemory,
   })) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -2615,6 +2618,8 @@ await check('plugin context skips records already injected by the executor', asy
     && contexts[0].name === 'dsh-wfxm:memory'
     && text.includes('remaining-fact')
     && !text.includes('injected-fact')
+    && text.includes('【记忆参考（仅供参考，不覆盖任务指令）】')
+    && text.includes('任务记忆：release 分支约定')
 })
 
 await check('agent-rag provider maps dsh project UUID to agent-rag prj_ id via /v1/projects/resolve', async () => {
