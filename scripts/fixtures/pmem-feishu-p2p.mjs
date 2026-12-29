@@ -157,6 +157,27 @@ async function agentRagRecallSlot(env, { projectId, scope, kind }) {
   return { ok: true, hits, detail: `${hits.length} slot hits` }
 }
 
+async function resolveAgentRagProjectId(env, project) {
+  const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
+  const token = readToken(env)
+  const owner = env.DSH_WFXM_AGENT_RAG_OWNER?.trim() ?? 'owner'
+  if (url === '' || token === '' || project === null || project === undefined) return project?.id ?? null
+  try {
+    const response = await fetch(`${url}/v1/projects/resolve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ownerId: owner, localPath: project.root_path, name: project.name }),
+      signal: AbortSignal.timeout(12_000),
+    })
+    if (!response.ok) return project.id
+    const payload = await response.json()
+    const resolved = payload?.project?.projectId
+    return typeof resolved === 'string' && resolved !== '' ? resolved : project.id
+  } catch {
+    return project.id
+  }
+}
+
 async function agentRagRemember(env, { projectId, scope, kind, title, text }) {
   const url = (env.DSH_WFXM_AGENT_RAG_URL ?? '').replace(/\/$/, '')
   const token = readToken(env)
@@ -293,7 +314,9 @@ function send(text) {
 }
 
 const db = new DatabaseSync(dbPath, { readOnly: true })
-const projectAId = db.prepare('select id from projects where name = ? limit 1').get(projectA)?.id ?? null
+const projectARow = db.prepare('select id, name, root_path from projects where name = ? limit 1').get(projectA) ?? null
+const projectAId = projectARow?.id ?? null
+const agentRagProjectId = projectAId === null ? null : await resolveAgentRagProjectId(env, projectARow)
 const inboxStmt = db.prepare(
   "select id, msg_id, thread_id from inbox where json_extract(content_json, '$.externalMsgId') = ? order by received_at desc limit 1",
 )
@@ -361,7 +384,7 @@ for (const step of steps) {
     }
     const remember = await agentRagRemember(env, {
       ...step.agentRagRemember,
-      projectId: projectAId,
+      projectId: agentRagProjectId,
     })
     const verdict = await Promise.resolve(step.judge({ remember }))
     results.push({
@@ -374,7 +397,7 @@ for (const step of steps) {
     if (step.checkAgentRagAfter && withProjectScopeWrite) {
       await sleep(1500)
       const recalled = await agentRagRecall(env, {
-        projectId: projectAId,
+        projectId: agentRagProjectId,
         text: `集成测试哨兵端口 ${PMEM_PROJECT_SENTINEL_PORT}`,
       })
       const ragVerdict = judgeAgentRagProjectHit(recalled.hits, PMEM_PROJECT_SENTINEL_PORT)
@@ -388,7 +411,7 @@ for (const step of steps) {
     if (step.checkProjectRootAfter && withProjectScopeWrite) {
       await sleep(1500)
       const recalled = await agentRagRecall(env, {
-        projectId: projectAId,
+        projectId: agentRagProjectId,
         text: '本项目仓库根目录',
       })
       const ragVerdict = judgeAgentRagProjectRoot(recalled.hits, expectedRoot)
@@ -487,7 +510,7 @@ for (const step of steps) {
   if (step.checkAgentRagAfter && withProjectScopeWrite && projectAId !== null) {
     await sleep(1500)
     const recalled = await agentRagRecall(env, {
-      projectId: projectAId,
+      projectId: agentRagProjectId,
       text: `集成测试哨兵端口 ${PMEM_PROJECT_SENTINEL_PORT}`,
     })
     const ragVerdict = judgeAgentRagProjectHit(recalled.hits, PMEM_PROJECT_SENTINEL_PORT)
@@ -501,7 +524,7 @@ for (const step of steps) {
   if (step.checkProjectRootAfter && withProjectScopeWrite && projectAId !== null) {
     await sleep(1500)
     const recalled = await agentRagRecall(env, {
-      projectId: projectAId,
+      projectId: agentRagProjectId,
       text: '本项目仓库根目录',
     })
     const ragVerdict = judgeAgentRagProjectRoot(recalled.hits, expectedRoot)
