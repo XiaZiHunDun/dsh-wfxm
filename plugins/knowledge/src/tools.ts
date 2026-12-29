@@ -1130,7 +1130,7 @@ export function registerMemoryTools(ctx: ContextLike, deps: MemoryToolsDeps): vo
         if (error instanceof MemoryError) throw error
         throw new MemoryError('not-found', `document does not exist: ${args.path}`)
       }
-      const project = deps.store.getProject(projectId)
+      const project = deps.store.getProject(projectId) ?? deps.store.getProjectByName(projectId)
       const rawPath = args.path.replace(/\\/g, '/').replace(/^\.\//, '')
       let docPath = rawPath
       if (project !== null) {

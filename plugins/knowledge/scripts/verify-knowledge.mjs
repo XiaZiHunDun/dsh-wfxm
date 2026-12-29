@@ -1324,12 +1324,12 @@ await check('mem_doc_propose files tagged project proposals and reruns are dupli
   const docTools = new Map(harness.registered.map((tool) => [tool.name, tool]))
   const first = await docTools.get('mem_doc_propose').execute({
     path: docFile,
-    projectId: project.id,
+    projectId: project.name,
   })
   const pending = docStore.listProposals({ status: 'pending', limit: 50 })
   const rerun = await docTools.get('mem_doc_propose').execute({
     path: docFile,
-    projectId: project.id,
+    projectId: project.name,
   })
   const pendingAfter = docStore.listProposals({ status: 'pending', limit: 50 })
   const wal = pending.find((item) => item.value.includes('SQLite WAL'))
@@ -1343,7 +1343,7 @@ await check('mem_doc_propose files tagged project proposals and reruns are dupli
     && rerun.proposed === 0
     && rerun.duplicate === 3
     && wal?.scope === 'project'
-    && wal?.projectId === project.id
+    && wal?.projectId === project.name
     && wal?.kind === 'decision'
     && wal?.subject === 'doc-demo'
     && wal?.predicate.startsWith('doc.')
