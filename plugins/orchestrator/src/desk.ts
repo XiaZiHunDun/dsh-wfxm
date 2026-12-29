@@ -110,6 +110,11 @@ export type DeskMatch =
   | { kind: 'memory-proposal-reject'; proposalId: string }
   /** 显式「记住 X」（无具体时间）：前台直写长期记忆，不经 headless 任务。 */
   | { kind: 'memory-explicit-remember'; text: string }
+  /**
+   * docs/36 #9（J11）：带截止时间的显式承诺。写入 agent-rag `commitment`
+   * 并带 `validTo`，同时由前台建一条到期提醒（`remindAt`）。
+   */
+  | { kind: 'memory-commitment'; text: string; validTo: string; remindAt: string }
 
 const PROPOSAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -1268,6 +1273,125 @@ function matchTodo(text: string, wall: WallClock): DeskMatch | null {
  * S-X 的邮件规则排在预算之前：登记规则时句子里带「待办」「提醒」，被任何一条提醒/
  * 待办规则抢先都会写错东西；「确认/忽略 <hitId>」也必须先于待办序号解析。
  */
+const COMMITMENT_PREFIX = /^\s*(?:帮我)?(?:记住|记一下|记着)[：:，,\s]*/
+const COMMITMENT_DATE = /(?:(\d{4})-(\d{1,2})-(\d{1,2})|(下下|下|本|这)?\s*(?:周|星期|礼拜)\s*([一二三四五六日天1-7])|(今天|明天|后天)|(\d{1,2})\s*月\s*(\d{1,2})\s*[日号])\s*(早上|上午|中午|下午|晚上)?\s*(?:(\d{1,2})\s*[:：点]\s*(半|\d{1,2})?\s*分?)?/
+const MAX_COMMITMENT_TEXT = 180
+
+/**
+ * docs/36 #9（J11）：显式承诺 + 截止时间。只认「记住/记一下/记着 … 前/之前/截止 …」
+ * 且能解析出日期；解析失败返回 null，继续走原有提醒/待办/模型路径。
+ * 无钟点时 `validTo` 取当日 23:59，到期提醒取当日 09:00（已过则 1 分钟后）。
+ */
+function matchCommitmentRemember(text: string, wall: WallClock, now: Date): DeskMatch | null {
+  const trimmed = text.trim()
+  const prefix = COMMITMENT_PREFIX.exec(trimmed)
+  if (prefix === null) return null
+  const body = trimmed.slice(prefix[0].length).replace(/[。！!]+$/, '').trim()
+  if (body === '') return null
+  const dateMatch = COMMITMENT_DATE.exec(body)
+  if (dateMatch === null) return null
+  const before = body.slice(0, dateMatch.index)
+  const after = body.slice(dateMatch.index + dateMatch[0].length)
+  const deadlineMarked = /^\s*(?:之前|以前|前|截止)/.test(after)
+    || /(?:截止(?:到|日期|时间)?[：:]?\s*)$/.test(before)
+  if (!deadlineMarked) return null
+
+  let year = wall.year
+  let month = wall.month
+  let day = wall.day
+  let weekday: number | null = null
+  if (dateMatch[1] !== undefined) {
+    year = Number(dateMatch[1])
+    month = Number(dateMatch[2])
+    day = Number(dateMatch[3])
+    if (!validDate(year, month, day)) return null
+  } else if (dateMatch[5] !== undefined) {
+    const rawDow = dateMatch[5]
+    weekday = /^[1-7]$/.test(rawDow) ? Number(rawDow) % 7 : CN_WEEKDAY[rawDow]
+    if (weekday === undefined) return null
+    const today = dayOfWeek(wall)
+    const prefixWord = dateMatch[4] ?? ''
+    let delta: number
+    if (prefixWord === '下下') {
+      delta = ((weekday - today + 7) % 7) + 14
+    } else if (prefixWord === '下') {
+      const sinceMonday = (today + 6) % 7
+      delta = 7 - sinceMonday + ((weekday + 6) % 7)
+    } else {
+      delta = (weekday - today + 7) % 7
+    }
+    const target = shiftDay(wall, delta)
+    year = target.year
+    month = target.month
+    day = target.day
+  } else if (dateMatch[6] !== undefined) {
+    const offset = dateMatch[6] === '今天' ? 0 : dateMatch[6] === '后天' ? 2 : 1
+    const target = shiftDay(wall, offset)
+    year = target.year
+    month = target.month
+    day = target.day
+  } else if (dateMatch[7] !== undefined) {
+    month = Number(dateMatch[7])
+    day = Number(dateMatch[8])
+    if (!validDate(year, month, day)) return null
+    if (new Date(wallToIso({ year, month, day, hour: 23, minute: 59, second: 0 })).getTime() <= now.getTime()) {
+      year += 1
+      if (!validDate(year, month, day)) return null
+    }
+  } else {
+    return null
+  }
+
+  const hasClock = dateMatch[10] !== undefined
+  let hour = 23
+  let minute = 59
+  if (hasClock) {
+    const clock = clockParts(dateMatch[10]!, dateMatch[11])
+    if (clock === null) return null
+    hour = applyPeriod(clock.hour, dateMatch[9])
+    if (hour > 23) return null
+    minute = clock.minute
+  }
+  let validWall: WallClock = { year, month, day, hour, minute, second: 0 }
+  let validMs = Date.parse(wallToIso(validWall))
+  if (!Number.isFinite(validMs)) return null
+  if (validMs <= now.getTime()) {
+    if (weekday !== null) {
+      validWall = shiftDay(validWall, 7)
+      validMs = Date.parse(wallToIso(validWall))
+    } else {
+      return null
+    }
+  }
+  if (validMs <= now.getTime()) return null
+
+  let remindAt: string
+  if (hasClock) {
+    remindAt = new Date(validMs).toISOString()
+  } else {
+    const remindWall: WallClock = { ...validWall, hour: 9, minute: 0, second: 0 }
+    const remindMs = Date.parse(wallToIso(remindWall))
+    remindAt = remindMs > now.getTime()
+      ? new Date(remindMs).toISOString()
+      : new Date(now.getTime() + 60_000).toISOString()
+  }
+
+  const cleaned = `${before} ${after}`
+    .replace(/(?:之前|以前|前|截止(?:到|日期|时间)?[：:]?)/g, ' ')
+    .replace(/^[\s,，。；;、:：!！?？]*(?:我)?\s*(?:答应|承诺|保证|会|要|得|需要)?\s*/, '')
+    .replace(/[\s,，。；;、:：!！?？]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned.length < 2 || cleaned.length > MAX_COMMITMENT_TEXT) return null
+
+  return {
+    kind: 'memory-commitment',
+    text: cleaned,
+    validTo: new Date(validMs).toISOString(),
+    remindAt,
+  }
+}
+
 export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   const trimmed = text.trim()
   if (trimmed === '') return null
@@ -1285,6 +1409,9 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
       return { kind: 'memory-proposal-reject', proposalId: proposalId.toLowerCase() }
     }
   }
+  // docs/36 #9: 显式承诺 + 截止时间 → 结构化 commitment(validTo) + J11 到期提醒。
+  const commitment = matchCommitmentRemember(trimmed, shanghaiWall(now), now)
+  if (commitment !== null) return commitment
   // S-W/S-Y: 无具体时间的显式「记住 X」走 S1 直写；带时间词的留给提醒或模型（F27）。
   const remember = /^(?:帮我)?记住/.test(trimmed)
   // 具体时间：今天/明天/后天/今晚/明早/上午/下午/晚上、周X、每天/每周/每月、N点/N:MM、N月N日。

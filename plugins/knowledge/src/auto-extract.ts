@@ -25,19 +25,25 @@ export type CaptureTier = 'direct' | 'proposal'
 
 export interface ExtractedMemoryCandidate {
   tier: CaptureTier
-  kind: FactKind
+  /** `commitment` is agent-rag-only (docs/36 #9 J11 linkage). */
+  kind: FactKind | 'commitment'
   scope: FactScope
   projectId: string | null
   subject: string
   predicate: string
   value: string
   reason: string
+  /** ISO expiry for `commitment` (validTo). */
+  validTo?: string
 }
 
 export interface AutoCaptureInput {
   text: string
   projectId: string | null
   now?: Date
+  /** Explicit commitment capture (J11): bypasses preference rules. */
+  kind?: 'preference' | 'commitment'
+  validTo?: string
 }
 
 export interface AutoCaptureOutcome {
@@ -230,6 +236,25 @@ export function extractMemoryCandidate(
   return null
 }
 
+function commitmentCandidate(input: AutoCaptureInput): ExtractedMemoryCandidate | null {
+  const value = typeof input.text === 'string' ? input.text.replace(/\s+/g, ' ').trim() : ''
+  if (value.length < 2 || value.length > MAX_CAPTURE_CHARS) return null
+  if (SECRET_RE.test(value)) return null
+  const validTo = typeof input.validTo === 'string' ? input.validTo.trim() : ''
+  if (validTo === '' || !Number.isFinite(Date.parse(validTo))) return null
+  return {
+    tier: 'direct',
+    kind: 'commitment',
+    scope: 'global',
+    projectId: null,
+    subject: 'owner',
+    predicate: 'commitment',
+    value,
+    reason: 'explicit-commitment',
+    validTo,
+  }
+}
+
 /**
  * Check whether an utterance is eligible for the async LLM fallback extractor.
  * Blocks questions, ephemeral commands, reminders, secrets, and very short/long text.
@@ -323,6 +348,42 @@ async function persistCandidate(
   input: AutoCaptureInput,
   provider?: MemoryProvider | null,
 ): Promise<AutoCaptureOutcome> {
+  // docs/36 #9 (J11): structured commitments live in agent-rag with validTo.
+  if (candidate.tier === 'direct' && candidate.kind === 'commitment') {
+    if (provider == null || provider.name !== 'agent-rag') {
+      return { action: 'skipped', tier: 'direct', reason: 'commitment-requires-agent-rag' }
+    }
+    if (candidate.validTo === undefined) {
+      return { action: 'skipped', tier: 'direct', reason: 'commitment-missing-valid-to' }
+    }
+    const title = `承诺：${candidate.value}`
+    const hits = await provider.recall({ text: candidate.value, projectId: null, limit: 5 })
+    const existing = hits.find((hit) => hit.kind === 'commitment' && hit.text === candidate.value)
+    if (existing !== undefined && existing.validTo === candidate.validTo) {
+      return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
+    }
+    const stored = await provider.remember({
+      scope: 'user',
+      kind: 'commitment',
+      title,
+      text: candidate.value,
+      confidence: 0.95,
+      validTo: candidate.validTo,
+      ...(existing === undefined ? {} : { supersedes: [existing.id] }),
+    })
+    if (!stored.written) {
+      return { action: 'skipped', tier: 'direct', reason: `provider-rejected: ${stored.reason}` }
+    }
+    return {
+      action: existing === undefined ? 'written' : 'superseded',
+      tier: 'direct',
+      reason: candidate.reason,
+    }
+  }
+  if (candidate.kind === 'commitment') {
+    return { action: 'skipped', tier: candidate.tier, reason: 'commitment-unsupported' }
+  }
+
   // agent-rag mode: preference direct-writes belong to the provider's store.
   if (
     candidate.tier === 'direct'
@@ -475,7 +536,9 @@ export async function captureExplicitMemoryFromChat(
   input: AutoCaptureInput,
   provider?: MemoryProvider | null,
 ): Promise<AutoCaptureOutcome> {
-  const candidate = extractMemoryCandidate(input)
+  const candidate = input.kind === 'commitment'
+    ? commitmentCandidate(input)
+    : extractMemoryCandidate(input)
   if (candidate === null || candidate.tier !== 'direct') {
     return { action: 'skipped', reason: 'no-direct-candidate' }
   }

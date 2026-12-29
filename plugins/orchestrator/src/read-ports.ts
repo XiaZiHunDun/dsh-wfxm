@@ -76,6 +76,9 @@ export interface MemoryExplicitCapturePort {
   rememberFromChat(input: {
     text: string
     projectId: string | null
+    /** docs/36 #9: explicit commitment with `validTo` (agent-rag only). */
+    kind?: 'preference' | 'commitment'
+    validTo?: string
   }): Promise<{
     action: string
     reason?: string

@@ -1306,6 +1306,86 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       }
     }
 
+    if (match.kind === 'memory-commitment') {
+      if (memoryExplicitCapture === null) {
+        return {
+          action: 'reply',
+          text: '承诺记忆暂不可用，请稍后再试。',
+          threadId,
+          note,
+        }
+      }
+      const projectId = result.project?.projectId ?? null
+      let out: Awaited<ReturnType<MemoryExplicitCapturePort['rememberFromChat']>>
+      try {
+        out = await memoryExplicitCapture.rememberFromChat({
+          text: match.text,
+          projectId,
+          kind: 'commitment',
+          validTo: match.validTo,
+        })
+      } catch (error) {
+        logger?.warn?.(`memory commitment remember failed: ${error instanceof Error ? error.message : String(error)}`)
+        return {
+          action: 'reply',
+          text: '写入承诺时出错了，请稍后再试。',
+          threadId,
+          note,
+        }
+      }
+      const ok = out.action === 'written' || out.action === 'superseded' || out.action === 'duplicate'
+      if (!ok) {
+        return {
+          action: 'reply',
+          text: `没能记下承诺${out.reason ? `（${out.reason}）` : '。'}`,
+          threadId,
+          note,
+        }
+      }
+      const reminderText = `承诺到期：${match.text}`
+      const existing = reminders === null
+        ? []
+        : reminders.listPending(threadId, 50).filter((item) => item.text === reminderText)
+      if (out.action === 'duplicate') {
+        if (existing.length > 0 || reminders === null) {
+          return { action: 'reply', text: '这条承诺已经在记忆里了。', threadId, note }
+        }
+      } else if (reminders === null) {
+        return {
+          action: 'reply',
+          text: `已记下承诺「${match.text}」，但到期提醒暂不可用。`,
+          threadId,
+          note,
+        }
+      }
+      try {
+        for (const item of existing) reminders!.cancel(item.id)
+        const created = reminders!.create({
+          threadId,
+          text: reminderText,
+          dueAt: match.remindAt,
+          repeat: 'none',
+          sourceMsgId: result.inbox.msgId,
+        })
+        return {
+          action: 'reply',
+          text: out.action === 'duplicate'
+            ? `这条承诺已经在记忆里了；已补上到期提醒：${created.when}。`
+            : `已记下承诺「${match.text}」，到期提醒：${created.when}。`,
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`commitment reminder create failed: ${error instanceof Error ? error.message : String(error)}`)
+        return {
+          action: 'reply',
+          text: `已记下承诺「${match.text}」，但到期提醒没设上，请稍后再发一次。`,
+          threadId,
+          note,
+        }
+      }
+    }
+
     if (match.kind === 'memory-proposal-confirm' || match.kind === 'memory-proposal-reject') {
       const decision = match.kind === 'memory-proposal-confirm' ? 'confirm' : 'reject'
       if (memoryProposals === null) {

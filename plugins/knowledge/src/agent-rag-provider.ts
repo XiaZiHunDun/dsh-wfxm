@@ -39,6 +39,7 @@ interface AgentRagRecord {
   kind?: unknown
   title?: unknown
   text?: unknown
+  validTo?: unknown
 }
 
 interface AgentRagHit {
@@ -65,6 +66,9 @@ function hitOf(value: unknown): MemoryHit | null {
     kind: typeof record.kind === 'string' ? record.kind : 'note',
     title: typeof record.title === 'string' ? record.title : '',
     text: typeof record.text === 'string' ? record.text : '',
+    ...(typeof record.validTo === 'string' && record.validTo !== ''
+      ? { validTo: record.validTo }
+      : {}),
   }
 }
 
@@ -426,6 +430,7 @@ export function createAgentRagProvider(
             ...input.facts === undefined ? {} : { facts: input.facts },
             ...input.tags === undefined ? {} : { tags: input.tags },
             ...input.confidence === undefined ? {} : { confidence: input.confidence },
+            ...input.validTo === undefined ? {} : { validTo: input.validTo },
           },
         })
         const record = asRecord(payload.record)
@@ -452,6 +457,7 @@ export function createAgentRagProvider(
         ...input.tags === undefined ? {} : { tags: input.tags },
         ...supersedes.length === 0 ? {} : { supersedes },
         ...input.confidence === undefined ? {} : { confidence: input.confidence },
+        ...input.validTo === undefined ? {} : { validTo: input.validTo },
       })
       const record = asRecord(payload.record)
       const recordId = record !== null && typeof record.id === 'string' ? record.id : null

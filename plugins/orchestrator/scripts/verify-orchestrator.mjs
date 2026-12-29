@@ -1780,13 +1780,14 @@ await check('SA: the closed families mirror the unions they describe', () =>
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
     // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
-    && DESK_KINDS.length === 20
+    && DESK_KINDS.length === 21
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
     && DESK_KINDS.includes('memory-proposal-confirm')
     && DESK_KINDS.includes('memory-proposal-reject')
     && DESK_KINDS.includes('memory-explicit-remember')
+    && DESK_KINDS.includes('memory-commitment')
     && DESK_KINDS.includes('reminder-cancel-filter')
     && DESK_KINDS.includes('reminder-cancel-text')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
@@ -4807,6 +4808,22 @@ await check('desk: explicit remember without concrete time is memory-explicit-re
     && withTime === null
 })
 
+await check('desk: explicit commitment with deadline is memory-commitment with validTo + J11 remindAt', () => {
+  const at = new Date('2026-12-16T02:00:00.000Z')
+  const week = matchDeskAction('记住：周五前交报告', at)
+  const clock = matchDeskAction('记住：我明天下午3点前提交报销', at)
+  const noMarker = matchDeskAction('记住：周五下午别给我安排会议', at)
+  return week?.kind === 'memory-commitment'
+    && week.text === '交报告'
+    && week.validTo === '2026-12-18T15:59:00.000Z'
+    && week.remindAt === '2026-12-18T01:00:00.000Z'
+    && clock?.kind === 'memory-commitment'
+    && clock.text === '提交报销'
+    && clock.validTo === '2026-12-17T07:00:00.000Z'
+    && clock.remindAt === '2026-12-17T07:00:00.000Z'
+    && noMarker === null
+})
+
 await check('desk: memory proposal confirm resolves through the port without a task', async () => {
   const proposalId = 'a012b595-8c2b-4560-9324-343b0cd5f9a7'
   const resolved = []
@@ -4869,6 +4886,39 @@ await check('desk: explicit remember resolves through memoryExplicitCapture with
     && writes.length === 1
     && writes[0].text.includes('19443')
     && transport.sent.some((item) => item.payload?.text === '已记下。')
+})
+
+await check('desk: explicit commitment writes kind=commitment+validTo and creates a J11 reminder', async () => {
+  const writes = []
+  const { host, transport, reminders } = makeHost({
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+    memoryExplicitCapture: {
+      rememberFromChat(input) {
+        writes.push(input)
+        return Promise.resolve({ action: 'written', reason: 'explicit-commitment', factId: 'c1' })
+      },
+    },
+  })
+  await pair(host)
+  const turn = await say(host, '记住：周五前交报告')
+  await host.pump()
+  const threadId = turn.result.foreground?.threadId
+  const pending = reminders.listPending(threadId)
+  const taskCount = host.stores.tasks.listTasks().length
+  host.close()
+  return taskCount === 0
+    && turn.result.foreground?.action === 'reply'
+    && turn.result.foreground?.note === 'desk:memory-commitment'
+    && writes.length === 1
+    && writes[0].kind === 'commitment'
+    && writes[0].text === '交报告'
+    && writes[0].validTo === '2026-11-13T15:59:00.000Z'
+    && pending.length === 1
+    && pending[0].text === '承诺到期：交报告'
+    && pending[0].dueAt === '2026-11-13T01:00:00.000Z'
+    && transport.sent.some((item) => String(item.payload?.text ?? '').includes('已记下承诺「交报告」'))
 })
 
 await check('desk: confirm and ignore commands parse with the hit id', () => {

@@ -59,6 +59,8 @@ export interface MemoryHit {
   kind: string
   title: string
   text: string
+  /** ISO expiry for commitments (`validTo`); absent when the backend omits it. */
+  validTo?: string | null
 }
 
 export interface MemoryRecallInput {
@@ -77,6 +79,8 @@ export interface MemoryRememberInput {
   tags?: string[]
   supersedes?: string[]
   confidence?: number
+  /** Optional ISO expiry (`validTo`), e.g. J11 commitment deadlines. */
+  validTo?: string
 }
 
 export interface MemoryRememberResult {

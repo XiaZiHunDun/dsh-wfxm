@@ -66,6 +66,79 @@ try {
     return out.action === 'duplicate' && out.tier === 'direct'
   })
 
+  await check('explicit commitment writes agent-rag kind=commitment with validTo', async () => {
+    const writes = []
+    const provider = {
+      name: 'agent-rag',
+      recall: async () => [],
+      remember: async (input) => {
+        writes.push(input)
+        return { written: true, reason: 'created', id: 'mem_c1' }
+      },
+    }
+    const validTo = '2026-11-13T15:59:00.000Z'
+    const out = await captureExplicitMemoryFromChat(store, {
+      text: '交报告',
+      projectId: null,
+      kind: 'commitment',
+      validTo,
+    }, provider)
+    const local = await captureExplicitMemoryFromChat(store, {
+      text: '交报告',
+      projectId: null,
+      kind: 'commitment',
+      validTo,
+    })
+    return out.action === 'written'
+      && out.reason === 'explicit-commitment'
+      && writes.length === 1
+      && writes[0].scope === 'user'
+      && writes[0].kind === 'commitment'
+      && writes[0].title === '承诺：交报告'
+      && writes[0].text === '交报告'
+      && writes[0].validTo === validTo
+      && local.action === 'skipped'
+      && local.reason === 'commitment-requires-agent-rag'
+  })
+
+  await check('explicit commitment duplicate skips write; changed deadline supersedes old record', async () => {
+    const validTo = '2026-11-13T15:59:00.000Z'
+    const writes = []
+    const existing = {
+      id: 'mem_c1',
+      scope: 'user',
+      kind: 'commitment',
+      title: '承诺：交报告',
+      text: '交报告',
+      validTo,
+    }
+    const provider = {
+      name: 'agent-rag',
+      recall: async () => [existing],
+      remember: async (input) => {
+        writes.push(input)
+        return { written: true, reason: 'created', id: 'mem_c2' }
+      },
+    }
+    const duplicate = await captureExplicitMemoryFromChat(store, {
+      text: '交报告',
+      projectId: null,
+      kind: 'commitment',
+      validTo,
+    }, provider)
+    const moved = await captureExplicitMemoryFromChat(store, {
+      text: '交报告',
+      projectId: null,
+      kind: 'commitment',
+      validTo: '2026-11-20T15:59:00.000Z',
+    }, provider)
+    return duplicate.action === 'duplicate'
+      && writes.length === 1
+      && writes[0].validTo === '2026-11-20T15:59:00.000Z'
+      && writes[0].supersedes?.[0] === 'mem_c1'
+      && moved.action === 'superseded'
+  })
+
   await check('user correction supersedes previous live fact without deleting it', async () => {
     const out = await captureMemoryFromTurn(store, { text: '别用 pnpm 了，改用 bun', projectId: null })
     const live = store.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })

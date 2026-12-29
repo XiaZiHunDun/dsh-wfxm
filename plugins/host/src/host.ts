@@ -2751,6 +2751,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     if (options.memoryCapture != null) {
       const userText = textOf(input.content)
       const deskWroteExplicit = turn.note === 'desk:memory-explicit-remember'
+        || turn.note === 'desk:memory-commitment'
       if (userText !== null && userText.trim() !== '' && !deskWroteExplicit) {
         try {
           await options.memoryCapture.captureTurn({

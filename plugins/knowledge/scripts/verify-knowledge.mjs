@@ -2093,7 +2093,16 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
         return new Response(JSON.stringify({ hits: [] }), { status: 200 })
       }
       return new Response(JSON.stringify({
-        hits: [{ record: { id: 'r1', scope: 'user', kind: 'preference', title: 't', text: 'v' } }],
+        hits: [{
+          record: {
+            id: 'r1',
+            scope: 'user',
+            kind: 'preference',
+            title: 't',
+            text: 'v',
+            validTo: '2026-12-31T00:00:00.000Z',
+          },
+        }],
       }), { status: 200 })
     }
     if (String(url).endsWith('/v1/remember')) {
@@ -2111,6 +2120,13 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
   const block = await provider.context({ goal: '发布', projectId: 'prj' })
   const hits = await provider.recall({ text: 'release', projectId: 'prj', limit: 3 })
   const stored = await provider.remember({ scope: 'user', kind: 'preference', title: 't', text: 'v' })
+  const commitment = await provider.remember({
+    scope: 'user',
+    kind: 'commitment',
+    title: '承诺：交报告',
+    text: '交报告',
+    validTo: '2026-11-13T15:59:00.000Z',
+  })
   const feedback = await provider.feedback({ recordIds: ['u1'], action: 'adopted', note: 'ok' })
   await provider.feedback({ recordIds: ['p1'], action: 'ignored' })
   const withOmit = await provider.context({ goal: '发布', projectId: 'prj', omitRecordIds: ['u1'] })
@@ -2118,13 +2134,19 @@ await check('agent-rag provider maps context/recall/remember/feedback over HTTP'
   const feedbackCalls = calls.filter((item) => item.url.endsWith('/v1/feedback'))
   const adopted = feedbackCalls.find((item) => item.body.action === 'adopted')
   const ignored = feedbackCalls.find((item) => item.body.action === 'ignored')
+  const commitmentCall = calls.find(
+    (item) => item.url.endsWith('/v1/remember') && item.body.kind === 'commitment',
+  )
   return block.text === '## memory\n- release branch'
     && block.recordIds.join(',') === 'u1,p1'
     && withOmit.text === '## memory\n- release branch'
     && omitCall?.body.excludeRecordIds.join(',') === 'u1'
     && hits.length === 1
     && hits[0].id === 'r1'
+    && hits[0].validTo === '2026-12-31T00:00:00.000Z'
     && stored.recordId === 'new-1'
+    && commitment.recordId === 'new-1'
+    && commitmentCall?.body.validTo === '2026-11-13T15:59:00.000Z'
     && feedback.accepted === 1
     && calls[0].auth === 'Bearer tok'
     && calls[0].body.ownerId === 'owner-1'

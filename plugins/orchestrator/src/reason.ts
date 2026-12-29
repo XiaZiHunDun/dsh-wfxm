@@ -129,6 +129,7 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'memory-proposal-confirm': true,
   'memory-proposal-reject': true,
   'memory-explicit-remember': true,
+  'memory-commitment': true,
 })
 
 /** Local read-only checks (`quick-answer.ts`): `<kind>` of `quick-answer:<kind>`. */
