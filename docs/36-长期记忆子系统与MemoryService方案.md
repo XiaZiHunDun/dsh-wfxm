@@ -604,7 +604,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 | 15 | **脱敏 / 敏感级** | H7 | 写入脱敏、secret 过滤 | `redact`、`includeSensitive` | A.5 | 持续：日志/回执/记忆同标准 |
 | 16 | **备份 / 迁机** | M2 | export/import checksum | agent-rag CLI、35 M2 | §8 | **P1 ✅ 已落地（2026-12-28）**：备份含 `agent-rag-data/`（`memory.sqlite` 走 `VACUUM INTO` 快照、不拷 `-wal`/`-shm`），提案表在 `ops.sqlite` 同归档（§七、§12.324） |
 | 17 | **不可用降级** | AR13 | 明示无记忆 | ReadPort 超时、空 context | §4.2 | **P1 ✅（2026-12-29）**：管家/任务/工具面统一显式「长期记忆服务当前不可用」文案；真机停 agent-rag 复测召回与直写均显式不可用，恢复后正常召回（§12.345） |
-| 18 | **会话内记忆** | F1 | 近轮窗口 + 索引 | `session_turns`、`SESSION_INDEX`、dsh log | §3.3；非 MemoryService 正本 | **P1** 与会话压缩边界（B.2） |
+| 18 | **会话内记忆** | F1 | 近轮窗口 + 索引 | `session_turns`、`SESSION_INDEX`、dsh log | §3.3；非 MemoryService 正本 | **P1 ✅（2026-12-29）**：任务记忆改由子进程 `systemPrompt.context`（env `DSH_WFXM_TASK_MEMORY_CONTEXT`）注入，不进入 user prompt / 消息历史，dsh `compaction-basic` 摘要不含事实卡；`session_turns` 仍只存会话轮次，与长期记忆边界见 B.2（§12.346） |
 | 19 | **长任务上下文** | F2 | compaction-basic | dsh 插件 | **不在 36 替换** | 36 须**显式非目标**：不换 dsh 压缩器 |
 | 20 | **项目文档知识** | F3 延伸 | 正文在 git | `project_knowledge` | §3.4 不吞并 | **P2 ✅（2026-12-29）**：`mem_doc_propose` 确定性抽取文档结论（结论/决策/约定段与显式标记，跳过代码块与疑似密钥）→ G5 提案（project scope `kind=decision\|convention`，tags 记 `doc:<path>#L<line>`），owner 确认后入 MemoryService；正文不入库 |
 
@@ -612,7 +612,7 @@ agent-rag **现行枚举无 `environment`**；目标态 **必须扩展** `Memory
 
 | 类型 | 对象 | 负责模块 | 机制 | 36 关系 |
 |------|------|----------|------|---------|
-| **会话压缩** | dsh 对话 token | dsh `compaction-basic` | 阈值/retain/工具对配对；摘要**不含事实卡** | F2；13 §2.1；**MemoryService 不替代** |
+| **会话压缩** | dsh 对话 token | dsh `compaction-basic` | 阈值/retain/工具对配对；摘要**不含事实卡**（任务记忆经 `systemPrompt.context`，不进消息历史；2026-12-29 起与 executor 一致） | F2；13 §2.1；**MemoryService 不替代** |
 | **记忆压缩** | 长期库存量 | agent-rag `compact` | 作用域摘要 + `apply` 标 superseded；**可 restore** | F6/D4；M5 已接入预览；阶段 3 治理 |
 
 ### B.3 闭环是否「全考虑到了」——结论
