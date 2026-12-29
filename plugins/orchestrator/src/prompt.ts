@@ -65,6 +65,8 @@ export interface DecisionContextInput {
    * absent renders the explicit "本次无长期记忆" line; the pack never guesses.
    */
   facts?: readonly MemoryFactView[] | null
+  /** AR13: recall port missing/threw; render "service unavailable" instead of "no memory". */
+  memoryUnavailable?: boolean
   /**
    * Recent turns of this thread, oldest first (① `threadHistory`). This is what
    * makes a follow-up ("那它现在呢？", "改成只统计 /var") decidable; it is not
@@ -182,6 +184,7 @@ export function buildDecisionPromptTrace(context: DecisionContextInput): Decisio
     receipt: context.receipt ?? null,
     pendingAck: context.pendingAck ?? null,
     facts: context.facts ?? [],
+    memoryUnavailable: context.memoryUnavailable === true,
     history: context.history ?? [],
     timeLine: `当前时间：${formatNow(context.now ?? new Date())}（${TIME_ZONE}）`,
   })

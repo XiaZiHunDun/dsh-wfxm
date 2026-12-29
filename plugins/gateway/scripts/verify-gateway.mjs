@@ -26,6 +26,7 @@ import {
   redactedText,
   registerGatewayTools,
   resolveFollowUp,
+  parseProjectDirective,
   guardOutboundPayload,
   MAX_OUTBOUND_TEXT_CHARS,
   OUTBOUND_BUDGETS,
@@ -1722,6 +1723,30 @@ await check('15 §9.6: 等输入的任务只吸收「补充」，无关新请求
     && answer.relay.enqueued === true
 })
 
+await check('15 §9.6: running 任务也过 supplementCheck，项目查询句落回前台', async () => {
+  relayCalls.length = 0
+  const seen = []
+  const supplementCheck = (text, status) => {
+    seen.push(status)
+    return text !== '现在在哪个项目？'
+  }
+  const result = await ingestInbound({ store: anchorStore, relay: fakeRelay, supplementCheck }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_running_query',
+    externalUserId: 'open_anc',
+    content: { text: '现在在哪个项目？' },
+    chatId: 'chat_one',
+  })
+  return result.target.kind === 'orchestrator'
+    && result.bypassReason === null
+    && result.followUp !== null
+    && result.followUp.taskId === 'task_one'
+    && result.followUp.status === 'running'
+    && seen.includes('running')
+    && relayCalls.length === 0
+    && result.inbox.status === 'routed'
+})
+
 await check('a relay failure marks the inbox failed instead of dropping silently', async () => {
   const brokenRelay = {
     attach() {
@@ -2599,6 +2624,25 @@ await check('未知项目名的正文指令被忽略，保持原粘性', async (
   })
   return result.project.projectId === 'proj_beta'
     && result.project.matchedBy === 'sticky'
+})
+
+await check('「切到 X 项目」与「在 X 项目里」同级：切路由与记忆作用域', async () => {
+  const result = await ingestInbound({ store: anchorStore, project: projectPort }, {
+    channelId: 'cli_anc',
+    msgId: 'evt_proj_switch_to',
+    externalUserId: 'open_anc',
+    content: { text: '切到 alpha 项目' },
+    chatId: 'chat_alias',
+  })
+  const route = anchorStore.getSessionRoute('cli_anc', 'chat_alias', 'orchestrator')
+  const thread = anchorStore.getThread(result.thread.id)
+  return parseProjectDirective('切到 alpha 项目') === 'alpha'
+    && result.project.projectId === 'proj_alpha'
+    && result.project.matchedBy === 'explicit'
+    && result.project.memoryProjectId === 'proj_alpha'
+    && route !== null
+    && route.projectId === 'proj_alpha'
+    && thread.memoryProjectId === 'proj_alpha'
 })
 
 await check('正文点名项目（「alpha 那个…」）压过粘性并更新粘性', async () => {

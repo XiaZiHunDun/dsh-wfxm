@@ -50,6 +50,10 @@ export const FRONT_DESK_REASONS = [
   'calendar-view-failed',
   'calendar-unavailable',
   'project-switch-blocked',
+  'project-query',
+  'project-switch',
+  'project-switch-missing',
+  'memory-unavailable',
   'cross-project-memory-refusal',
   // Slice S-BI: the reply anchor belongs to a task in an archived project.
   'anchor-project-archived',

@@ -14,6 +14,7 @@ import type { IngestResult } from '@dsh-wfxm/gateway'
 import {
   EXPERT_USAGE,
   isSupplementForLiveInput,
+  matchProjectControl,
   parseExpertDirective,
   planTaskRisk,
 } from '@dsh-wfxm/tasks'
@@ -283,6 +284,38 @@ export function createRuleForeground(options: RuleForegroundOptions): Foreground
         text: `当前线程还有任务 ${ref} 在跑，它属于另一个项目。要换项目请先发「停止 ${ref}」，再重发这条。`,
         threadId: thread.id,
         note: 'project-switch-blocked',
+      }
+    }
+    const projectControl = matchProjectControl(trimmed)
+    if (projectControl !== null) {
+      const project = result.project ?? null
+      if (projectControl.kind === 'project-query') {
+        if (project?.projectId !== null && project?.projectId !== undefined) {
+          return {
+            action: 'reply',
+            text: `当前项目是 ${project.name ?? project.projectId}。`,
+            threadId: thread.id,
+            note: 'project-query',
+          }
+        }
+        return { action: 'reply', text: '当前没有选定项目。', threadId: thread.id, note: 'project-query' }
+      }
+      if (project?.matchedBy === 'explicit' && project.projectId !== null) {
+        return {
+          action: 'reply',
+          text: `已切换到项目 ${project.name ?? project.projectId}，后续消息默认用它。`,
+          threadId: thread.id,
+          note: 'project-switch',
+        }
+      }
+      const names = project?.candidates?.map((choice) => choice.name) ?? []
+      return {
+        action: 'reply',
+        text: names.length > 0
+          ? `没有找到项目「${projectControl.target}」。可选：${names.join(' / ')}；直接说「在 ${names[0]} 项目里…」也可以。`
+          : `没有找到项目「${projectControl.target}」。说「/projects」可以看可选项目。`,
+        threadId: thread.id,
+        note: 'project-switch-missing',
       }
     }
     if (live !== undefined && live !== null) {

@@ -51,7 +51,8 @@ export {
   planTaskRisk,
   planTaskRiskForTexts,
 } from './risk.js'
-export { MAX_SUPPLEMENT_CHARS, isSupplementForLiveInput } from './supplement.js'
+export { MAX_SUPPLEMENT_CHARS, isSupplementForLiveInput, matchProjectControl } from './supplement.js'
+export type { ProjectControlMatch } from './supplement.js'
 export type {
   TaskCancelInput,
   TaskPort,

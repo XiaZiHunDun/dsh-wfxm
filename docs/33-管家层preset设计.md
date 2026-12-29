@@ -222,7 +222,7 @@ P3 已拍板 A（2026-12-16）：会话只当 KV 缓存，提示词明示「只�
 | 读写边界 | 管家只 `search`，永不 `write`；写记忆属任务层 `memory_write` 或 owner 显式指令转任务 |
 | 检索时机 | S1 规则全落空后、建提示前，一次 `search(query=消息文本, scope=thread+project, limit=5)` |
 | 注入格式 | `- 事实（来源：<kind>:<ref>，<时间>）`，不带来源的不注入 |
-| 不可用 | 显式注入「本次无长期记忆」，不静默当成没有事实（AR13） |
+| 不可用 | 空召回显式注入「本次无长期记忆」；端口缺失/检索抛错显式注入「长期记忆服务本次不可用」，被问记忆时确定性回执说明不可用（AR13） |
 | 淘汰 | 偏好长期、项目事实 90 天、会话结论 30 天；超预算按「时效最旧 + 与当前轮重合度最低」先裁 |
 | 与 desk 的边界 | 提醒 / 待办是本地账本，不是记忆，不进事实卡 |
 
@@ -442,6 +442,10 @@ ack / explore+scope / explore 诊断）、`verify-tasks` +1（v21 回读与默�
 （每轮一次、只读、异常降级为无记忆并 `logger.warn`）；⑥ 新增同步只读 `recallFacts`，`serve.mjs` 用它注入
 `{ text, source, at }`，管家仍无写入口。验证：`verify-orchestrator` +5 用例（格式与来源、空召回显式行、
 facts 首个被裁、端口每轮一次且只读、抛错降级），`verify-knowledge` 既有 65 例继续通过。
+
+**更新（2026-12-29）**：区分「空召回」与「服务不可用」——`memoryUnavailable` 为真（端口缺失或检索抛错）时
+渲染 `MEMORY_UNAVAILABLE_LINE`「长期记忆服务本次不可用，未读取」；owner 问记忆（含「记得…吗」）时前台
+直接回 `MEMORY_UNAVAILABLE_REPLY`，不再让模型说成「没有相关记录」。
 
 **进度（2026-12-16）**：**S-F 已落地**。新增 `scripts/verify-decision-golden.mjs`：30 条表驱动 golden
 （desk 7 / quick 5 / bypass 5 / model 8 / 降级 5），用 `createOrchestratorForeground` 与假

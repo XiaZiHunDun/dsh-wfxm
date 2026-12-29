@@ -22,7 +22,7 @@
  */
 
 import type { IngestResult } from '@dsh-wfxm/gateway'
-import { EXPERT_USAGE, isSupplementForLiveInput, parseExpertDirective } from '@dsh-wfxm/tasks'
+import { EXPERT_USAGE, isSupplementForLiveInput, matchProjectControl, parseExpertDirective } from '@dsh-wfxm/tasks'
 import type { TaskPort } from '@dsh-wfxm/tasks'
 import {
   DEFAULT_MAX_INTENT_CHARS,
@@ -593,6 +593,15 @@ function raceQuery(
  */
 export const DEGRADED_REPLY =
   '这条我先记下了，但这次没能可靠地判断该怎么做。请再发一次，或说明要做什么、对象和期望结果。'
+
+/**
+ * AR13（2026-12-29）：记忆服务不可用且 owner 在问记忆时，确定性回执——
+ * 不能再说成「没有相关记录」，否则看起来像“记忆里没有”，而不是“服务不可用”。
+ */
+export const MEMORY_UNAVAILABLE_REPLY =
+  '长期记忆服务当前不可用，这次读不到相关记忆；等恢复后再问我一次。'
+
+const MEMORY_RECALL_QUESTION = /(?:(?:还)?记得.*[？?吗嘛么]|记不记得|记忆(?:里|中|库))/
 
 export interface OrchestratorForegroundOptions {
   /**
@@ -1879,6 +1888,48 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         note: 'project-switch-blocked',
       }
     }
+    // 2026-12-29 真机：运行中任务收到「现在在哪个项目？」「切到 X 项目」被当成补充
+    // 指令 attach 并重启。这两类是确定性的项目控制/查询，不进模型、不进任务。
+    const projectControl = matchProjectControl(trimmed)
+    if (projectControl !== null) {
+      const project = result.project ?? null
+      if (projectControl.kind === 'project-query') {
+        if (project?.projectId !== null && project?.projectId !== undefined) {
+          return {
+            action: 'reply',
+            text: `当前项目是 ${project.name ?? project.projectId}。`,
+            threadId: thread.id,
+            note: 'project-query',
+          }
+        }
+        if (project?.ambiguous === true && project.candidates.length > 0) {
+          return {
+            action: 'reply',
+            text: `当前还没有选定项目，可选：${project.candidates.map((choice) => choice.name).join(' / ')}。`,
+            threadId: thread.id,
+            note: 'project-query',
+          }
+        }
+        return { action: 'reply', text: '当前没有选定项目。', threadId: thread.id, note: 'project-query' }
+      }
+      if (project?.matchedBy === 'explicit' && project.projectId !== null) {
+        return {
+          action: 'reply',
+          text: `已切换到项目 ${project.name ?? project.projectId}，后续消息默认用它。`,
+          threadId: thread.id,
+          note: 'project-switch',
+        }
+      }
+      const names = project?.candidates?.map((choice) => choice.name) ?? []
+      return {
+        action: 'reply',
+        text: names.length > 0
+          ? `没有找到项目「${projectControl.target}」。可选：${names.join(' / ')}；直接说「在 ${names[0]} 项目里…」也可以。`
+          : `没有找到项目「${projectControl.target}」。说「/projects」可以看可选项目。`,
+        threadId: thread.id,
+        note: 'project-switch-missing',
+      }
+    }
     // Slice CH (O1): `/expert` is a deterministic command for the new-task
     // path only. A live task keeps its expert and receives the text unchanged.
     const directive = parseExpertDirective(trimmed)
@@ -1910,6 +1961,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
     // Slice CA: 不再注入提醒/待办列表；这两类请求在 S1 已经答完。
     // Slice S-E: 记忆只在模型真的要做决定时检索一次，只读；失败即"本次无".
     let facts: readonly MemoryFactView[] = []
+    let memoryUnavailable = memory === null
     if (memory !== null) {
       try {
         const msgId = typeof result.inbox.msgId === 'string' ? result.inbox.msgId.trim() : ''
@@ -1919,7 +1971,16 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           msgId === '' ? undefined : { ledgerKey: `msg:${msgId}` },
         )
       } catch (error) {
+        memoryUnavailable = true
         logger?.warn?.(`memory recall failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    if (memoryUnavailable && MEMORY_RECALL_QUESTION.test(trimmed)) {
+      return {
+        action: 'reply',
+        text: MEMORY_UNAVAILABLE_REPLY,
+        threadId: thread.id,
+        note: 'memory-unavailable',
       }
     }
     // Slice S-BA (docs/33 G3): 附件路径在多轮之后仍需可见。清单从宿主已经给的
@@ -1935,6 +1996,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
       receipt: latestReceiptOn(tasks, thread.id),
       pendingAck: pendingAck ?? null,
       facts,
+      memoryUnavailable,
       ...history === undefined ? {} : { history },
       now: nowAt,
       toolsEnabled,

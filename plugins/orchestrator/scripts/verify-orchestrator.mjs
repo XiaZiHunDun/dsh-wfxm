@@ -60,6 +60,7 @@ const {
   FRONT_DESK_IDENTITY,
   FRONT_DESK_QUERY_TOOLS,
   FRONT_DESK_REASONS,
+  MEMORY_UNAVAILABLE_REPLY,
   NON_TEXT_REPLY,
   QUICK_ANSWER_KINDS,
   QUERY_SECOND_HOP_REPLY,
@@ -116,7 +117,7 @@ const {
 } = await import('../lib/index.js')
 import { createWfxmHost } from '@dsh-wfxm/host'
 const { createReminderPort, createReminderStore, createTodoPort, createTodoStore } = await import('@dsh-wfxm/reminder')
-const { createFrontDeskTaskPort } = await import('@dsh-wfxm/tasks')
+const { createFrontDeskTaskPort, isSupplementForLiveInput, matchProjectControl } = await import('@dsh-wfxm/tasks')
 
 let pass = 0
 let fail = 0
@@ -1269,6 +1270,90 @@ await check('docs/27 P-09: a turn bound to another project asks to stop the live
     && total === 1
     && live !== null
     && live.status === 'queued'
+})
+
+await check('15 §9.6: 项目查询/切换句不算活跃任务的补充', () => {
+  return matchProjectControl('现在在哪个项目？')?.kind === 'project-query'
+    && matchProjectControl('切到 dsh-wfxm 项目')?.kind === 'project-switch'
+    && matchProjectControl('在 dsh-wfxm 项目里查日志') === null
+    && isSupplementForLiveInput('现在在哪个项目？', 'running') === false
+    && isSupplementForLiveInput('切到 dsh-wfxm 项目', 'running') === false
+    && isSupplementForLiveInput('改成 80%', 'running') === true
+    && isSupplementForLiveInput('现在在哪个项目？', 'waiting_input') === false
+    && isSupplementForLiveInput('帮我重启 demo 服务', 'waiting_input') === false
+})
+
+await check('2026-12-29: 运行中任务收到项目查询/切换，独立回答且不重启任务', async () => {
+  const { host } = makeHost()
+  await pair(host)
+  const task = host.stores.tasks.createTask({
+    intent: '统计 .ts 行数',
+    riskLevel: 'R1',
+    originMsgId: 'm_proj_live',
+    projectId: 'proj_x',
+  })
+  const thread = host.stores.gateway.resolveThread({
+    channelId: CHANNEL,
+    chatId: CHAT,
+    rootMsgId: 'm_proj_live',
+  })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+    anchorMsgId: 'm_proj_live',
+  })
+  host.stores.tasks.claimTask({ owner: 'w1', leaseMs: 60_000, now: now() })
+
+  let modelCalls = 0
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => {
+      modelCalls += 1
+      return '{"action":"attach"}'
+    },
+  })
+  const project = {
+    available: true,
+    projectId: 'proj_x',
+    name: 'dsh-wfxm',
+    matchedBy: 'explicit',
+    ambiguous: false,
+    candidates: [],
+  }
+  const query = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project,
+      inbox: { id: 'inbox_proj_q', msgId: 'm_proj_q' },
+    },
+    text: '现在在哪个项目？',
+  })
+  const switched = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project,
+      inbox: { id: 'inbox_proj_s', msgId: 'm_proj_s' },
+    },
+    text: '切到 dsh-wfxm 项目',
+  })
+  const inputs = host.stores.tasks.pendingInputs(task.id)
+  const live = host.stores.tasks.getTask(task.id)
+  host.close()
+  return query.action === 'reply'
+    && query.note === 'project-query'
+    && query.text === '当前项目是 dsh-wfxm。'
+    && switched.action === 'reply'
+    && switched.note === 'project-switch'
+    && switched.text === '已切换到项目 dsh-wfxm，后续消息默认用它。'
+    && modelCalls === 0
+    && inputs.length === 0
+    && live !== null
+    && live.status === 'running'
 })
 
 await check('风险分级读原话：模型改写的 intent 丢了路径，仍按 owner 原话升 R2', async () => {
@@ -2576,7 +2661,7 @@ await check('SE: the memory seam is called once, read-only, with the turn projec
     && taskCount === 0
 })
 
-await check('SE: a failing recall degrades to the explicit no-memory line', async () => {
+await check('SE: a failing recall degrades to the explicit memory-unavailable line', async () => {
   const prompts = []
   const warnings = []
   const { host } = makeHost({})
@@ -2608,8 +2693,41 @@ await check('SE: a failing recall degrades to the explicit no-memory line', asyn
   return outcome.action === 'reply'
     && outcome.note === 'decision:answer'
     && prompts.length === 1
-    && prompts[0].includes('记忆事实：（本次无长期记忆）')
+    && prompts[0].includes('记忆事实：（长期记忆服务本次不可用')
     && warnings.some((message) => message.includes('memory recall failed'))
+})
+
+await check('AR13: 记忆不可用时被问记忆，回显式「服务不可用」而不是「没有记录」', async () => {
+  const prompts = []
+  const { host } = makeHost({})
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_se_down' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async (prompt) => {
+      prompts.push(prompt)
+      return '{"action":"answer","text":"当前长期记忆里没有相关记录。"}'
+    },
+    memory: {
+      search: () => {
+        throw new Error('agent-rag unavailable')
+      },
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_se_down', msgId: 'm_se_down_2' },
+    },
+    text: '你还记得我平时喜欢什么样的回复吗？',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'memory-unavailable'
+    && outcome.text === MEMORY_UNAVAILABLE_REPLY
+    && prompts.length === 0
 })
 
 await check('SBR: 管家只依赖 ⑤ 的只读子集，记忆端口拿到本轮项目', async () => {
@@ -2665,7 +2783,7 @@ await check('SBR: 管家只依赖 ⑤ 的只读子集，记忆端口拿到本轮
     && reads.some(([name, arg]) => name === 'listTaskThreads' && arg === thread.id)
 })
 
-await check('SBR: 没挂记忆端口时仍显式写「本次无长期记忆」', async () => {
+await check('SBR: 没挂记忆端口时显式写「记忆服务不可用」而不是「本次无长期记忆」', async () => {
   const prompts = []
   const { host } = makeHost({})
   const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_sbr_none' })
@@ -2689,7 +2807,7 @@ await check('SBR: 没挂记忆端口时仍显式写「本次无长期记忆」',
   host.close()
   return outcome.action === 'reply'
     && prompts.length === 1
-    && prompts[0].includes('记忆事实：（本次无长期记忆）')
+    && prompts[0].includes('记忆事实：（长期记忆服务本次不可用')
 })
 
 // ---- 切片 S-G：开放任务闭环（docs/33 §4.8） -----------------------------------------

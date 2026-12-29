@@ -103,6 +103,11 @@ export interface ContextPackInput {
   pendingAck?: string | null
   /** Read-only memory recall (docs/33 §4.5); absent = "no long-term memory". */
   facts?: readonly MemoryFactView[] | null
+  /**
+   * AR13: the recall port is missing or threw. Renders the explicit
+   * "memory service unavailable" line instead of "no long-term memory".
+   */
+  memoryUnavailable?: boolean
   history?: readonly ConversationTurn[]
   /** Ready-made `当前时间：…` line; never trimmed. */
   timeLine?: string
@@ -153,6 +158,12 @@ export const MAX_MEMORY_SOURCE_CHARS = 60
 export const MEMORY_FACTS_BUDGET = 1_200
 /** AR13: an empty recall is stated, never silently rendered as "no facts". */
 export const NO_MEMORY_LINE = '记忆事实：（本次无长期记忆）'
+/**
+ * AR13（2026-12-29）：召回端口缺失或抛错时不能再说成「本次无长期记忆」——
+ * 用户侧看起来像“没有记录”，实际是服务不可用。单独一行显式降级，并告诉模型
+ * 回答记忆类问题时要说明不可用。
+ */
+export const MEMORY_UNAVAILABLE_LINE = '记忆事实：（长期记忆服务本次不可用，未读取；回答记忆相关问题时请说明服务不可用）'
 
 /** `waiting_*` is the only state where "who is it waiting for" is meaningful. */
 const WAITING_TEXT: Record<string, string> = {
@@ -191,6 +202,7 @@ interface Draft {
   receipt: ReceiptDraft | null
   pending: string | null
   facts: MemoryFactView[]
+  memoryUnavailable: boolean
   history: ConversationTurn[]
   timeLine: string
 }
@@ -309,7 +321,9 @@ function renderBlocks(draft: Draft): RenderedBlock[] {
   }
   blocks.push({
     block: 'facts',
-    lines: draft.facts.length === 0 ? [NO_MEMORY_LINE] : ['记忆事实：', ...draft.facts.map(factLine)],
+    lines: draft.facts.length === 0
+      ? [draft.memoryUnavailable ? MEMORY_UNAVAILABLE_LINE : NO_MEMORY_LINE]
+      : ['记忆事实：', ...draft.facts.map(factLine)],
   })
   if (draft.timeLine !== '') blocks.push({ block: 'clock', lines: [draft.timeLine] })
   if (draft.history.length > 0) {
@@ -438,6 +452,7 @@ export function buildContextPack(input: ContextPackInput): ContextPack {
           ),
     pending: pendingAck === '' ? null : clip(pendingAck, MAX_PENDING_CHARS),
     facts: pickFacts(input.facts, () => trimmed.add('facts')),
+    memoryUnavailable: input.memoryUnavailable === true,
     history: trimHistory(history),
     timeLine: input.timeLine ?? '',
   }

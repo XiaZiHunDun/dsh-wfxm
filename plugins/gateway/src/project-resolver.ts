@@ -203,7 +203,7 @@ export function parseProjectCommand(text: string | null | undefined): ProjectCom
  * `在 demo 项目里…` / `用 demo 项目…`. Returns the alias only; callers must
  * resolve it and fall back to the normal order when it is unknown.
  */
-const DIRECTIVE_PATTERN = /^(?:请|帮我|麻烦)?\s*(?:在|用|到|切换到|换到|改到)\s*([^\s，,。:：]{1,40}?)\s*(?:项目|project)(?:里|中|下)?\s*[，,：:]?\s*/i
+const DIRECTIVE_PATTERN = /^(?:请|帮我|麻烦)?\s*(?:在|用|到|切换到|切到|换到|改到)\s*([^\s，,。:：]{1,40}?)\s*(?:项目|project)(?:里|中|下)?\s*[，,：:]?\s*/i
 
 export function parseProjectDirective(text: string | null | undefined): string | null {
   if (typeof text !== 'string') return null
