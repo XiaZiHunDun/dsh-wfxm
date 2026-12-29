@@ -66,6 +66,7 @@ const SCRIPT_ENTRIES = [
   'install-profiles.mjs',
   'install-profile-bundle.mjs',
   'backup.mjs',
+  'memory.mjs',
   'restore-drill.mjs',
   'attachments.mjs',
   'media.mjs',
