@@ -844,6 +844,52 @@ await check('confirm retires earlier confirmed proposal in the same slot', async
     && otherRow?.status === 'confirmed'
 })
 
+await check('proposal confirm reuses live local fact with same normalized value', async () => {
+  const local = createMemoryStore(join(dir, 'conv-live-dedupe.sqlite'))
+  const at = new Date('2026-12-29T00:00:00.000Z')
+  const liveFact = local.insertFact(prepareFact({
+    subject: 'owner',
+    predicate: 'response_style',
+    value: '回复简短一点',
+    kind: 'preference',
+    source: 'inferred',
+    scope: 'global',
+    projectId: null,
+    confidence: 0.8,
+    evidence: null,
+  }, at).fact)
+  const proposal = local.insertProposal({
+    fact: prepareFact({
+      subject: 'owner',
+      predicate: 'response_style',
+      value: '回复简短一点。',
+      kind: 'preference',
+      source: 'inferred',
+      scope: 'global',
+      projectId: null,
+      confidence: 0.8,
+      evidence: null,
+    }, at).fact,
+    reason: 'test cross-channel live duplicate',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    supersedes: null,
+  })
+  const result = await resolveMemoryProposal({ store: local, now: () => at }, {
+    id: proposal.id,
+    decision: 'confirm',
+  })
+  const live = local.liveFacts({ scope: 'global', subject: 'owner', predicate: 'response_style' })
+  const row = local.getProposal(proposal.id)
+  local.close()
+  return result.resolved
+    && result.status === 'confirmed'
+    && result.factId === liveFact.id
+    && result.reason === 'already-live'
+    && live.length === 1
+    && row?.status === 'confirmed'
+    && row.factId === liveFact.id
+})
+
 await check('reconcile retires older confirmed proposals in the same slot', async () => {
   const local = createMemoryStore(join(dir, 'conv-slot-dedupe.sqlite'))
   const provider = {

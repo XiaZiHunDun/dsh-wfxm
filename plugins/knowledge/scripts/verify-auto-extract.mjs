@@ -247,6 +247,56 @@ try {
       && facts[0].value.includes('bun')
   })
 
+  await check('cross-channel duplicate preference (different wording slot, same value) is skipped', async () => {
+    const existing = {
+      id: 'pref-channel-a',
+      scope: 'user',
+      kind: 'preference',
+      title: 'owner.explicit_memory',
+      text: '喜欢喝美式',
+    }
+    const writes = []
+    const provider = {
+      name: 'agent-rag',
+      async recall(input) {
+        return input.text.includes('喜欢喝美式') ? [existing] : []
+      },
+      async remember(input) {
+        writes.push(input)
+        return { written: true, recordId: 'pref-channel-b', reason: 'test' }
+      },
+    }
+    const out = await captureMemoryFromTurn(store, { text: '以后喜欢喝美式', projectId: null }, provider)
+    return out.action === 'duplicate'
+      && out.tier === 'direct'
+      && out.reason === 'already-live'
+      && writes.length === 0
+  })
+
+  await check('cross-channel implicit preference proposal is skipped when already active in agent-rag', async () => {
+    const active = {
+      id: 'pref-channel-a',
+      scope: 'user',
+      kind: 'preference',
+      title: 'owner.response_style',
+      text: '回复都简短一点',
+    }
+    const provider = {
+      name: 'agent-rag',
+      async recall(input) {
+        return input.text.includes('回复都简短一点') ? [active] : []
+      },
+      async remember() {
+        return { written: true, recordId: 'should-not-write', reason: 'test' }
+      },
+    }
+    const out = await captureMemoryFromTurn(store, { text: '我习惯回复都简短一点', projectId: null }, provider)
+    return out.action === 'duplicate'
+      && out.tier === 'proposal'
+      && out.reason === 'already-live'
+      && out.proposal === undefined
+  })
+
   await check('LLM fallback captures indirect speech into direct (>=0.85) or proposal (0.6-0.85) and skips chatter', async () => {
     const remembered = []
     const provider = {

@@ -16,7 +16,7 @@
  */
 
 import { agentRagScopeForCandidate } from './agent-rag-scope.js'
-import { prepareFact, type FactKind, type FactScope, type MemoryFact } from './facts.js'
+import { normalizeFactValue, normalizePreferenceValue, prepareFact, type FactKind, type FactScope, type MemoryFact } from './facts.js'
 import { proposalExpiry, type MemoryProposal } from './proposals.js'
 import type { MemoryProvider } from './memory-provider.js'
 import type { MemoryStore } from './store.js'
@@ -399,19 +399,24 @@ async function persistCandidate(
       projectId: ragScope === 'project' ? ragProjectId : null,
       limit: 5,
     })
-    const byValue = isUpdate
-      ? await provider.recall({
-        text: candidate.value,
-        projectId: ragScope === 'project' ? ragProjectId : null,
-        limit: 5,
-      })
-      : []
-    const seen = new Map<string, { id: string; scope: string; title: string; text: string }>()
+    // docs/36 #4: always look up the value too — another channel may have
+    // written the same preference under a different normalized slot title.
+    const byValue = await provider.recall({
+      text: candidate.value,
+      projectId: ragScope === 'project' ? ragProjectId : null,
+      limit: 5,
+    })
+    const seen = new Map<string, { id: string; scope: string; kind: string; title: string; text: string }>()
     for (const hit of [...byTitle, ...byValue]) {
       if (!seen.has(hit.id)) seen.set(hit.id, hit)
     }
     const candidatesToCheck = [...seen.values()]
-    if (candidatesToCheck.some((hit) => hit.text === candidate.value)) {
+    const targetValue = normalizePreferenceValue(candidate.value)
+    if (candidatesToCheck.some(
+      (hit) => hit.scope === ragScope
+        && hit.kind === 'preference'
+        && normalizePreferenceValue(hit.text) === targetValue,
+    )) {
       return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
     }
     const supersedeIds = candidatesToCheck
@@ -465,7 +470,9 @@ async function persistCandidate(
     predicate: candidate.predicate,
   })
 
-  if (live.some((f) => f.value === prepared.value)) {
+  const compareValue = (value: string): string =>
+    candidate.kind === 'preference' ? normalizePreferenceValue(value) : normalizeFactValue(value)
+  if (live.some((f) => compareValue(f.value) === compareValue(prepared.value))) {
     return { action: 'duplicate', tier: candidate.tier, reason: 'already-live' }
   }
 
@@ -488,6 +495,28 @@ async function persistCandidate(
     }
   }
 
+  // docs/36 #4: a preference already active in agent-rag (possibly written
+  // from another channel) must not file a second proposal.
+  if (candidate.kind === 'preference' && provider != null && provider.name === 'agent-rag') {
+    const { scope: ragScope, projectId: ragProjectId } = agentRagScopeForCandidate(candidate, input.projectId)
+    try {
+      const hits = await provider.recall({
+        text: candidate.value,
+        projectId: ragScope === 'project' ? ragProjectId : null,
+        limit: 5,
+      })
+      if (hits.some(
+        (hit) => hit.scope === ragScope
+          && hit.kind === 'preference'
+          && normalizePreferenceValue(hit.text) === normalizePreferenceValue(prepared.value),
+      )) {
+        return { action: 'duplicate', tier: 'proposal', reason: 'already-live' }
+      }
+    } catch {
+      // Best-effort lookup: a provider hiccup must not block local proposal capture.
+    }
+  }
+
   // Proposal tier: avoid filing duplicate pending proposals.
   store.expireProposals(now.toISOString())
   const pending = store.listProposals({ status: 'pending', limit: 100 })
@@ -497,7 +526,7 @@ async function persistCandidate(
       && p.projectId === candidate.projectId
       && p.subject === candidate.subject
       && p.predicate === candidate.predicate
-      && p.value === prepared.value,
+      && compareValue(p.value) === compareValue(prepared.value),
   )
   if (dupPending) {
     return { action: 'duplicate', tier: 'proposal', reason: 'already-pending' }

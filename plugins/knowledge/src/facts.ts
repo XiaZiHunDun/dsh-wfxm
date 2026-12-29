@@ -10,6 +10,30 @@ import { redactText, type RedactHit } from '@dsh-wfxm/redact'
 
 export type FactScope = 'project' | 'global'
 export type FactSource = 'user-confirmed' | 'observed' | 'inferred' | 'summary'
+
+/**
+ * Normalize a fact value for duplicate detection across channels (docs/36 #4):
+ * whitespace/punctuation/case differences must not create a second record.
+ */
+export function normalizeFactValue(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[。！!.,，;；:：]+$/g, '')
+    .trim()
+    .toLowerCase()
+}
+
+/**
+ * Preference comparison key: also drop the common first-person habit prefix so
+ * "我习惯回复简短一点" and "回复简短一点" from different channels collide.
+ */
+export function normalizePreferenceValue(value: string): string {
+  return normalizeFactValue(value)
+    .replace(/^我(?:平时|一般|通常|习惯|偏好|喜欢|更喜欢|默认)(?:都)?/, '')
+    .replace(/^我/, '')
+    .trim()
+}
 /**
  * `environment` can be re-probed; `preference` can only be confirmed by the
  * owner; `convention` / `decision` are project-scoped knowledge a task may

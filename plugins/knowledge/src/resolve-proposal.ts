@@ -5,7 +5,7 @@
 import { environmentFactsForAgentRag } from './agent-rag-environment.js'
 import type { AgentRagRecordState } from './agent-rag-provider.js'
 import { agentRagPreferenceTarget } from './agent-rag-scope.js'
-import { MemoryError, prepareFact, type FactKind, type PreparedFact } from './facts.js'
+import { MemoryError, normalizeFactValue, normalizePreferenceValue, prepareFact, type FactKind, type PreparedFact } from './facts.js'
 import type { MemoryProvider, MemoryRememberInput } from './memory-provider.js'
 import type { MemoryProposal } from './proposals.js'
 import type { MemoryStore } from './store.js'
@@ -264,6 +264,41 @@ export async function resolveMemoryProposal(
       factId: null,
       superseded: false,
       reason: gate.reason,
+    }
+  }
+
+  // docs/36 #4: another channel may have written the same fact while this
+  // proposal was pending. Reuse the live row instead of creating a duplicate.
+  const live = deps.store.liveFacts({
+    scope: fact.scope,
+    ...(fact.projectId === null ? {} : { projectId: fact.projectId }),
+    subject: fact.subject,
+    predicate: fact.predicate,
+  })
+  const normalizeValue = fact.kind === 'preference' ? normalizePreferenceValue : normalizeFactValue
+  const existing = live.find((row) => normalizeValue(row.value) === normalizeValue(fact.value))
+  if (existing !== undefined) {
+    deps.store.resolveProposal(proposal.id, 'confirmed', {
+      factId: existing.id,
+      at: at.toISOString(),
+    })
+    deps.store.expireConfirmedProposalsInSlot(
+      {
+        scope: proposal.scope,
+        projectId: proposal.projectId,
+        kind: proposal.kind,
+        subject: proposal.subject,
+        predicate: proposal.predicate,
+      },
+      proposal.id,
+      at.toISOString(),
+    )
+    return {
+      resolved: true,
+      status: 'confirmed',
+      factId: existing.id,
+      superseded: false,
+      reason: 'already-live',
     }
   }
 
