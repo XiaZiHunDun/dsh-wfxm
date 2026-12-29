@@ -116,6 +116,11 @@ export const DESK_KINDS = closedFamily<DeskMatch['kind']>({
   'todo-done-text': true,
   'todo-update': true,
   'todo-query-old': true,
+  // J11: 到期事项（账单/订阅/证件/续费）。
+  'expiry-create': true,
+  'expiry-list': true,
+  'expiry-done': true,
+  'expiry-delete': true,
   // Slice S-P: `plan.compose`（一条消息同时写待办 + 提醒）。
   'plan-compose': true,
   // Slice S-Q: `finance_budget`（本月/下月分类预算，超支由宿主巡逻提醒）。

@@ -90,6 +90,52 @@ export interface MarkReminderFiredInput {
   now?: Date
 }
 
+/** J11: structured expiry items (bills / subscriptions / documents / renewals). */
+export type ExpiryKind = 'bill' | 'subscription' | 'document' | 'renewal' | 'other'
+export type ExpiryRepeat = 'none' | 'monthly' | 'quarterly' | 'yearly'
+export type ExpiryStatus = 'active' | 'done'
+
+export interface ExpiryItem {
+  id: string
+  name: string
+  kind: ExpiryKind
+  /** Shanghai local date `YYYY-MM-DD`. */
+  dueDate: string
+  repeat: ExpiryRepeat
+  /** How many days before `dueDate` the patrol starts reminding. */
+  leadDays: number
+  threadId: string | null
+  note: string | null
+  status: ExpiryStatus
+  lastDoneAt: string | null
+  /** `due_date` value for which the patrol already enqueued a reminder. */
+  alertedFor: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateExpiryInput {
+  name: string
+  kind?: ExpiryKind
+  dueDate: string
+  repeat?: ExpiryRepeat
+  leadDays?: number
+  threadId?: string | null
+  note?: string | null
+  now?: Date
+}
+
+export interface ExpiryStore {
+  upsert(input: CreateExpiryInput): { item: ExpiryItem; updated: boolean }
+  list(limit?: number): ExpiryItem[]
+  findByName(name: string): ExpiryItem | null
+  listDue(now: Date, limit?: number): ExpiryItem[]
+  markAlerted(id: string, dueDate: string, now?: Date): ExpiryItem | null
+  /** Confirm renewal: recurring advances to the next future cycle; one-off marks done. */
+  complete(nameOrId: string, now?: Date): ExpiryItem | null
+  remove(nameOrId: string): boolean
+}
+
 export interface ReminderStore {
   create(input: CreateReminderInput): Reminder
   get(id: string): Reminder | null
@@ -111,6 +157,8 @@ export interface ReminderStore {
    * `status='done'`、`fired_at=now`、`fallback_used=1`，**不产生任何投递**。
    */
   skip(id: string, now?: Date): Reminder | null
+  /** J11 expiry items live in the same ops.sqlite module/migration chain. */
+  expiry: ExpiryStore
   close(): void
 }
 
@@ -196,6 +244,89 @@ function localDate(value: unknown, field: string): string {
   return value
 }
 
+interface ExpiryRow {
+  id: string
+  name: string
+  kind: ExpiryKind
+  due_date: string
+  repeat: ExpiryRepeat
+  lead_days: number
+  thread_id: string | null
+  note: string | null
+  status: ExpiryStatus
+  last_done_at: string | null
+  alerted_for: string | null
+  created_at: string
+  updated_at: string
+}
+
+function toExpiry(row: ExpiryRow): ExpiryItem {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    dueDate: row.due_date,
+    repeat: row.repeat,
+    leadDays: row.lead_days,
+    threadId: row.thread_id,
+    note: row.note,
+    status: row.status,
+    lastDoneAt: row.last_done_at,
+    alertedFor: row.alerted_for,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+const EXPIRY_KINDS: readonly ExpiryKind[] = ['bill', 'subscription', 'document', 'renewal', 'other']
+const EXPIRY_REPEATS: readonly ExpiryRepeat[] = ['none', 'monthly', 'quarterly', 'yearly']
+const EXPIRY_MAX_LEAD_DAYS = 30
+
+/** Shanghai wall date `YYYY-MM-DD` for a point in time. */
+export function shanghaiDate(now: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now)
+}
+
+function addDaysDate(date: string, days: number): string {
+  const at = new Date(`${date}T00:00:00Z`)
+  at.setUTCDate(at.getUTCDate() + days)
+  return at.toISOString().slice(0, 10)
+}
+
+function addMonthsDate(date: string, months: number): string {
+  const [year, month, day] = date.split('-').map(Number) as [number, number, number]
+  const targetMonthIndex = month - 1 + months
+  const targetYear = year + Math.floor(targetMonthIndex / 12)
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate()
+  const clamped = Math.min(day, lastDay)
+  return `${String(targetYear).padStart(4, '0')}-${String(targetMonth + 1).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`
+}
+
+function repeatMonths(repeat: ExpiryRepeat): number {
+  if (repeat === 'monthly') return 1
+  if (repeat === 'quarterly') return 3
+  if (repeat === 'yearly') return 12
+  return 0
+}
+
+/** Next due date after completing a cycle: always strictly after today for recurring items. */
+export function nextExpiryDate(dueDate: string, repeat: ExpiryRepeat, now: Date): string | null {
+  const step = repeatMonths(repeat)
+  if (step === 0) return null
+  const today = shanghaiDate(now)
+  let next = dueDate
+  do {
+    next = addMonthsDate(next, step)
+  } while (next <= today)
+  return next
+}
+
 export function createReminderStore(dbPath: string): ReminderStore {
   if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
   const db = new DatabaseConstructor(dbPath)
@@ -247,6 +378,136 @@ export function createReminderStore(dbPath: string): ReminderStore {
        SET status = 'done', fired_at = ?, fallback_used = 1
      WHERE id = ? AND status = 'pending'
   `)
+
+  const insertExpiry = db.prepare(`
+    INSERT INTO expiry_items(
+      id, name, kind, due_date, repeat, lead_days, thread_id, note, status,
+      last_done_at, alerted_for, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?)
+  `)
+  const updateExpiry = db.prepare(`
+    UPDATE expiry_items
+       SET name = ?, kind = ?, due_date = ?, repeat = ?, lead_days = ?, thread_id = ?,
+           note = ?, status = 'active', alerted_for = NULL, updated_at = ?
+     WHERE id = ?
+  `)
+  const selectExpiryById = db.prepare('SELECT * FROM expiry_items WHERE id = ?')
+  const selectExpiryByName = db.prepare(`
+    SELECT * FROM expiry_items WHERE lower(name) = lower(?) AND status = 'active' LIMIT 1
+  `)
+  const listExpiryStmt = db.prepare(`
+    SELECT * FROM expiry_items WHERE status = 'active'
+     ORDER BY due_date ASC, created_at ASC LIMIT ?
+  `)
+  const markExpiryAlertedStmt = db.prepare(`
+    UPDATE expiry_items SET alerted_for = ?, updated_at = ?
+     WHERE id = ? AND status = 'active' AND due_date = ?
+  `)
+  const completeExpiryRecurring = db.prepare(`
+    UPDATE expiry_items
+       SET due_date = ?, alerted_for = NULL, last_done_at = ?, updated_at = ?
+     WHERE id = ? AND status = 'active'
+  `)
+  const completeExpiryOnce = db.prepare(`
+    UPDATE expiry_items
+       SET status = 'done', alerted_for = NULL, last_done_at = ?, updated_at = ?
+     WHERE id = ? AND status = 'active'
+  `)
+  const deleteExpiryById = db.prepare('DELETE FROM expiry_items WHERE id = ?')
+  const deleteExpiryByName = db.prepare('DELETE FROM expiry_items WHERE lower(name) = lower(?)')
+
+  function expiryFind(nameOrId: string): ExpiryRow | null {
+    const byId = selectExpiryById.get(nameOrId) as ExpiryRow | undefined
+    if (byId !== undefined && byId.status === 'active') return byId
+    const byName = selectExpiryByName.get(nameOrId) as ExpiryRow | undefined
+    return byName ?? null
+  }
+
+  const expiry: ExpiryStore = {
+    upsert(input) {
+      const name = requiredText(input.name, 'name', 60)
+      const kind = input.kind ?? 'other'
+      if (!EXPIRY_KINDS.includes(kind)) {
+        throw new ReminderError(`kind must be ${EXPIRY_KINDS.join('|')}, got ${String(kind)}`)
+      }
+      const dueDate = localDate(input.dueDate, 'dueDate')
+      const repeat = input.repeat ?? 'none'
+      if (!EXPIRY_REPEATS.includes(repeat)) {
+        throw new ReminderError(`repeat must be ${EXPIRY_REPEATS.join('|')}, got ${String(repeat)}`)
+      }
+      const rawLead = input.leadDays ?? 7
+      if (!Number.isInteger(rawLead) || rawLead < 1 || rawLead > EXPIRY_MAX_LEAD_DAYS) {
+        throw new ReminderError(`leadDays must be an integer 1..${EXPIRY_MAX_LEAD_DAYS}`)
+      }
+      const now = input.now ?? new Date()
+      const nowIso = now.toISOString()
+      const existing = selectExpiryByName.get(name) as ExpiryRow | undefined
+      if (existing !== undefined) {
+        updateExpiry.run(
+          name, kind, dueDate, repeat, rawLead, input.threadId ?? existing.thread_id,
+          input.note ?? existing.note, nowIso, existing.id,
+        )
+        return { item: toExpiry(selectExpiryById.get(existing.id) as ExpiryRow), updated: true }
+      }
+      const id = randomUUID()
+      insertExpiry.run(
+        id, name, kind, dueDate, repeat, rawLead, input.threadId ?? null,
+        input.note ?? null, nowIso, nowIso,
+      )
+      return { item: toExpiry(selectExpiryById.get(id) as ExpiryRow), updated: false }
+    },
+
+    list(limit = 50) {
+      return (listExpiryStmt.all(Math.max(1, limit)) as ExpiryRow[]).map(toExpiry)
+    },
+
+    findByName(name) {
+      const row = selectExpiryByName.get(name.trim()) as ExpiryRow | undefined
+      return row === undefined ? null : toExpiry(row)
+    },
+
+    listDue(now, limit = 50) {
+      const today = shanghaiDate(now)
+      const rows = listExpiryStmt.all(500) as ExpiryRow[]
+      const due: ExpiryItem[] = []
+      for (const row of rows) {
+        const item = toExpiry(row)
+        if (item.alertedFor === item.dueDate) continue
+        if (item.dueDate > addDaysDate(today, item.leadDays)) continue
+        due.push(item)
+        if (due.length >= limit) break
+      }
+      return due
+    },
+
+    markAlerted(id, dueDate, now = new Date()) {
+      const changed = markExpiryAlertedStmt.run(dueDate, now.toISOString(), id, dueDate).changes
+      if (changed === 0) return null
+      const row = selectExpiryById.get(id) as ExpiryRow | undefined
+      return row === undefined ? null : toExpiry(row)
+    },
+
+    complete(nameOrId, now = new Date()) {
+      const row = expiryFind(nameOrId.trim())
+      if (row === null) return null
+      const nowIso = now.toISOString()
+      if (row.repeat === 'none') {
+        completeExpiryOnce.run(nowIso, nowIso, row.id)
+      } else {
+        const next = nextExpiryDate(row.due_date, row.repeat, now)
+        if (next === null) return null
+        completeExpiryRecurring.run(next, nowIso, nowIso, row.id)
+      }
+      return toExpiry(selectExpiryById.get(row.id) as ExpiryRow)
+    },
+
+    remove(nameOrId) {
+      const trimmed = nameOrId.trim()
+      if (trimmed === '') return false
+      if (deleteExpiryById.run(trimmed).changes > 0) return true
+      return deleteExpiryByName.run(trimmed).changes > 0
+    },
+  }
 
   return {
     create(input) {
@@ -384,6 +645,8 @@ export function createReminderStore(dbPath: string): ReminderStore {
       const row = select.get(id) as ReminderRow | undefined
       return row === undefined ? null : toReminder(row)
     },
+
+    expiry,
 
     close() {
       db.close()

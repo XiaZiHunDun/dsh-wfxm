@@ -10,6 +10,8 @@
  */
 
 export type DeskRepeat = 'none' | 'daily' | 'weekly' | 'weekday' | 'monthly'
+export type DeskExpiryRepeat = 'none' | 'monthly' | 'quarterly' | 'yearly'
+export type DeskExpiryKind = 'bill' | 'subscription' | 'document' | 'renewal' | 'other'
 
 export type DeskMatch =
   | { kind: 'reminder-list' }
@@ -115,6 +117,18 @@ export type DeskMatch =
    * 并带 `validTo`，同时由前台建一条到期提醒（`remindAt`）。
    */
   | { kind: 'memory-commitment'; text: string; validTo: string; remindAt: string }
+  /** J11: structured expiry items (bills / subscriptions / documents / renewals). */
+  | {
+      kind: 'expiry-create'
+      name: string
+      dueDate: string
+      repeat: DeskExpiryRepeat
+      leadDays: number
+      itemKind: DeskExpiryKind
+    }
+  | { kind: 'expiry-list' }
+  | { kind: 'expiry-done'; query: string }
+  | { kind: 'expiry-delete'; query: string }
 
 const PROPOSAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -1392,6 +1406,120 @@ function matchCommitmentRemember(text: string, wall: WallClock, now: Date): Desk
   }
 }
 
+const EXPIRY_CREATE_PREFIX =
+  /^(?:请)?(?:帮我)?(?:记录|添加|新增|设置|登记)?\s*(?:到期事项|续费事项|订阅事项|到期提醒|续费提醒|账单提醒|证件提醒|订阅提醒|记录到期|记录续费|记录订阅|记录证件|添加到期|添加续费|添加订阅)\s*[:：]?\s*(.+)$/
+
+function expiryDaysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+function expiryDateString(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null
+  if (year < 2000 || year > 2100 || month < 1 || month > 12) return null
+  if (day < 1 || day > expiryDaysInMonth(year, month)) return null
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function nextExpiryOccurrence(month: number, day: number, wall: { year: number; month: number; day: number }): string | null {
+  let year = wall.year
+  let candidate = expiryDateString(year, month, Math.min(day, expiryDaysInMonth(year, month)))
+  if (candidate === null) return null
+  if (candidate < `${String(wall.year).padStart(4, '0')}-${String(wall.month).padStart(2, '0')}-${String(wall.day).padStart(2, '0')}`) {
+    year += 1
+    candidate = expiryDateString(year, month, Math.min(day, expiryDaysInMonth(year, month)))
+  }
+  return candidate
+}
+
+function expiryKindOf(text: string): DeskExpiryKind {
+  if (/(证件|护照|身份证|驾照|签证|证书|保险|年检)/.test(text)) return 'document'
+  if (/(订阅|会员|会员费|续订|月费)/.test(text)) return 'subscription'
+  if (/(账单|房租|水电|燃气|话费|宽带|物业|电费|水费|还款|信用卡)/.test(text)) return 'bill'
+  if (/续费/.test(text)) return 'renewal'
+  return 'other'
+}
+
+function parseExpiryCreate(rest: string, wall: { year: number; month: number; day: number }): DeskMatch | null {
+  let dueDate: string | null = null
+  let repeat: DeskExpiryRepeat = 'none'
+  let cleaned = rest.trim()
+
+  const explicit = /(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?/.exec(cleaned)
+  if (explicit !== null) {
+    dueDate = expiryDateString(Number(explicit[1]), Number(explicit[2]), Number(explicit[3]))
+    cleaned = cleaned.replace(explicit[0], ' ')
+  } else {
+    const monthly = /每月\s*(\d{1,2})\s*[号日]/.exec(cleaned)
+    if (monthly !== null) {
+      repeat = 'monthly'
+      const day = Number(monthly[1])
+      const today = `${String(wall.year).padStart(4, '0')}-${String(wall.month).padStart(2, '0')}-${String(wall.day).padStart(2, '0')}`
+      let candidate = expiryDateString(wall.year, wall.month, Math.min(day, expiryDaysInMonth(wall.year, wall.month)))
+      if (candidate !== null && candidate < today) {
+        const nextMonth = wall.month === 12 ? 1 : wall.month + 1
+        const nextYear = wall.month === 12 ? wall.year + 1 : wall.year
+        candidate = expiryDateString(nextYear, nextMonth, Math.min(day, expiryDaysInMonth(nextYear, nextMonth)))
+      }
+      dueDate = candidate
+      cleaned = cleaned.replace(monthly[0], ' ')
+    } else {
+      const yearly = /每年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/.exec(cleaned)
+      if (yearly !== null) {
+        repeat = 'yearly'
+        dueDate = nextExpiryOccurrence(Number(yearly[1]), Number(yearly[2]), wall)
+        cleaned = cleaned.replace(yearly[0], ' ')
+      }
+    }
+  }
+  if (dueDate === null) return null
+  if (/(每季度|每季)/.test(cleaned)) repeat = 'quarterly'
+  else if (/每年/.test(cleaned) && repeat === 'none') repeat = 'yearly'
+  else if (/每月/.test(cleaned) && repeat === 'none') repeat = 'monthly'
+
+  let leadDays = 7
+  const lead = /提前\s*(\d{1,2})\s*天/.exec(cleaned)
+  if (lead !== null) {
+    leadDays = Math.min(30, Math.max(1, Number(lead[1])))
+    cleaned = cleaned.replace(lead[0], ' ')
+  }
+  cleaned = cleaned
+    .replace(/(每季度|每季|每年|每月|到期日|到期时间|到期|续费提醒|到期提醒|提前提醒)/g, ' ')
+    .replace(/[，,；;。:：]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const name = cleaned.slice(0, 60)
+  if (name === '') return null
+  return {
+    kind: 'expiry-create',
+    name,
+    dueDate,
+    repeat,
+    leadDays,
+    itemKind: expiryKindOf(rest),
+  }
+}
+
+export function matchExpiryAction(text: string, wall: { year: number; month: number; day: number }): DeskMatch | null {
+  const trimmed = text.trim().replace(/[？?。!！]+$/, '')
+  if (trimmed === '') return null
+  if (/^(?:查看|列出|看看|我的)?(?:到期|续费)(?:事项|提醒|清单)(?:有哪些)?$/.test(trimmed)) {
+    return { kind: 'expiry-list' }
+  }
+  const done = /^(?:已续费|续费完成|已续|续了|已完成到期|到期已完成)\s*[:：]?\s*(.+)$/.exec(trimmed)
+  if (done !== null) {
+    const query = done[1]!.trim()
+    if (query !== '' && query.length <= 60) return { kind: 'expiry-done', query }
+  }
+  const remove = /^(?:删除|取消|移除)(?:到期事项|续费事项|到期提醒)\s*[:：]?\s*(.+)$/.exec(trimmed)
+  if (remove !== null) {
+    const query = remove[1]!.trim()
+    if (query !== '' && query.length <= 60) return { kind: 'expiry-delete', query }
+  }
+  const create = EXPIRY_CREATE_PREFIX.exec(trimmed)
+  if (create !== null) return parseExpiryCreate(create[1]!, wall)
+  return null
+}
+
 export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   const trimmed = text.trim()
   if (trimmed === '') return null
@@ -1420,6 +1548,8 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
     return { kind: 'memory-explicit-remember', text: trimmed }
   }
   const wall = shanghaiWall(now)
+  const expiry = matchExpiryAction(trimmed, wall)
+  if (expiry !== null) return expiry
   const mailRule = matchMailRule(trimmed)
   if (mailRule !== null) return mailRule
   const budget = matchBudget(trimmed, wall)

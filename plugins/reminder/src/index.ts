@@ -1,5 +1,11 @@
 export type {
+  CreateExpiryInput,
   CreateReminderInput,
+  ExpiryItem,
+  ExpiryKind,
+  ExpiryRepeat,
+  ExpiryStatus,
+  ExpiryStore,
   MarkReminderFiredInput,
   Reminder,
   ReminderCondition,
@@ -8,7 +14,21 @@ export type {
   ReminderStatus,
   ReminderStore,
 } from './store.js'
-export { ReminderError, createReminderStore } from './store.js'
+export { ReminderError, createReminderStore, nextExpiryDate, shanghaiDate } from './store.js'
+export type {
+  ExpiryReminderBinding,
+  ExpiryReminderGateway,
+  ExpiryReminderLogger,
+  ExpiryReminderPatrol,
+  ExpiryReminderPatrolOptions,
+} from './expiry-reminders.js'
+export {
+  DEFAULT_EXPIRY_INTERVAL_MS,
+  createExpiryReminderPatrol,
+  formatExpiryReminder,
+} from './expiry-reminders.js'
+export type { ExpiryPortLike, ExpiryPortView } from './expiry-port.js'
+export { createExpiryPort } from './expiry-port.js'
 export { deferFallback, weatherConditionHolds, weatherMatches } from './condition.js'
 export type { ReminderWeatherDay, ReminderWeatherLookup } from './condition.js'
 export type { ReminderRepeat } from './time.js'

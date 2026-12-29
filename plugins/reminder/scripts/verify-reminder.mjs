@@ -11,9 +11,13 @@ import DatabaseConstructor from 'better-sqlite3'
 import {
   MAX_TODO_TEXT,
   ReminderError,
+  createExpiryPort,
+  createExpiryReminderPatrol,
   createReminderPort,
   createReminderStore,
   createTodoStore,
+  formatExpiryReminder,
+  nextExpiryDate,
   deferFallback,
   formatReminderDue,
   leadLabel,
@@ -317,7 +321,7 @@ await check('reminder migration v6 adds condition kind / fallback / weather colu
     const version = db
       .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
       .get().version
-    return version === 6
+    return version === 7
       && ['condition_kind', 'fallback_at', 'fallback_used', 'condition_location', 'condition_precip', 'condition_date']
         .every((name) => columns.includes(name))
   } finally {
@@ -520,7 +524,7 @@ await check('todo migration v4 adds priority / due_at / note / updated_at (modul
     const index = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_todos_owner_due'")
       .get()
-    return version === 6
+    return version === 7
       && ['priority', 'due_at', 'note', 'updated_at'].every((name) => columns.includes(name))
       && index !== undefined
   } finally {
@@ -636,6 +640,196 @@ await check('todo findOpenByText / listOlderThan respect status, owner and day c
   }
 })
 
+// ---- J11 到期事项（账单/订阅/证件/续费）-----------------------------------------------
+
+const expiryPath = join(dir, 'expiry.sqlite')
+const expiryStore = createReminderStore(expiryPath)
+
+await check('expiry migration v7 creates expiry_items and index', () => {
+  const db = new DatabaseConstructor(expiryPath, { readonly: true })
+  try {
+    const columns = db.prepare('PRAGMA table_info(expiry_items)').all().map((row) => row.name)
+    const version = db
+      .prepare("SELECT MAX(version) AS version FROM schema_migrations WHERE module = 'reminder'")
+      .get().version
+    const index = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ix_expiry_due'")
+      .get()
+    return version === 7
+      && ['name', 'kind', 'due_date', 'repeat', 'lead_days', 'status', 'alerted_for']
+        .every((name) => columns.includes(name))
+      && index !== undefined
+  } finally {
+    db.close()
+  }
+})
+
+await check('expiry upsert creates, updates by name, and lists by due date', () => {
+  const created = expiryStore.expiry.upsert({
+    name: '房租',
+    kind: 'bill',
+    dueDate: '2026-12-01',
+    repeat: 'monthly',
+    leadDays: 5,
+    threadId: 'thread-1',
+    now: base,
+  })
+  expiryStore.expiry.upsert({
+    name: '护照',
+    kind: 'document',
+    dueDate: '2028-05-01',
+    repeat: 'none',
+    leadDays: 30,
+    now: base,
+  })
+  const updated = expiryStore.expiry.upsert({
+    name: '房租',
+    kind: 'bill',
+    dueDate: '2026-12-02',
+    repeat: 'monthly',
+    leadDays: 7,
+    now: base,
+  })
+  const list = expiryStore.expiry.list()
+  return created.updated === false
+    && updated.updated === true
+    && updated.item.id === created.item.id
+    && updated.item.dueDate === '2026-12-02'
+    && updated.item.leadDays === 7
+    && list.map((item) => item.name).join('|') === '房租|护照'
+    && expiryStore.expiry.findByName('房租')?.id === created.item.id
+})
+
+await check('expiry listDue respects lead window and alert dedupe', () => {
+  const due = expiryStore.expiry.listDue(new Date('2026-11-25T03:00:00.000Z')) // 上海 11-25
+  const marked = expiryStore.expiry.markAlerted(due[0].id, due[0].dueDate, base)
+  const after = expiryStore.expiry.listDue(new Date('2026-11-25T03:00:00.000Z'))
+  return due.length === 1
+    && due[0].name === '房租'
+    && marked?.alertedFor === '2026-12-02'
+    && after.length === 0
+    && expiryStore.expiry.markAlerted('missing', '2026-12-02', base) === null
+})
+
+await check('expiry complete advances recurring items and clears alerted', () => {
+  const item = expiryStore.expiry.findByName('房租')
+  const done = expiryStore.expiry.complete('房租', new Date('2026-12-02T03:00:00.000Z'))
+  const next = nextExpiryDate('2026-12-02', 'monthly', new Date('2026-12-02T03:00:00.000Z'))
+  const once = expiryStore.expiry.upsert({
+    name: '年检',
+    kind: 'document',
+    dueDate: '2026-12-03',
+    repeat: 'none',
+    now: base,
+  })
+  const onceDone = expiryStore.expiry.complete('年检', base)
+  return item !== null
+    && done?.dueDate === '2027-01-02'
+    && done?.alertedFor === null
+    && done?.lastDoneAt !== null
+    && next === '2027-01-02'
+    && onceDone?.status === 'done'
+    && expiryStore.expiry.list().every((row) => row.name !== '年检')
+    && expiryStore.expiry.complete('不存在', base) === null
+})
+
+await check('expiry complete catches up overdue cycles and clamps month end', () => {
+  expiryStore.expiry.upsert({
+    name: '域名续费',
+    kind: 'renewal',
+    dueDate: '2026-01-31',
+    repeat: 'yearly',
+    now: base,
+  })
+  const done = expiryStore.expiry.complete('域名续费', new Date('2026-12-29T03:00:00.000Z'))
+  const leap = nextExpiryDate('2024-02-29', 'yearly', new Date('2026-01-01T00:00:00.000Z'))
+  return done?.dueDate === '2027-01-31'
+    && leap === '2026-02-28'
+    && expiryStore.expiry.remove('域名续费') === true
+    && expiryStore.expiry.remove('域名续费') === false
+})
+
+await check('expiry patrol enqueues one reminder per due cycle and skips without binding', () => {
+  const queued = []
+  const patrolStore = createReminderStore(join(dir, 'expiry-patrol.sqlite'))
+  patrolStore.expiry.upsert({
+    name: '云盘订阅',
+    kind: 'subscription',
+    dueDate: '2026-12-01',
+    repeat: 'monthly',
+    leadDays: 7,
+    now: base,
+  })
+  const patrol = createExpiryReminderPatrol({
+    store: patrolStore,
+    intervalMs: 0,
+    now: () => new Date('2026-11-26T03:00:00.000Z'),
+    gateway: {
+      listBindings: () => [],
+      enqueueOutbox: (input) => {
+        queued.push(input)
+        return { id: 'outbox-1' }
+      },
+    },
+  })
+  const disabled = patrol.runOnce()
+  patrolStore.close()
+
+  const activeStore = createReminderStore(join(dir, 'expiry-patrol-2.sqlite'))
+  activeStore.expiry.upsert({
+    name: '云盘订阅',
+    kind: 'subscription',
+    dueDate: '2026-12-01',
+    repeat: 'monthly',
+    leadDays: 7,
+    now: base,
+  })
+  const sent = []
+  const activePatrol = createExpiryReminderPatrol({
+    store: activeStore,
+    intervalMs: 60_000,
+    now: () => new Date('2026-11-26T03:00:00.000Z'),
+    gateway: {
+      listBindings: () => [{ externalUserId: 'ou_owner' }],
+      enqueueOutbox: (input) => {
+        sent.push(input)
+        return { id: `outbox-${sent.length}` }
+      },
+    },
+  })
+  const first = activePatrol.runOnce()
+  const second = activePatrol.runOnce()
+  const item = activeStore.expiry.findByName('云盘订阅')
+  const text = sent[0]?.payload.text ?? ''
+  activeStore.close()
+  return disabled === 0
+    && first === 1
+    && second === 0
+    && sent.length === 1
+    && sent[0].dedupeKey === `expiry:${item.id}:2026-12-01`
+    && sent[0].payload.openId === 'ou_owner'
+    && text.includes('到期提醒：订阅「云盘订阅」')
+    && text.includes('2026-12-01')
+    && text.includes('提前 7 天')
+    && item.alertedFor === '2026-12-01'
+})
+
+await check('expiry port maps store views and formatted overdue text', () => {
+  const port = createExpiryPort(expiryStore)
+  const item = port.list()[0]
+  const text = formatExpiryReminder({
+    ...expiryStore.expiry.findByName('房租'),
+    dueDate: '2026-11-01',
+    repeat: 'monthly',
+  }, '2026-12-29')
+  return item?.name === '房租'
+    && item?.kind === 'bill'
+    && item?.repeat === 'monthly'
+    && text.includes('已于 2026-11-01 到期（每月）')
+    && port.complete('房租') !== null
+})
+
+expiryStore.close()
 todos.close()
 store.close()
 rmSync(dir, { recursive: true, force: true })

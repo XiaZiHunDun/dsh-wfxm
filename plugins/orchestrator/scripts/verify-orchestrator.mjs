@@ -1780,7 +1780,11 @@ await check('SA: the closed families mirror the unions they describe', () =>
     // Slice S-V: `health-water` 是第 13 个 S1 原子；Slice S-X 补第 14/15 个
     // （`mail-rule-create` / `mail-rule-resolve`）；Slice S-AA 补第 16 个
     // （`reminder-cancel-filter`）；Slice S-AM 补第 17 个（`reminder-cancel-text`）。
-    && DESK_KINDS.length === 21
+    && DESK_KINDS.length === 25
+    && DESK_KINDS.includes('expiry-create')
+    && DESK_KINDS.includes('expiry-list')
+    && DESK_KINDS.includes('expiry-done')
+    && DESK_KINDS.includes('expiry-delete')
     && DESK_KINDS.includes('health-water')
     && DESK_KINDS.includes('mail-rule-create')
     && DESK_KINDS.includes('mail-rule-resolve')
@@ -1792,6 +1796,105 @@ await check('SA: the closed families mirror the unions they describe', () =>
     && DESK_KINDS.includes('reminder-cancel-text')
     && !BYPASS_TARGET_KINDS.includes('orchestrator')
     && BYPASS_TARGET_KINDS.includes('unsupported'))
+
+await check('J11: expiry desk commands parse create/list/done/delete', () => {
+  const now = new Date('2026-12-01T03:00:00.000Z') // 上海 12-01 11:00
+  const create = matchDeskAction('记录到期：房租 2027-01-01 每月 提前 5 天', now)
+  const monthly = matchDeskAction('添加订阅：云盘会员 每月15号 提前3天', now)
+  const yearly = matchDeskAction('记录证件：护照 每年5月1日 提前30天', now)
+  const list = matchDeskAction('查看到期事项', now)
+  const done = matchDeskAction('已续房租', now)
+  const remove = matchDeskAction('删除到期事项：房租', now)
+  const noDate = matchDeskAction('记录到期：房租 每月', now)
+  return create?.kind === 'expiry-create'
+    && create.name === '房租'
+    && create.dueDate === '2027-01-01'
+    && create.repeat === 'monthly'
+    && create.leadDays === 5
+    && create.itemKind === 'bill'
+    && monthly?.kind === 'expiry-create'
+    && monthly.dueDate === '2026-12-15'
+    && monthly.repeat === 'monthly'
+    && monthly.itemKind === 'subscription'
+    && yearly?.kind === 'expiry-create'
+    && yearly.dueDate === '2027-05-01'
+    && yearly.repeat === 'yearly'
+    && yearly.leadDays === 30
+    && yearly.itemKind === 'document'
+    && list?.kind === 'expiry-list'
+    && done?.kind === 'expiry-done'
+    && done.query === '房租'
+    && remove?.kind === 'expiry-delete'
+    && remove.query === '房租'
+    && noDate === null
+})
+
+await check('J11: foreground expiry create/list/done/delete round-trips through port', async () => {
+  const { host } = makeHost({ decide: async () => '{"action":"answer","text":"不该走到这里"}' })
+  const items = new Map()
+  const port = {
+    upsert(input) {
+      const existing = [...items.values()].find((item) => item.name === input.name)
+      const item = {
+        id: existing?.id ?? 'exp-1',
+        ...input,
+        status: 'active',
+        lastDoneAt: null,
+      }
+      items.set(item.id, item)
+      return { item, updated: existing !== undefined }
+    },
+    list() {
+      return [...items.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+    },
+    complete(name) {
+      const item = [...items.values()].find((entry) => entry.name === name)
+      if (item === undefined) return null
+      item.dueDate = '2027-02-01'
+      return item
+    },
+    remove(name) {
+      const item = [...items.values()].find((entry) => entry.name === name)
+      if (item === undefined) return false
+      items.delete(item.id)
+      return true
+    },
+  }
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => '{"action":"answer","text":"不该走到这里"}',
+    expiry: port,
+    now: () => new Date('2026-12-29T03:00:00.000Z'),
+  })
+  const thread = host.stores.gateway.resolveThread({ channelId: CHANNEL, chatId: CHAT, rootMsgId: 'm_expiry' })
+  const send = (text) => foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: `inbox_${text}`, msgId: `m_${text}` },
+    },
+    text,
+  })
+  const created = await send('记录到期：房租 2027-01-01 每月 提前 5 天')
+  const listed = await send('查看到期事项')
+  const done = await send('已续房租')
+  const removed = await send('删除到期事项：房租')
+  const missing = await send('已续不存在')
+  host.close()
+  return created.action === 'reply'
+    && created.text.includes('已记录到期事项：房租（2027-01-01，每月，提前 5 天提醒）')
+    && listed.action === 'reply'
+    && listed.text.includes('到期事项：')
+    && listed.text.includes('房租（账单）— 2027-01-01，每月')
+    && done.action === 'reply'
+    && done.text.includes('已续期：房租，下次到期 2027-02-01')
+    && removed.action === 'reply'
+    && removed.text.includes('已删除到期事项：房租')
+    && missing.action === 'reply'
+    && missing.text.includes('没有找到到期事项「不存在」')
+})
 
 await check('SA: every bypass target yields exactly one target:<kind> reason', async () => {
   const { host } = makeHost({})

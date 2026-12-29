@@ -158,6 +158,33 @@ export interface TodoPort {
   listOlderThan(ownerId: string | null, days: number): TodoView[]
 }
 
+/** J11 到期事项视图（账单/订阅/证件/续费）；不依赖 reminder 包。 */
+export interface ExpiryView {
+  id: string
+  name: string
+  kind: 'bill' | 'subscription' | 'document' | 'renewal' | 'other'
+  dueDate: string
+  repeat: 'none' | 'monthly' | 'quarterly' | 'yearly'
+  leadDays: number
+  status: 'active' | 'done'
+  lastDoneAt: string | null
+}
+
+/** 前台能做的到期事项写入；端口缺失即能力不存在。 */
+export interface ExpiryPort {
+  upsert(input: {
+    name: string
+    dueDate: string
+    repeat: 'none' | 'monthly' | 'quarterly' | 'yearly'
+    leadDays: number
+    kind: 'bill' | 'subscription' | 'document' | 'renewal' | 'other'
+    threadId: string
+  }): { item: ExpiryView; updated: boolean }
+  list(limit?: number): ExpiryView[]
+  complete(name: string): ExpiryView | null
+  remove(name: string): boolean
+}
+
 /**
  * 前台用的预算视图（S-Q `finance.budget`）；金额是整数「分」，与 finance 端口结构一致。
  */
@@ -644,6 +671,8 @@ export interface OrchestratorForegroundOptions {
   reminders?: ReminderPort | null
   /** Slice BY (J5): 个人待办端口；缺失时前台不提供待办动作。 */
   todos?: TodoPort | null
+  /** J11: 到期事项端口；缺失时前台不提供到期事项动作。 */
+  expiry?: ExpiryPort | null
   /** Slice S-Q: 月度预算端口；缺失时前台不提供预算动作。 */
   budgets?: BudgetPort | null
   /** Slice S-V: 健康记录端口；缺失时前台不提供记饮水动作。 */
@@ -1008,6 +1037,7 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
   const quickAnswer = createQuickAnswer({ tasks, probe: options.probe ?? null, checks: options.checks ?? null })
   const reminders = options.reminders ?? null
   const todos = options.todos ?? null
+  const expiry = options.expiry ?? null
   const budgets = options.budgets ?? null
   const health = options.health ?? null
   const mailRules = options.mailRules ?? null
@@ -1303,6 +1333,81 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           threadId,
           note,
         }
+      }
+    }
+
+    if (match.kind === 'expiry-list') {
+      if (expiry === null) {
+        return { action: 'reply', text: '当前没有接入到期事项能力。', threadId, note }
+      }
+      const items = expiry.list(20)
+      if (items.length === 0) {
+        return { action: 'reply', text: '目前没有记录到期事项。', threadId, note }
+      }
+      const kindLabel: Record<ExpiryView['kind'], string> = {
+        bill: '账单', subscription: '订阅', document: '证件', renewal: '续费', other: '事项',
+      }
+      const repeatLabel: Record<ExpiryView['repeat'], string> = {
+        none: '一次性', monthly: '每月', quarterly: '每季度', yearly: '每年',
+      }
+      const lines = items.map((item, index) =>
+        `${index + 1}. ${item.name}（${kindLabel[item.kind]}）— ${item.dueDate}，${repeatLabel[item.repeat]}，提前 ${item.leadDays} 天提醒`)
+      return { action: 'reply', text: `到期事项：\n${lines.join('\n')}`, threadId, note }
+    }
+
+    if (match.kind === 'expiry-create') {
+      if (expiry === null) {
+        return { action: 'reply', text: '当前没有接入到期事项能力。', threadId, note }
+      }
+      try {
+        const { item, updated } = expiry.upsert({
+          name: match.name,
+          dueDate: match.dueDate,
+          repeat: match.repeat,
+          leadDays: match.leadDays,
+          kind: match.itemKind,
+          threadId,
+        })
+        const repeatLabel: Record<ExpiryView['repeat'], string> = {
+          none: '一次性', monthly: '每月', quarterly: '每季度', yearly: '每年',
+        }
+        const verb = updated ? '已更新' : '已记录'
+        return {
+          action: 'reply',
+          text: `${verb}到期事项：${item.name}（${item.dueDate}，${repeatLabel[item.repeat]}，提前 ${item.leadDays} 天提醒）。`,
+          threadId,
+          note,
+        }
+      } catch (error) {
+        logger?.warn?.(`expiry create failed: ${error instanceof Error ? error.message : String(error)}`)
+        return { action: 'reply', text: '到期事项没有保存成功，请检查名称和日期后重试。', threadId, note }
+      }
+    }
+
+    if (match.kind === 'expiry-done') {
+      if (expiry === null) {
+        return { action: 'reply', text: '当前没有接入到期事项能力。', threadId, note }
+      }
+      const item = expiry.complete(match.query)
+      if (item === null) {
+        return { action: 'reply', text: `没有找到到期事项「${match.query}」。`, threadId, note }
+      }
+      const text = item.status === 'done'
+        ? `已完成到期事项：${item.name}。`
+        : `已续期：${item.name}，下次到期 ${item.dueDate}。`
+      return { action: 'reply', text, threadId, note }
+    }
+
+    if (match.kind === 'expiry-delete') {
+      if (expiry === null) {
+        return { action: 'reply', text: '当前没有接入到期事项能力。', threadId, note }
+      }
+      const removed = expiry.remove(match.query)
+      return {
+        action: 'reply',
+        text: removed ? `已删除到期事项：${match.query}。` : `没有找到到期事项「${match.query}」。`,
+        threadId,
+        note,
       }
     }
 

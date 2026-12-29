@@ -242,7 +242,7 @@ scope + kind + title 查同槽 active 记录：唯一命中走 `POST /v1/revise`
 | `task_summary` | project | ❌ | ✅ | E4 only | 幂等 `task_id`；不经 `mem_*` |
 | `environment` | project | 摘要* | ✅ | ✅** | agent-rag 已扩展此 kind（**A.4 甲**）；local 回退仍落 `memory_facts` |
 | `relationship` | user | ✅ | ✅ | ❌ | agent-rag `kind`；`profile.relationships[]` 为结构化字段 |
-| `commitment` | user | ✅ | ✅ | ❌ | 与 J11 将来联动 |
+| `commitment` | user | ✅ | ✅ | ❌ | 已与 J11 联动（validTo + 到期提醒） |
 
 新增 kind：**只扩注册表 + 策略行**，不新增存储介质。
 
@@ -504,7 +504,7 @@ agent-rag OpenAPI/字段映射表（含 `environment` 扩展项）；G5 confirm 
 | `preference` | `memory_facts` / agent-rag | ✅ | **目标拒** | E1/E2/G5 |
 | `profile` | report_session | ✅ | ❌ | 会话报告 |
 | `relationship` | report_session.facts | ✅ | ❌ | 会话报告 |
-| `commitment` | report_session / 显式 | ✅ | ❌ | E1；**J11 待联动** |
+| `commitment` | report_session / 显式 | ✅ | ❌ | E1；J11 已联动 |
 | `convention` | 提案 / report items / `mem_*` | ✅ | ✅（2026-12-28） | G5 confirm、report、`mem_remember`/`mem_propose` |
 | `decision` | report items / `mem_*` | 摘要 | ✅（2026-12-28） | report / `mem_remember`/`mem_propose` |
 | `recipe` / `issue` / `note` | report items | 可选 | report | E4 items |
