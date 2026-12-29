@@ -114,6 +114,7 @@ const SUITES = [
   { name: 'document-extract', file: 'scripts/verify-document-extract.mjs', ci: true },
   { name: 'drills', file: 'scripts/verify-drills.mjs', ci: true },
   { name: 'backup', file: 'scripts/verify-backup.mjs', ci: true },
+  { name: 'memory-transfer', file: 'scripts/verify-memory-transfer.mjs', ci: true },
   { name: 'doctor', file: 'scripts/verify-doctor.mjs', ci: true },
   { name: 'release-info', file: 'scripts/verify-release-info.mjs', ci: true },
   { name: 'wfxm-config', file: 'scripts/verify-wfxm-config.mjs', ci: true },

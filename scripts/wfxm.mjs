@@ -31,6 +31,7 @@ const commands = {
   logs: ['service.mjs', 'logs'],
   service: ['service.mjs'],
   backup: ['backup.mjs'],
+  memory: ['memory.mjs'],
   upgrade: ['upgrade.mjs'],
   update: ['update.mjs'],
   'restore-drill': ['restore-drill.mjs'],
@@ -58,6 +59,7 @@ commands:
   pair status    list actors and masked bindings
   pair code      mint a one-time /bind code
   backup         create an online consistent backup
+  memory         export|import|verify agent-rag memory JSONL (version chain)
   upgrade        preflight; --apply runs stop/backup/doctor/start/health (rollback on failure)
   update         installed Release: check (exit 10 = available), --yes to switch versions
   restore-drill  restore a backup into an isolated directory and validate
