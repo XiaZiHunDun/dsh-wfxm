@@ -241,10 +241,34 @@ export function createAgentRagRecordStateProbe(
   }
 }
 
+export type ProjectIdResolver = (projectId: string) => Promise<string> | string
+
 export function createAgentRagProvider(
   config: AgentRagMemoryConfig,
   fetchImpl: typeof fetch = fetch,
+  options: { resolveProjectId?: ProjectIdResolver } = {},
 ): MemoryProvider {
+  const projectIdCache = new Map<string, Promise<string>>()
+  /**
+   * docs/15 §17.13: agent-rag identifies projects by its own `prj_` id, while
+   * dsh callers pass the dsh project UUID. Resolve once (cache) and fall back
+   * to the original id when the registry lookup fails, so memory stays usable.
+   */
+  async function mapProjectId(projectId: string | null | undefined): Promise<string | null | undefined> {
+    if (projectId === null || projectId === undefined || projectId === '') return projectId
+    if (options.resolveProjectId === undefined) return projectId
+    let pending = projectIdCache.get(projectId)
+    if (pending === undefined) {
+      pending = Promise.resolve()
+        .then(() => options.resolveProjectId!(projectId))
+        .then(
+          (resolved) => resolved.trim() === '' ? projectId : resolved.trim(),
+          () => projectId,
+        )
+      projectIdCache.set(projectId, pending)
+    }
+    return pending
+  }
   async function call(
     path: string,
     body: Record<string, unknown>,
@@ -292,13 +316,14 @@ export function createAgentRagProvider(
 
     async context(input = {}): Promise<MemoryContextBlock> {
       try {
+        const projectId = await mapProjectId(input.projectId)
         const excludeRecordIds = (input.omitRecordIds ?? [])
           .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
         const payload = await call('/v1/context', {
           ...input.goal === undefined || input.goal.trim() === '' ? {} : { goal: input.goal },
-          ...input.projectId === null || input.projectId === undefined
+          ...projectId === null || projectId === undefined
             ? {}
-            : { projectId: input.projectId },
+            : { projectId },
           maxChars: input.maxChars ?? config.maxChars,
           ...excludeRecordIds.length === 0 ? {} : { excludeRecordIds },
         })
@@ -322,11 +347,12 @@ export function createAgentRagProvider(
     },
 
     async recall(input: MemoryRecallInput): Promise<MemoryHit[]> {
+      const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/recall', {
         text: input.text,
-        ...input.projectId === null || input.projectId === undefined
+        ...projectId === null || projectId === undefined
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         ...input.limit === undefined ? {} : { limit: input.limit },
       })
       return hitsOf(payload.hits)
@@ -336,10 +362,11 @@ export function createAgentRagProvider(
       const limits: Record<string, number> = {}
       if (input.maxChars !== undefined) limits.maxChars = input.maxChars
       if (input.maxRecords !== undefined) limits.maxRecords = input.maxRecords
+      const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/assemble/butler', {
-        ...input.projectId === null || input.projectId === undefined || input.projectId === ''
+        ...projectId === null || projectId === undefined || projectId === ''
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         query: input.query,
         ...Object.keys(limits).length === 0 ? {} : { limits },
       })
@@ -362,9 +389,10 @@ export function createAgentRagProvider(
 
     async remember(input: MemoryRememberInput): Promise<MemoryRememberResult> {
       const explicitSupersedes = input.supersedes ?? []
+      const projectId = await mapProjectId(input.projectId)
       const projectScope = input.scope === 'project'
-        && input.projectId !== null
-        && input.projectId !== undefined
+        && projectId !== null
+        && projectId !== undefined
       let slotIds: string[] = []
       if (explicitSupersedes.length === 0) {
         // docs/36 §3.5: one active record per slot. Recall the scope without a
@@ -373,7 +401,7 @@ export function createAgentRagProvider(
         try {
           const payload = await call('/v1/recall', {
             text: '',
-            ...projectScope ? { projectId: input.projectId } : {},
+            ...projectScope ? { projectId } : {},
             kinds: [input.kind],
             limit: 50,
           })
@@ -391,7 +419,7 @@ export function createAgentRagProvider(
       if (explicitSupersedes.length === 0 && slotIds.length === 1) {
         const payload = await call('/v1/revise', {
           id: slotIds[0],
-          ...projectScope ? { projectId: input.projectId } : {},
+          ...projectScope ? { projectId } : {},
           patch: {
             text: input.text,
             ...input.facts === undefined ? {} : { facts: input.facts },
@@ -413,9 +441,9 @@ export function createAgentRagProvider(
       ]
       const payload = await call('/v1/remember', {
         scope: input.scope,
-        ...input.projectId === null || input.projectId === undefined
+        ...projectId === null || projectId === undefined
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         kind: input.kind,
         title: input.title,
         text: input.text,
@@ -475,8 +503,9 @@ export function createAgentRagProvider(
 
     async listForgotten(input: MemoryForgottenInput = {}): Promise<MemoryForgottenResult> {
       const params: Record<string, string> = {}
-      if (input.projectId !== null && input.projectId !== undefined && input.projectId !== '') {
-        params.projectId = input.projectId
+      const projectId = await mapProjectId(input.projectId)
+      if (projectId !== null && projectId !== undefined && projectId !== '') {
+        params.projectId = projectId
       }
       if (input.limit !== undefined) params.limit = String(input.limit)
       const payload = await callGet('/v1/forgotten', params)
@@ -488,11 +517,12 @@ export function createAgentRagProvider(
       if (input.ids.length === 0) {
         return { supported: true, restored: [], reason: 'no record ids' }
       }
+      const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/restore', {
         ids: input.ids,
-        ...input.projectId === null || input.projectId === undefined
+        ...projectId === null || projectId === undefined
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         ...input.now === undefined ? {} : { now: input.now },
       })
       const restored = stringListOf(payload.restored)
@@ -500,10 +530,11 @@ export function createAgentRagProvider(
     },
 
     async expire(input: MemoryExpireInput = {}): Promise<MemoryExpireResult> {
+      const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/expire', {
-        ...input.projectId === null || input.projectId === undefined
+        ...projectId === null || projectId === undefined
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         ...input.ttlDays === undefined ? {} : { ttlDays: input.ttlDays },
         ...input.now === undefined ? {} : { now: input.now },
       })
@@ -512,10 +543,11 @@ export function createAgentRagProvider(
     },
 
     async compact(input: MemoryCompactInput = {}): Promise<MemoryCompactResult> {
+      const projectId = await mapProjectId(input.projectId)
       const payload = await call('/v1/compact', {
-        ...input.projectId === null || input.projectId === undefined
+        ...projectId === null || projectId === undefined
           ? {}
-          : { projectId: input.projectId },
+          : { projectId },
         ...input.maxChars === undefined ? {} : { maxChars: input.maxChars },
         ...input.apply === undefined ? {} : { apply: input.apply },
       })
@@ -547,11 +579,12 @@ export function createAgentRagProvider(
       }
       if (id === undefined && source === undefined) {
         // Scope wipe keeps the configured owner; projectId is optional.
+        const projectId = await mapProjectId(input.projectId)
         const payload = await call('/v1/forget', {
           confirm: true,
-          ...input.projectId === null || input.projectId === undefined
+          ...projectId === null || projectId === undefined
             ? {}
-            : { projectId: input.projectId },
+            : { projectId },
         })
         const deleted = typeof payload.deleted === 'number' ? payload.deleted : 0
         return { supported: true, deleted, reason: `deleted ${deleted} record(s) in scope` }

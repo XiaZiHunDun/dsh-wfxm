@@ -11,6 +11,7 @@ import {
   checkFacts,
   createAgentRagProvider,
   createLocalMemoryProvider,
+  createMemoryProvider,
   createMemoryReadPort,
   createMemoryStore,
   createPathProbe,
@@ -2419,6 +2420,58 @@ await check('plugin context skips records already injected by the executor', asy
     && contexts[0].name === 'dsh-wfxm:memory'
     && text.includes('remaining-fact')
     && !text.includes('injected-fact')
+})
+
+await check('agent-rag provider maps dsh project UUID to agent-rag prj_ id via /v1/projects/resolve', async () => {
+  const mapDb = join(dir, 'project-map.sqlite')
+  const mapStore = createMemoryStore(mapDb)
+  const project = mapStore.upsertProject({
+    name: 'dsh-wfxm-map',
+    rootPath: '/home/ailearn/projects/dsh-wfxm',
+  })
+  const calls = []
+  const fakeFetch = async (url, init) => {
+    const body = init?.body === undefined ? {} : JSON.parse(String(init.body))
+    calls.push({ url: String(url), body })
+    if (String(url).endsWith('/v1/projects/resolve')) {
+      return new Response(JSON.stringify({ project: { projectId: 'prj_canonical' } }), { status: 200 })
+    }
+    if (String(url).endsWith('/v1/recall')) {
+      return new Response(JSON.stringify({ hits: [] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ record: { id: 'mapped-1' } }), { status: 200 })
+  }
+  const provider = createMemoryProvider({
+    store: mapStore,
+    env: {
+      DSH_WFXM_MEMORY_PROVIDER: 'agent-rag',
+      DSH_WFXM_AGENT_RAG_URL: 'http://rag.local',
+      DSH_WFXM_AGENT_RAG_TOKEN: 'tok',
+      DSH_WFXM_AGENT_RAG_OWNER: 'owner-1',
+    },
+    fetchImpl: fakeFetch,
+  })
+  const hits = await provider.recall({ text: 'x', projectId: project.id })
+  const stored = await provider.remember({
+    scope: 'project',
+    projectId: project.id,
+    kind: 'convention',
+    title: '仓库根目录',
+    text: 'root is /x',
+  })
+  const resolveCalls = calls.filter((item) => item.url.endsWith('/v1/projects/resolve'))
+  const recallCalls = calls.filter((item) => item.url.endsWith('/v1/recall'))
+  const rememberCalls = calls.filter((item) => item.url.endsWith('/v1/remember'))
+  const ok = Array.isArray(hits)
+    && stored.recordId === 'mapped-1'
+    && resolveCalls.length === 1
+    && resolveCalls[0].body.localPath === '/home/ailearn/projects/dsh-wfxm'
+    && recallCalls.length >= 2
+    && recallCalls.every((item) => item.body.projectId === 'prj_canonical')
+    && rememberCalls.length === 1
+    && rememberCalls[0].body.projectId === 'prj_canonical'
+  mapStore.close()
+  return ok
 })
 
 store.close()

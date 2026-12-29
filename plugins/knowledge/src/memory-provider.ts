@@ -703,5 +703,34 @@ export function createMemoryProvider(options: CreateMemoryProviderOptions): Memo
   if (config.agentRag === null) {
     throw new Error('agent-rag provider config is missing')
   }
-  return createAgentRagProvider(config.agentRag, options.fetchImpl)
+  const agentRag = config.agentRag
+  const fetchImpl = options.fetchImpl ?? fetch
+  const resolveProjectId = async (projectId: string): Promise<string> => {
+    const project = options.store.getProject(projectId)
+    if (project === null) return projectId
+    try {
+      const response = await fetchImpl(`${agentRag.url}/v1/projects/resolve`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${agentRag.token}`,
+        },
+        body: JSON.stringify({
+          ownerId: agentRag.owner,
+          localPath: project.rootPath,
+          name: project.name,
+        }),
+        signal: AbortSignal.timeout(agentRag.timeoutMs),
+      })
+      if (!response.ok) return projectId
+      const payload = (await response.json()) as {
+        project?: { projectId?: unknown }
+      }
+      const resolved = payload.project?.projectId
+      return typeof resolved === 'string' && resolved !== '' ? resolved : projectId
+    } catch {
+      return projectId
+    }
+  }
+  return createAgentRagProvider(agentRag, fetchImpl, { resolveProjectId })
 }
