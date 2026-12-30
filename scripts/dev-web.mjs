@@ -191,6 +191,9 @@ if (grants.list({ actorId: ownerActorId }).length === 0) {
 }
 
 let msgSeq = 0
+// Restart-safe ids: a restarted harness must not reuse `web-msg-1` or the
+// gateway inbox dedupe treats every new message as a duplicate (docs/16 §12.355).
+const msgRunTag = `${Date.now().toString(36)}-${process.pid}`
 
 async function readBody(request) {
   const chunks = []
@@ -225,7 +228,9 @@ async function send(text, replyToMsgId) {
   msgSeq += 1
   const message = {
     channelId: CHANNEL,
-    msgId: replyToMsgId === null ? `web-msg-${msgSeq}` : `web-reply-${msgSeq}`,
+    msgId: replyToMsgId === null
+      ? `web-msg-${msgRunTag}-${msgSeq}`
+      : `web-reply-${msgRunTag}-${msgSeq}`,
     externalUserId: EXTERNAL_USER,
     kind: 'message',
     content: { text },

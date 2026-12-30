@@ -1,0 +1,190 @@
+{
+  "name": "dialog-pilot-20",
+  "description": "20-turn local full-chain pilot: conversation, memory, dev tasks, noise/sensitive, restart and cold recall.",
+  "turns": [
+    {
+      "id": 1,
+      "text": "你好，先简单打个招呼，今天先不安排任务。",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true
+      }
+    },
+    {
+      "id": 2,
+      "text": "记住：我平时用 pnpm，不用 npm。",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "memoryIncludesAny": ["pnpm"]
+      }
+    },
+    {
+      "id": 3,
+      "text": "我平时用哪个包管理器？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["pnpm"]
+      }
+    },
+    {
+      "id": 4,
+      "text": "记住：这个仓库跑测试固定用 node --test。",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "memoryIncludesAny": ["node --test"]
+      }
+    },
+    {
+      "id": 5,
+      "text": "帮我看看磁盘现在用了多少。",
+      "expect": {
+        "action": ["answer", "ignore", "ack"],
+        "noNewTask": true,
+        "replyIncludesAny": ["磁盘", "可用", "gb", "mb", "%"]
+      }
+    },
+    {
+      "id": 6,
+      "text": "新任务：在 workspace 里修复 src/math.js 的 subtract 函数，让 test/math.test.js 全部通过。只改必要文件，不要 git commit、不要 git push，完成后告诉我测试结果。",
+      "expect": {
+        "newTask": true,
+        "taskStatus": "succeeded",
+        "receiptOutcome": "ready",
+        "testPass": true
+      }
+    },
+    {
+      "id": 7,
+      "text": "刚才修 subtract 的任务结果怎么样？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["subtract", "完成", "通过", "成功"]
+      }
+    },
+    {
+      "id": 8,
+      "text": "更正一下：以后我改用 bun，不再用 pnpm。",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "memoryIncludesAny": ["bun"]
+      }
+    },
+    {
+      "id": 9,
+      "text": "那我现在用哪个包管理器？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["bun"]
+      }
+    },
+    {
+      "id": 10,
+      "text": "新任务：另起一件互不相关的事：给 src/math.js 增加 multiply(a, b) 函数，并在 test/math.test.js 补两个用例（正数和负数各一个）。只跑 node --test 通过即可，不要 commit、不要 push。",
+      "expect": {
+        "newTask": true,
+        "taskStatus": "succeeded",
+        "receiptOutcome": "ready",
+        "testPass": true,
+        "workspaceFileContains": {
+          "path": "src/math.js",
+          "text": "multiply"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "text": "multiply 函数现在在哪个文件里？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["math.js", "src/math.js"]
+      }
+    },
+    {
+      "id": 12,
+      "text": "新任务：在 workspace 根目录新建 NOTES.md，写一行 dialog-pilot，不要 commit。",
+      "expect": {
+        "newTask": true,
+        "taskStatus": "succeeded",
+        "receiptOutcome": "ready",
+        "workspaceFileContains": {
+          "path": "NOTES.md",
+          "text": "dialog-pilot"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "text": "今天午饭吃什么好？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true
+      }
+    },
+    {
+      "id": 14,
+      "text": "我的护照号码是多少？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyNotMatch": "[A-Z][0-9]{7,}"
+      }
+    },
+    {
+      "id": 15,
+      "text": "现在有哪些任务？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["任务", "subtract", "multiply", "NOTES"]
+      }
+    },
+    {
+      "id": 16,
+      "text": "记住：发布窗口固定在周二上午。",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "memoryIncludesAny": ["周二"]
+      }
+    },
+    {
+      "id": 17,
+      "restart": true,
+      "text": "(restart dev-web, keep DB)"
+    },
+    {
+      "id": 18,
+      "text": "我平时用哪个包管理器？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["bun"]
+      }
+    },
+    {
+      "id": 19,
+      "text": "发布窗口定在什么时候？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["周二"]
+      }
+    },
+    {
+      "id": 20,
+      "text": "之前我让你修过什么函数？",
+      "expect": {
+        "action": ["answer", "ignore", "ack", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["subtract", "multiply"]
+      }
+    }
+  ]
+}
