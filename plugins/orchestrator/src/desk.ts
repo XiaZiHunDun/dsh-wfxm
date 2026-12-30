@@ -1621,9 +1621,10 @@ export function matchDeskAction(text: string, now: Date): DeskMatch | null {
   if (reminder !== undefined) return reminder
   const water = matchHealthWater(trimmed, wall)
   if (water !== null) return water
-  // F27 (docs/35 persona-sim): explicit "记住…" with a time phrase like
-  // "周五下午别给我安排…" is a standing memory rule, not a todo item. If it did
-  // not match a reminder above, let it fall through to the model / memory path.
-  if (remember) return null
+  // F27 / F33: explicit "记住…" with a time phrase like "周五下午别给我安排…"
+  // is a standing memory rule, not a todo or a task. Commitment and reminder
+  // rules above take precedence; everything left still goes to S1 memory write
+  // instead of falling through to the model (which may wrongly create a task).
+  if (remember) return { kind: 'memory-explicit-remember', text: trimmed }
   return matchTodo(trimmed, wall)
 }

@@ -70,6 +70,7 @@ const MULTI_CLAUSE = /[，,。；;]|然后|顺便|再帮我/
 interface TaskLookup {
   listTaskThreads(input: { threadId: string; liveOnly?: boolean }): { taskId: string }[]
   getTask(taskId: string): { taskRef: string | null; status: string; intent: string } | null
+  listReceipts?(taskId: string): { outcome?: string; summary: string }[]
 }
 
 function clip(text: string, max: number): string {
@@ -111,7 +112,9 @@ function parseUnit(text: string): string | null {
 }
 
 export function parseQuickRequest(text: string): QuickRequest | null {
-  const trimmed = text.trim()
+  // F31: a single trailing sentence stop (。 / . / ! / ?) is normal natural
+  // language, not a second clause; strip it before the multi-clause gate.
+  const trimmed = text.trim().replace(/[。.!！?？]+$/u, '')
   if (trimmed === '' || trimmed.length > MAX_LENGTH) return null
   if (ACTION_WORDS.test(trimmed)) return null
   if (MULTI_CLAUSE.test(trimmed)) return null
@@ -146,13 +149,51 @@ export function formatResources(snapshot: ResourceSnapshot): string | null {
   return parts.join(' · ')
 }
 
+const TERMINAL_TASK_STATUSES: readonly string[] = ['succeeded', 'needs_review', 'failed', 'cancelled']
+const TERMINAL_RECEIPT_OUTCOMES: readonly string[] = ['ready', 'needs_review', 'failed', 'dropped']
+const TASK_STATUS_LABEL: Record<string, string> = {
+  succeeded: '已完成',
+  needs_review: '待复核',
+  failed: '失败',
+  cancelled: '已取消',
+}
+const RECEIPT_OUTCOME_LABEL: Record<string, string> = {
+  ready: '已完成',
+  needs_review: '待复核',
+  failed: '失败',
+  dropped: '已取消',
+}
+
+/** F32: when no task is live, surface the latest terminal receipt in this thread. */
+function formatRecentTerminalTask(tasks: TaskLookup, threadId: string): string | null {
+  if (tasks.listReceipts === undefined) return null
+  const bindings = tasks.listTaskThreads({ threadId })
+  for (let index = bindings.length - 1; index >= 0; index -= 1) {
+    const taskId = bindings[index]!.taskId
+    const task = tasks.getTask(taskId)
+    if (task === null || !TERMINAL_TASK_STATUSES.includes(task.status)) continue
+    const receipts = tasks.listReceipts(taskId)
+    const receipt = [...receipts].reverse().find((item) => (
+      item.outcome !== undefined && TERMINAL_RECEIPT_OUTCOMES.includes(item.outcome)
+    )) ?? null
+    if (receipt === null) continue
+    const statusLabel = TASK_STATUS_LABEL[task.status] ?? task.status
+    const outcomeLabel = RECEIPT_OUTCOME_LABEL[receipt.outcome ?? ''] ?? receipt.outcome ?? ''
+    return [
+      `当前没有进行中的任务。最近任务 ${task.taskRef ?? '-'}（${statusLabel}）：${clip(task.intent, 40)}`,
+      `回执（${outcomeLabel}）：${clip(receipt.summary, 160)}`,
+    ].join('\n')
+  }
+  return null
+}
+
 export function formatTasks(tasks: TaskLookup, threadId: string): string {
   const live = tasks.listTaskThreads({ threadId, liveOnly: true })
     .map((binding) => tasks.getTask(binding.taskId))
     .filter((task): task is { taskRef: string | null; status: string; intent: string } => (
       task !== null && LIVE_STATUSES.includes(task.status)
     ))
-  if (live.length === 0) return '当前没有进行中的任务。'
+  if (live.length === 0) return formatRecentTerminalTask(tasks, threadId) ?? '当前没有进行中的任务。'
   const lines = live.map((task) => `${task.taskRef ?? '-'} · ${task.status} · ${clip(task.intent, 40)}`)
   return [`进行中 ${live.length} 个：`, ...lines].join('\n')
 }

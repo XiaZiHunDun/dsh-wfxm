@@ -311,17 +311,22 @@ await check('L2-M6: 闲聊 → ignore，不派单', async () => {
   }, { decided: counter.decided })
 })
 
-await check('L2-M7: F27 显式记住含时间词 → accept 任务，不是待办', async () => {
+await check('L2-M7: F27/F33 显式记住含时间词 → S1 记忆直写，不建任务/待办', async () => {
   const { foreground, calls, counter, todos } = makeForeground({
-    decide: '{"action":"accept","intent":"记住：周五下午别给我安排会议"}',
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+    memoryExplicitCapture: memoryExplicitCaptureStub(),
   })
   const outcome = await foreground(baseInput({
     text: '记住：周五下午别给我安排会议。',
   }))
   return assertL2RoutingTurn(outcome, calls, {
-    action: 'task-created',
-    submitCount: 1,
-    decided: 1,
+    action: 'reply',
+    note: 'desk:memory-explicit-remember',
+    textIncludes: '记下',
+    submitCount: 0,
+    decided: 0,
   }, { decided: counter.decided })
     && outcome.note !== 'desk:todo-add'
     && todos.countOpen() === 0

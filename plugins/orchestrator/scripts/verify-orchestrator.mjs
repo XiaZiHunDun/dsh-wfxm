@@ -656,6 +656,29 @@ await check('SC: the composite stamp names every block and its version', () => {
 
 const SNAPSHOT = { diskUsedPct: 42, memAvailablePct: 61, load1: 0.42, cpuCores: 8 }
 
+await check('F31: a single sentence ending with 。 still hits the resource probe', async () => {
+  let decided = 0
+  const { host, transport, calls } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"accept","intent":"查看磁盘","risk":"R0"}'
+    },
+    probe: async () => SNAPSHOT,
+  })
+  await pair(host)
+  const { result } = await say(host, '帮我看看磁盘现在用了多少。')
+  const tasks = host.stores.tasks.listTasks()
+  await host.pump()
+  const outbound = transport.sent.map((item) => item.payload.text)
+  host.close()
+  return result.foreground?.action === 'reply'
+    && result.foreground.note === 'quick-answer:resources'
+    && outbound.some((text) => text.includes('磁盘已用 42%'))
+    && decided === 0
+    && tasks.length === 0
+    && calls.length === 0
+})
+
 await check('a read-only resource question is answered by the probe, not the model', async () => {
   let decided = 0
   const { host, transport, calls } = makeHost({
@@ -825,6 +848,54 @@ await check('a progress question is answered from ⑤ without a decision run', a
     && outcome.note === 'quick-answer:tasks'
     && decided === 0
     && transport.sent.length === 0
+})
+
+await check('F32: a completed task result question returns its latest terminal receipt', async () => {
+  const { host, transport } = makeHost({
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+  })
+  await pair(host)
+  const thread = host.stores.gateway.resolveThread({
+    channelId: 'feishu',
+    chatId: 'chat-f32',
+    rootMsgId: 'root-f32',
+  })
+  const task = host.stores.tasks.createTask({ intent: '修复 subtract 函数', riskLevel: 'R1' })
+  host.stores.tasks.bindThread({
+    taskId: task.id,
+    threadId: thread.id,
+    relation: 'default_owner',
+  })
+  const claimed = host.stores.tasks.claimTask({ owner: 'w-test', leaseMs: 60_000 })
+  host.stores.tasks.transition(claimed.id, {
+    to: 'succeeded',
+    summary: 'subtract 已修复，测试通过。',
+  })
+  host.stores.tasks.releaseThread({ taskId: claimed.id, reason: 'handback' })
+  const foreground = createOrchestratorForeground({
+    tasks: host.stores.tasks,
+    decide: async () => {
+      throw new Error('不该走到模型')
+    },
+  })
+  const outcome = await foreground({
+    result: {
+      target: { kind: 'orchestrator' },
+      duplicate: false,
+      thread,
+      project: null,
+      inbox: { id: 'inbox_f32', msgId: 'm_f32' },
+    },
+    text: '刚才修 subtract 的任务结果怎么样？',
+  })
+  host.close()
+  return outcome.action === 'reply'
+    && outcome.note === 'quick-answer:tasks'
+    && outcome.text.includes('最近任务')
+    && outcome.text.includes('subtract')
+    && outcome.text.includes('测试通过')
 })
 
 await check('O1: /expert dsh is stripped before the decision and stored on the task', async () => {
@@ -4985,7 +5056,7 @@ await check('desk: remember/reject proposal id parses before generic remember gu
     && confirmShort?.kind === 'memory-proposal-confirm'
     && reject?.kind === 'memory-proposal-reject'
     && reject.proposalId === proposalId
-    && notUuid === null
+    && notUuid?.kind === 'memory-explicit-remember'
 })
 
 await check('desk: explicit remember without concrete time is memory-explicit-remember', () => {
@@ -4994,7 +5065,7 @@ await check('desk: explicit remember without concrete time is memory-explicit-re
   const withTime = matchDeskAction('记住：周五下午别给我安排会议', at)
   return hit?.kind === 'memory-explicit-remember'
     && hit.text.includes('pnpm')
-    && withTime === null
+    && withTime?.kind === 'memory-explicit-remember'
 })
 
 await check('desk: explicit commitment with deadline is memory-commitment with validTo + J11 remindAt', () => {
@@ -5010,7 +5081,7 @@ await check('desk: explicit commitment with deadline is memory-commitment with v
     && clock.text === '提交报销'
     && clock.validTo === '2026-12-17T07:00:00.000Z'
     && clock.remindAt === '2026-12-17T07:00:00.000Z'
-    && noMarker === null
+    && noMarker?.kind === 'memory-explicit-remember'
 })
 
 await check('desk: memory proposal confirm resolves through the port without a task', async () => {
@@ -5931,9 +6002,16 @@ await check('SY: a weekly「记住…提醒」still reaches the reminder rule', 
     && weekly.repeat === 'weekly'
 })
 
-await check('F27:「记住：周五下午别给我安排…」is a memory rule, not robbed by todo-add', () => {
+await check('F27/F33:「记住：周五下午别给我安排…」is an S1 memory rule, not a todo or task', () => {
   const at = new Date('2026-12-16T02:00:00.000Z')
-  return matchDeskAction('记住：周五下午别给我安排需要深度思考的活，留着处理杂事', at) === null
+  const match = matchDeskAction('记住：周五下午别给我安排需要深度思考的活，留着处理杂事', at)
+  return match?.kind === 'memory-explicit-remember'
+})
+
+await check('F33:「记住：发布窗口固定在周二上午。」stays in S1 memory, never model/task', () => {
+  const at = new Date('2026-12-30T02:00:00.000Z')
+  const match = matchDeskAction('记住：发布窗口固定在周二上午。', at)
+  return match?.kind === 'memory-explicit-remember'
 })
 
 await check('SW: explicit remember is S1 desk write, not todo or task', async () => {

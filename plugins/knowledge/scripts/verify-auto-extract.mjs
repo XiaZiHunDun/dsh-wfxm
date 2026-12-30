@@ -139,6 +139,23 @@ try {
       && moved.action === 'superseded'
   })
 
+  await check('F34: correction with a colon separator stores no leading colon', async () => {
+    const colonStore = createMemoryStore(join(dir, 'm3-colon.sqlite'))
+    try {
+      const out = await captureMemoryFromTurn(
+        colonStore,
+        { text: '更正一下：以后我改用 bun，不再用 pnpm。', projectId: null },
+      )
+      const facts = colonStore.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })
+      return out.action === 'written'
+        && facts.length === 1
+        && facts[0].value.startsWith('以后我改用 bun')
+        && !facts[0].value.startsWith('：')
+    } finally {
+      colonStore.close()
+    }
+  })
+
   await check('user correction supersedes previous live fact without deleting it', async () => {
     const out = await captureMemoryFromTurn(store, { text: '别用 pnpm 了，改用 bun', projectId: null })
     const live = store.liveFacts({ scope: 'global', subject: 'owner', predicate: 'package_manager' })

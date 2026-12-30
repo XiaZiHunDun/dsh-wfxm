@@ -110,7 +110,7 @@ const RULES: readonly RuleSpec[] = [
   {
     tier: 'direct',
     kind: 'preference',
-    pattern: /^(?:不对|不是|错了|改一下|更正一下)[，,\s]*(?:我其实|现在|改成|改用|换成|应该用|要用)?(.+)$/,
+    pattern: /^(?:不对|不是|错了|改一下|更正一下)[：:，,\s]*(?:我其实|现在|改成|改用|换成|应该用|要用)?(.+)$/,
     subject: 'owner',
     predicate: 'correction',
     reason: 'user-correction',
