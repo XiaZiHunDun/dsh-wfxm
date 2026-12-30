@@ -1004,6 +1004,20 @@ await check('F10: 退出码 0 与 0 failed 不误报，仍是 succeeded', () =>
   && !(store.listReceipts(commandFailZero.id)[0]?.summary ?? '').includes('目标未达成')
   && !(store.listReceipts(commandFailZero.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
 
+const goalRecovered = makeTask({ intent: '按 TDD 修复并通过测试' })
+const goalRecoveredReport = await makeWorker({ STUB_MODE: 'goal-miss-recovered' }).runOnce()
+await check('F40: TDD 摘要里修复前的 exit code 1 不被当成终态失败', () =>
+  goalRecoveredReport.outcome === 'succeeded'
+  && store.getTask(goalRecovered.id).status === 'succeeded'
+  && !(store.listReceipts(goalRecovered.id)[0]?.summary ?? '').includes('目标未达成'))
+
+const deleteRecovered = makeTask({ intent: '删除文件并验证不存在' })
+const deleteRecoveredReport = await makeWorker({ STUB_MODE: 'delete-recovered' }).runOnce()
+await check('F41: 删除任务摘要里的 No such file 验证输出不误判失败', () =>
+  deleteRecoveredReport.outcome === 'succeeded'
+  && store.getTask(deleteRecovered.id).status === 'succeeded'
+  && !(store.listReceipts(deleteRecovered.id)[0]?.summary ?? '').includes('目标未达成'))
+
 // 模型可以既不复述退出码、又把任务说成完成：ok=false 的工具结果必须自己说话。
 const toolFailure = makeTask({ intent: '跑测试并报告结果' })
 const toolFailureReport = await makeWorker({ STUB_MODE: 'tool-failure' }).runOnce()

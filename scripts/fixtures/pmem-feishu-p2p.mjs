@@ -14,12 +14,12 @@
  * Defaults: project A `dsh-wfxm`, expected root `/home/ailearn/projects/dsh-wfxm`,
  * cross-project probe names agent-rag port; leak check for `8787`.
  */
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { sendLarkText } from '../lib/live-lark.mjs'
 import {
   buildPmemFeishuSteps,
   decideAgentRagSlotWrite,
@@ -31,7 +31,6 @@ import {
   PMEM_PROJECT_SENTINEL_PORT,
   PMEM_PROPOSAL_CHAIN_SENTINEL,
 } from '../lib/pmem-feishu-p2p.mjs'
-import { parseSendOutput } from '../l3-live-lib.mjs'
 
 const fixtureRoot = dirname(fileURLToPath(import.meta.url))
 
@@ -307,10 +306,7 @@ async function waitFor(read, timeout) {
 }
 
 function send(text) {
-  const stdout = execFileSync('lark-cli', [
-    'im', '+messages-send', '--as', 'user', '--chat-id', chatId, '--text', text, '--format', 'json',
-  ], { encoding: 'utf8', timeout: 45_000, env: { ...env, LD_LIBRARY_PATH: undefined } })
-  return parseSendOutput(stdout)
+  return sendLarkText({ chatId, text, env })
 }
 
 const db = new DatabaseSync(dbPath, { readOnly: true })

@@ -42,14 +42,13 @@
  * excluded by the operator. They stay covered by the offline suites.
  */
 
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
+import { sendLarkText } from './lib/live-lark.mjs'
 import {
   evaluateCase,
-  parseSendOutput,
   selectCases,
   SETTLED_TASK_STATUSES,
 } from './l3-live-lib.mjs'
@@ -192,21 +191,7 @@ async function waitIdle() {
 
 /** Send one sentence as the owner and return its `om_…` message id. */
 function send(text) {
-  try {
-    const stdout = execFileSync('lark-cli', [
-      'im', '+messages-send',
-      '--as', 'user',
-      '--chat-id', chatId,
-      '--text', text,
-      '--format', 'json',
-    ], { encoding: 'utf8', timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'] })
-    return parseSendOutput(stdout)
-  } catch (error) {
-    const stdout = typeof error?.stdout === 'string' ? error.stdout : ''
-    const parsed = parseSendOutput(stdout)
-    if (parsed.ok) return parsed
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
-  }
+  return sendLarkText({ chatId, text, env: process.env })
 }
 
 function receiptsFor(messageId, threadId, since) {

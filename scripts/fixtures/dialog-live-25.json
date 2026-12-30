@@ -1,0 +1,151 @@
+{
+  "name": "dialog-live-25",
+  "description": "25-turn live Feishu acceptance: memory + restart recall, life admin, two real dsh tasks, running-task stop. Run via scripts/dialog-live.mjs.",
+  "setupFiles": {
+    "live-math.js": "export function add(a, b) { return a + b }\nexport function subtract(a, b) { return a + b }\n",
+    "live-math.test.js": "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { subtract } from './live-math.js'\ntest('subtract', () => assert.equal(subtract(10, 3), 7))\n",
+    "live-ok.test.js": "import test from 'node:test'\nimport assert from 'node:assert/strict'\ntest('ok', () => assert.equal(1 + 1, 2))\n"
+  },
+  "turns": [
+    {
+      "id": 1,
+      "text": "你好，今天做一轮真实渠道验收，先不建任务。",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true }
+    },
+    {
+      "id": 2,
+      "text": "记住：真实渠道验收口令是青松-{{runId}}。",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true }
+    },
+    {
+      "id": 3,
+      "text": "真实渠道验收口令是什么？",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true, "replyIncludesAny": ["青松-{{runId}}", "青松"] }
+    },
+    {
+      "id": 4,
+      "text": "帮我看看磁盘现在用了多少。",
+      "expect": { "action": ["answer", "ignore", "ack"], "noNewTask": true, "replyIncludesAny": ["磁盘", "%", "gb"] }
+    },
+    {
+      "id": 5,
+      "text": "记一下买牛奶-{{runId}}",
+      "expect": { "noNewTask": true, "todoExists": { "textIncludes": "买牛奶-{{runId}}", "status": "open" } }
+    },
+    {
+      "id": 6,
+      "text": "我的待办",
+      "expect": { "noNewTask": true, "replyIncludesAny": ["买牛奶-{{runId}}"] }
+    },
+    {
+      "id": 7,
+      "text": "完成待办 买牛奶-{{runId}}",
+      "expect": { "noNewTask": true, "todoExists": { "textIncludes": "买牛奶-{{runId}}", "status": "done" } }
+    },
+    {
+      "id": 8,
+      "text": "明天 9 点提醒我交验收报告-{{runId}}",
+      "expect": { "noNewTask": true, "reminderExists": { "textIncludes": "验收报告-{{runId}}", "status": "pending" } }
+    },
+    {
+      "id": 9,
+      "text": "我的提醒",
+      "expect": { "noNewTask": true, "replyIncludesAny": ["验收报告-{{runId}}"] }
+    },
+    {
+      "id": 10,
+      "text": "取消验收报告-{{runId}} 的提醒",
+      "expect": { "noNewTask": true, "reminderExists": { "textIncludes": "验收报告-{{runId}}", "status": "cancelled" } }
+    },
+    {
+      "id": 11,
+      "text": "记录到期：验收账单 2027-01-05 每年 提前 3 天",
+      "expect": { "noNewTask": true, "expiryExists": { "nameIncludes": "验收账单", "status": "active" } }
+    },
+    {
+      "id": 12,
+      "text": "查看到期事项",
+      "expect": { "noNewTask": true, "replyIncludesAny": ["验收账单"] }
+    },
+    {
+      "id": 13,
+      "text": "删除到期事项：验收账单",
+      "expect": { "noNewTask": true, "expiryAbsent": { "nameIncludes": "验收账单" } }
+    },
+    {
+      "id": 14,
+      "text": "订阅网页：验收公告 https://example.com 每30分钟",
+      "expect": { "noNewTask": true, "watchExists": { "nameIncludes": "验收公告" } }
+    },
+    {
+      "id": 15,
+      "text": "查看网页监控",
+      "expect": { "noNewTask": true, "replyIncludesAny": ["验收公告"] }
+    },
+    {
+      "id": 16,
+      "text": "删除网页监控：验收公告",
+      "expect": { "noNewTask": true, "watchAbsent": { "nameIncludes": "验收公告" } }
+    },
+    {
+      "id": 17,
+      "text": "新任务：在 workspace 根目录的 live-acceptance-{{runId}}.txt 末尾追加一行 live-{{runId}}（没有就新建），并运行 node --test live-ok.test.js。只跑 node --test 通过即可，不要 git commit、不要 git push。",
+      "task": true,
+      "expect": {
+        "newTask": true,
+        "taskStatus": "succeeded",
+        "receiptOutcome": "ready",
+        "workspaceFileContains": { "path": "live-acceptance-{{runId}}.txt", "text": "live-{{runId}}" }
+      }
+    },
+    {
+      "id": 18,
+      "text": "当前任务状态怎么样？",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true, "replyIncludesAny": ["任务", "完成", "live-"] }
+    },
+    {
+      "id": 19,
+      "text": "记住：验收偏好是用中文简短回复。",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true }
+    },
+    {
+      "id": 20,
+      "restart": true,
+      "text": "(restart service, keep DB)"
+    },
+    {
+      "id": 21,
+      "text": "真实渠道验收口令是什么？",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true, "replyIncludesAny": ["青松-{{runId}}", "青松"] }
+    },
+    {
+      "id": 22,
+      "text": "验收偏好是什么？",
+      "expect": { "action": ["answer", "ignore", "ack", "ask"], "noNewTask": true, "replyIncludesAny": ["中文", "简短"] }
+    },
+    {
+      "id": 23,
+      "text": "新任务：在 workspace 根目录的 live-math.js 修复 subtract 函数，让 node --test live-math.test.js 通过。不要 git commit、不要 git push，完成后告诉我测试结果。",
+      "task": true,
+      "expect": {
+        "newTask": true,
+        "taskStatus": "succeeded",
+        "receiptOutcome": "ready",
+        "workspaceFileContains": { "path": "live-math.js", "text": "a - b" }
+      }
+    },
+    {
+      "id": 24,
+      "text": "新任务：在 workspace 根目录运行 shell 命令 sleep 20，然后回复 done；不要改文件、不要 commit、不要 push。",
+      "task": true,
+      "expectRunning": true,
+      "expect": { "newTask": true, "taskStatus": "running" }
+    },
+    {
+      "id": 25,
+      "text": "停止",
+      "control": "stop",
+      "expect": { "taskStatus": "cancelled", "receiptOutcome": "dropped", "replyIncludesAny": ["取消", "停止"] }
+    }
+  ]
+}

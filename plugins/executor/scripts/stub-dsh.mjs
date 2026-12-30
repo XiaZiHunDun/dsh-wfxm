@@ -111,6 +111,22 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: '测试全部通过：175 passed, 0 failed。' })
       break
+    // docs/16 §12.359（F40）：TDD 摘要叙述修复前的失败，但最终测试已全部通过。
+    case 'goal-miss-recovered':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({
+        type: 'final',
+        text: '实现前运行 node --test：失败，exit code 1。实现后运行 node --test：4 个测试全部通过（pass 4, fail 0, exit code 0）。',
+      })
+      break
+    // docs/16 §12.359（F41）：删除任务用 `ls: ... No such file` 证明已删除。
+    case 'delete-recovered':
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({
+        type: 'final',
+        text: '已删除 workspace 根目录的 NOTES.md。\nls: cannot access \'NOTES.md\': No such file or directory\ntest ! -e NOTES.md && echo "NOTES.md removed"\n# NOTES.md removed',
+      })
+      break
     // docs/16 §12.274（F10）：跑测试失败但「跑完了」，旧信号表不认退出码。
     case 'command-fail-text':
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })

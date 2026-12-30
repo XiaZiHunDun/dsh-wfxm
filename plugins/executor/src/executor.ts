@@ -85,12 +85,25 @@ export function sideEffectEvidenceWarning(text: string): string | null {
  * （「退出码：1」「exit code 1」），旧信号表一个都不认，于是照样判成功。退出码必须是强信号，
  * 且只认非零——`退出码：0`、`0 failed`、`137 passed` 都不能命中。
  */
-const GOAL_MISS = /(?:cannot modify|no such file|ENOENT|无法修改|无法创建|无法写入|找不到(?:该)?文件|测试失败|tests? failed|退出码[：:\s]*[1-9]\d*|exit\s+code[：:\s]*[1-9]\d*|exited\s+(?:with\s+)?[1-9]\d*|非零退出|命令失败|command\s+failed)/i
+const GOAL_MISS_HARD = /(?:cannot modify|无法修改|无法创建|无法写入|命令失败|command\s+failed)/i
+const GOAL_MISS_SOFT = /(?:no such file|ENOENT|找不到(?:该)?文件|测试失败|tests? failed|退出码[：:\s]*[1-9]\d*|exit\s+code[：:\s]*[1-9]\d*|exited\s+(?:with\s+)?[1-9]\d*|非零退出)/i
+/**
+ * F40/F41（docs/16 §12.359）：TDD 修复任务会叙述「实现前失败 exit code 1，实现后
+ * 全部通过」；删除任务会用 `ls: cannot access ... No such file` 证明文件已不存在。
+ * 摘要里已有最终成功证据时，软失败信号（退出码/测试失败/No such file）不再触发；
+ * 硬失败（无法写入/无法创建/命令失败）仍然优先。
+ */
+const GOAL_MISS_SUCCESS = /(?:全部通过|全部成功|测试通过|\d+\s*(?:个)?测试(?:全部)?通过|pass\s+\d+|0\s+failed|\d+\s+passed|exit\s+code[：:\s]*0|退出码[：:\s]*0|已删除|已创建|已修复|已修改|已更新|已写入|removed|deleted|created|updated|fixed)/i
 
 export function goalMissWarning(text: string): string | null {
-  const hit = GOAL_MISS.exec(text)
-  if (hit === null) return null
-  return `⚠ 执行器报告目标未达成（命中「${hit[0]}」），本次不算成功，已转待复核`
+  const hard = GOAL_MISS_HARD.exec(text)
+  if (hard !== null) {
+    return `⚠ 执行器报告目标未达成（命中「${hard[0]}」），本次不算成功，已转待复核`
+  }
+  if (GOAL_MISS_SUCCESS.test(text)) return null
+  const soft = GOAL_MISS_SOFT.exec(text)
+  if (soft === null) return null
+  return `⚠ 执行器报告目标未达成（命中「${soft[0]}」），本次不算成功，已转待复核`
 }
 
 /** Slice AS (A4): a file the task produced, staged inside its workspace. */

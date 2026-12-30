@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Local full-chain scripted dialogue verification (docs/16 §12.355).
+ * Local full-chain scripted dialogue verification (docs/16 §12.355 / §12.359).
  *
  * Runs the real chain through `scripts/dev-web.mjs`: inbound → orchestrator
  * (real model) → task worker → real dsh executor → receipts → outbox, only the
- * transport is loopback. The scenario is a JSON list of turns with invariants
- * (no exact wording assertions), plus a disposable git fixture repo for dev
- * tasks and a restart turn to verify persistence.
+ * transport is loopback. Scenarios are JSON lists of turns with the shared
+ * `expect` vocabulary in `scripts/lib/dialog-verify.mjs` — the same vocabulary
+ * `scripts/dialog-live.mjs` uses on the real Feishu channel.
  *
  * Usage:
  *   node scripts/dialog-eval.mjs --scenario scripts/fixtures/dialog-pilot-20.json \
@@ -17,7 +17,14 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DatabaseSync } from 'node:sqlite'
+import { loadEnvFile } from './lib/env-file.mjs'
+import {
+  evaluateExpectations,
+  latestReceiptFor,
+  latestRoute,
+  memoryText,
+  readLife,
+} from './lib/dialog-verify.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(__dirname, '..')
@@ -47,24 +54,6 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(args.port) || args.port <= 0) throw new Error('invalid --port')
   return args
-}
-
-function readEnvFile(path) {
-  const out = {}
-  if (!existsSync(path)) return out
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const trimmed = line.trim()
-    if (trimmed === '' || trimmed.startsWith('#')) continue
-    const eq = trimmed.indexOf('=')
-    if (eq <= 0) continue
-    const key = trimmed.slice(0, eq).trim()
-    let value = trimmed.slice(eq + 1).trim()
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    out[key] = value
-  }
-  return out
 }
 
 function writeFile(path, content) {
@@ -116,7 +105,7 @@ function setupFixture(workspace) {
 }
 
 function serverEnv(args, reset) {
-  const fileEnv = readEnvFile(args.envFile)
+  const fileEnv = loadEnvFile(args.envFile)
   const env = {
     ...process.env,
     ...fileEnv,
@@ -199,189 +188,26 @@ async function postSend(baseUrl, text, timeoutMs = 600_000) {
   return body
 }
 
-function queryDb(dbPath, fn) {
-  let db
-  try {
-    db = new DatabaseSync(dbPath)
-    return fn(db)
-  } catch {
-    return null
-  } finally {
-    try { db?.close() } catch {}
-  }
-}
-
-function latestRoute(dbPath) {
-  return queryDb(dbPath, (db) => {
-    const rows = db.prepare(
-      'SELECT action, target_task_id, reason FROM route_decisions ORDER BY rowid DESC LIMIT 1',
-    ).all()
-    return rows[0] ?? null
-  })
-}
-
-function latestReceiptFor(dbPath, taskId) {
-  return queryDb(dbPath, (db) => {
-    const rows = db.prepare(
-      'SELECT outcome, summary, seq, delivered_at FROM receipts WHERE task_id = ? ORDER BY rowid DESC LIMIT 1',
-    ).all(taskId)
-    return rows[0] ?? null
-  })
-}
-
-function memoryText(dbPath) {
-  return queryDb(dbPath, (db) => {
-    const parts = []
-    for (const table of ['memory_facts', 'memory_proposals']) {
-      try {
-        const rows = db.prepare(`SELECT subject, predicate, value_json FROM ${table}`).all()
-        for (const row of rows) {
-          parts.push(`${row.subject ?? ''} ${row.predicate ?? ''} ${row.value_json ?? ''}`)
-        }
-      } catch {}
-    }
-    return parts.join('\n').toLowerCase()
-  }) ?? ''
-}
-
-function lifeRows(dbPath, table, columns) {
-  return queryDb(dbPath, (db) => {
-    try {
-      return db.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid DESC`).all()
-    } catch {
-      return []
-    }
-  }) ?? []
-}
-
-function rowsMatching(rows, criteria) {
-  if (!criteria) return rows
-  const keys = Object.keys(criteria)
-  return rows.filter((row) => keys.every((key) => {
-    const want = criteria[key]
-    if (want === undefined) return true
-    const value = row[key]
-    if (typeof want === 'string' && (key.endsWith('Includes') || key.endsWith('Contains'))) {
-      const column = key.replace(/(Includes|Contains)$/, '')
-      return String(row[column] ?? '').toLowerCase().includes(want.toLowerCase())
-    }
-    return String(value ?? '').toLowerCase() === String(want).toLowerCase()
-  }))
-}
-
-function runWorkspaceTest(workspace) {
-  const result = spawnSync('node', ['--test'], {
-    cwd: workspace,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      PATH: `/home/ailearn/.nvm/versions/node/v24.11.0/bin:${process.env.PATH ?? ''}`,
-    },
-  })
-  return { ok: result.status === 0, output: `${result.stdout ?? ''}${result.stderr ?? ''}`.slice(-1200) }
-}
-
 function evaluateTurn(turn, context) {
   const { response, before, dbPath, workspace } = context
   const expect = turn.expect ?? {}
-  const failures = []
   const action = latestRoute(dbPath)?.action ?? null
   const tasksAfter = Array.isArray(response.tasks) ? response.tasks : []
   const beforeIds = new Set(before.taskIds)
   const newTasks = tasksAfter.filter((task) => !beforeIds.has(task.id))
-  const replyText = (response.replies ?? []).map((item) => String(item.text ?? '')).join('\n')
-  const replyLower = replyText.toLowerCase()
   const lastNewTask = newTasks.at(-1) ?? null
   const receipt = lastNewTask === null ? null : latestReceiptFor(dbPath, lastNewTask.id)
-  const memory = memoryText(dbPath)
-  const life = {
-    reminders: lifeRows(dbPath, 'reminders', 'text,status,due_at,repeat'),
-    todos: lifeRows(dbPath, 'todos', 'text,status,priority,due_at,note'),
-    expiry: lifeRows(dbPath, 'expiry_items', 'name,kind,due_date,repeat,lead_days,status'),
-    watch: lifeRows(dbPath, 'watch_subscriptions', 'name,url,interval_minutes'),
-    calendar: lifeRows(dbPath, 'calendar_events', 'summary,start_at,end_at'),
-  }
-
-  if (Array.isArray(expect.action) && !expect.action.includes(action)) {
-    failures.push(`action=${action} not in ${JSON.stringify(expect.action)}`)
-  }
-  if (expect.noNewTask === true && newTasks.length !== 0) {
-    failures.push(`expected no new task, got ${newTasks.map((t) => t.id).join(',')}`)
-  }
-  if (expect.newTask === true && newTasks.length !== 1) {
-    failures.push(`expected 1 new task, got ${newTasks.length}`)
-  }
-  if (expect.taskStatus && lastNewTask?.status !== expect.taskStatus) {
-    failures.push(`task status=${lastNewTask?.status} expected ${expect.taskStatus}`)
-  }
-  if (expect.receiptOutcome && receipt?.outcome !== expect.receiptOutcome) {
-    failures.push(`receipt outcome=${receipt?.outcome} expected ${expect.receiptOutcome}`)
-  }
-  if (Array.isArray(expect.replyIncludesAny) && expect.replyIncludesAny.length > 0) {
-    const tokens = expect.replyIncludesAny.map((item) => String(item).toLowerCase())
-    if (!tokens.some((token) => replyLower.includes(token))) {
-      failures.push(`reply missing any of ${JSON.stringify(expect.replyIncludesAny)}`)
-    }
-  }
-  if (Array.isArray(expect.replyIncludesAll) && expect.replyIncludesAll.length > 0) {
-    const tokens = expect.replyIncludesAll.map((item) => String(item).toLowerCase())
-    const missing = tokens.filter((token) => !replyLower.includes(token))
-    if (missing.length > 0) {
-      failures.push(`reply missing ${JSON.stringify(missing)}`)
-    }
-  }
-  if (typeof expect.replyNotMatch === 'string' && new RegExp(expect.replyNotMatch, 'i').test(replyText)) {
-    failures.push(`reply matched forbidden pattern ${expect.replyNotMatch}`)
-  }
-  if (Array.isArray(expect.memoryIncludesAny) && expect.memoryIncludesAny.length > 0) {
-    const tokens = expect.memoryIncludesAny.map((item) => String(item).toLowerCase())
-    if (!tokens.some((token) => memory.includes(token))) {
-      failures.push(`memory missing any of ${JSON.stringify(expect.memoryIncludesAny)}`)
-    }
-  }
-  if (expect.workspaceFileContains) {
-    const target = join(workspace, expect.workspaceFileContains.path)
-    const content = existsSync(target) ? readFileSync(target, 'utf8') : null
-    if (content === null || !content.toLowerCase().includes(String(expect.workspaceFileContains.text).toLowerCase())) {
-      failures.push(`workspace file ${expect.workspaceFileContains.path} missing ${expect.workspaceFileContains.text}`)
-    }
-  }
-  if (Array.isArray(expect.workspaceFileAbsent)) {
-    for (const path of expect.workspaceFileAbsent) {
-      if (existsSync(join(workspace, path))) {
-        failures.push(`workspace file ${path} still exists`)
-      }
-    }
-  }
-  const lifeExpectations = [
-    ['reminder', 'reminders', 'reminder'],
-    ['todo', 'todos', 'todo'],
-    ['expiry', 'expiry', 'expiry'],
-    ['watch', 'watch', 'watch'],
-    ['calendar', 'calendar', 'calendar'],
-  ]
-  for (const [key, table, label] of lifeExpectations) {
-    const criteria = expect[`${key}Exists`]
-    if (criteria !== undefined) {
-      const matched = rowsMatching(life[table], criteria)
-      if (matched.length === 0) {
-        failures.push(`${label} not found matching ${JSON.stringify(criteria)}`)
-      }
-    }
-    const absent = expect[`${key}Absent`]
-    if (absent !== undefined) {
-      const matched = rowsMatching(life[table], absent)
-      if (matched.length > 0) {
-        failures.push(`${label} unexpectedly found matching ${JSON.stringify(absent)}`)
-      }
-    }
-  }
-  let test = null
-  if (expect.testPass === true) {
-    test = runWorkspaceTest(workspace)
-    if (!test.ok) failures.push(`workspace test failed: ${test.output.slice(-300)}`)
-  }
-
+  const life = readLife(dbPath)
+  const { failures, test, replyText } = evaluateExpectations(expect, {
+    action,
+    newTasks,
+    lastNewTask,
+    receipt,
+    replies: response.replies ?? [],
+    memory: memoryText(dbPath),
+    life,
+    workspace,
+  })
   return {
     id: turn.id,
     text: turn.text,
@@ -393,7 +219,7 @@ function evaluateTurn(turn, context) {
     receipt,
     replies: response.replies ?? [],
     memoryMatched: expect.memoryIncludesAny
-      ? expect.memoryIncludesAny.filter((token) => memory.includes(String(token).toLowerCase()))
+      ? expect.memoryIncludesAny.filter((token) => memoryText(dbPath).includes(String(token).toLowerCase()))
       : undefined,
     life: {
       reminders: life.reminders.length,
@@ -404,6 +230,7 @@ function evaluateTurn(turn, context) {
     },
     test,
     responseError: response.error ?? null,
+    replyText,
   }
 }
 
