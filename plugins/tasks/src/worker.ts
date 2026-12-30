@@ -57,6 +57,8 @@ export interface ExecUsage {
 export interface ExecSuccess {
   status: 'succeeded'
   summary: string
+  /** T-D9: dsh session id to persist as start_cursor for later attempts. */
+  sessionRef?: string | null
   evidenceLocator?: string | null
   /**
    * How many tool calls the attempt made. An executor that cannot count leaves
@@ -79,6 +81,7 @@ export interface ExecFailure {
   /** P6-4 structural twin of the executor's specific code (falls back to `failure`). */
   errorCode?: string
   usage?: ExecUsage
+  sessionRef?: string | null
 }
 
 /**
@@ -91,6 +94,7 @@ export interface ExecNeedsInput {
   question: string
   summary?: string
   usage?: ExecUsage
+  sessionRef?: string | null
 }
 
 export type ExecOutcome = ExecSuccess | ExecFailure | ExecNeedsInput
@@ -1286,6 +1290,22 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         options.onError?.(error)
       }
       return stale()
+    }
+
+    // T-D9：把本次 attempt 观察到的 dsh session id 记到 start_cursor，下一次
+    // attempt（重试 / waiting_input 补充 / paused 续跑）才能用 `--session-id` 续跑。
+    if (
+      latest?.status === 'running'
+      && latest.leaseOwner === owner
+      && typeof outcome.sessionRef === 'string'
+      && outcome.sessionRef.trim() !== ''
+      && latest.startCursor !== outcome.sessionRef.trim()
+    ) {
+      try {
+        store.recordStartCursor(task.id, outcome.sessionRef.trim(), now())
+      } catch (error) {
+        options.onError?.(error)
+      }
     }
 
     // Owner "停止" / watchdog pause: the row already left `running`, so settling

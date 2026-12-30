@@ -15,7 +15,13 @@ process.stdin.on('data', (chunk) => {
   input += chunk
 })
 process.stdin.on('end', () => {
-  emit({ type: 'session', sessionId: 'stub-session-1', cwd: process.cwd() })
+  if (process.env.STUB_RECORD_FILE) {
+    appendFileSync(process.env.STUB_RECORD_FILE, `${JSON.stringify({
+      argv: process.argv.slice(2),
+      input: input.trim(),
+    })}\n`)
+  }
+  emit({ type: 'session', sessionId: process.env.STUB_SESSION_ID ?? 'stub-session-1', cwd: process.cwd() })
   emit({ type: 'status', phase: 'turn_start', turn: 1 })
   // 13 §3.1: 每个模式都「做了一件事」，所以先报一次工具调用——真实 dsh 跑写入时同样
   // 会先有 `tool_call`；worker 用这个计数识别「只在答复里说做了」的零证据成功。

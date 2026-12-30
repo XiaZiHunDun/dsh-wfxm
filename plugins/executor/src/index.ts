@@ -1,5 +1,6 @@
 export {
   ATTACH_MARKER,
+  buildResumePrompt,
   createDshExecutor,
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_KILL_GRACE_MS,

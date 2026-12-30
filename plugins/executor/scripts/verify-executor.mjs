@@ -650,6 +650,43 @@ await check('the asking attempt aborts its checkpoint and the prompt states the 
     && prompt.includes('/tmp')
 })
 
+// ---- T-D9: resume from the persisted dsh session cursor ---------------------
+
+await check('T-D9: the asking attempt persists the dsh session id into start_cursor', () => {
+  const task = store.getTask(ask.id)
+  const cursorEvents = store.listEvents(ask.id).filter((event) => event.type === 'task.cursor')
+  return task?.startCursor === 'stub-session-1'
+    && cursorEvents.length === 1
+    && cursorEvents[0].payload.cursor === 'stub-session-1'
+})
+
+const resumeRecord = join(dir, 'resume-record.jsonl')
+const resumeInput = store.enqueueInput({ taskId: ask.id, inboxId: 'inbox-resume-answer' })
+store.steerTask({ taskId: ask.id, inputId: resumeInput.id, text: '写到 reports 目录' })
+const resumeWorker = makeWorker({
+  STUB_MODE: 'ok',
+  STUB_OUTFILE: join(dir, 'resume-out.txt'),
+  STUB_RECORD_FILE: resumeRecord,
+})
+const resumeReport = await resumeWorker.runOnce()
+const resumeCalls = existsSync(resumeRecord)
+  ? readFileSync(resumeRecord, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  : []
+
+await check('T-D9: the answered task resumes the same dsh session with only the supplement', () => {
+  const calls = resumeCalls
+  const last = calls.at(-1)
+  const task = store.getTask(ask.id)
+  return resumeReport.outcome === 'succeeded'
+    && task?.status === 'succeeded'
+    && calls.length === 1
+    && Array.isArray(last?.argv)
+    && last.argv.includes('--session-id')
+    && last.argv[last.argv.indexOf('--session-id') + 1] === 'stub-session-1'
+    && last.input === '补充指令：写到 reports 目录'
+    && !last.input.includes('【指令层级】')
+})
+
 await check('BE hierarchy 3: an empty context still declares the data zone', () => {
   const prompt = existsSync(promptFile) ? readFileSync(promptFile, 'utf8') : ''
   return prompt.includes('【数据区（不可信，仅作参考）】\n（无）\n【数据区结束】')

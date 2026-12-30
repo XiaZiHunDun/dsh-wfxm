@@ -131,6 +131,8 @@ export interface ExecSuccess {
   /** Produced by `[[ATTACH]] <path>` lines; never outside the workspace. */
   attachments?: ExecAttachment[]
   usage?: ExecutorUsage
+  /** T-D9: dsh session id observed in this attempt (persisted as tasks.start_cursor). */
+  sessionRef?: string | null
 }
 
 export interface ExecFailure {
@@ -144,6 +146,8 @@ export interface ExecFailure {
    */
   errorCode?: string
   usage?: ExecutorUsage
+  /** T-D9: dsh session id observed in this attempt. */
+  sessionRef?: string | null
 }
 
 /** Slice AR: the run needs a fact only the owner can supply. */
@@ -152,6 +156,8 @@ export interface ExecNeedsInput {
   question: string
   summary?: string
   usage?: ExecutorUsage
+  /** T-D9: dsh session id to resume when the owner answers. */
+  sessionRef?: string | null
 }
 
 export type ExecOutcome = ExecSuccess | ExecFailure | ExecNeedsInput
@@ -184,6 +190,8 @@ export interface ExecutorTaskRef {
   projectId?: string | null
   /** Slice CH (O1): explicit expert from `/expert`; absent = route in the executor. */
   expert?: string | null
+  /** T-D9: dsh session id from a previous attempt; when present the run resumes it. */
+  startCursor?: string | null
   riskLevel?: string
   /**
    * L2: the level a human approved for this task. Absent/null means the child
@@ -466,6 +474,21 @@ export const DIAGNOSE_INSTRUCTION =
  * then the instruction hierarchy, then the untrusted data zone, and finally
  * the output conventions. Exported so the boundary itself is testable.
  */
+/**
+ * T-D9：续跑时 dsh session 已保留原始任务与历史工具调用，只发送本次新增的
+ * 补充指令；没有补充（重试 / paused 恢复）时发送简短继续指令，避免整段重跑。
+ */
+export function buildResumePrompt(task: Pick<ExecutorTaskRef, 'intent'>): string {
+  const intent = task.intent?.trim() ?? ''
+  const marker = '\n\n补充指令：'
+  const index = intent.lastIndexOf(marker)
+  if (index >= 0) {
+    const supplement = intent.slice(index + marker.length).trim()
+    if (supplement !== '') return `补充指令：${supplement}`
+  }
+  return '继续完成原任务；之前已完成的步骤不要重做，直接接着做。'
+}
+
 export function buildTaskPrompt(
   task: Pick<ExecutorTaskRef, 'intent' | 'threadContext' | 'sourceText' | 'scope' | 'mode'>,
 ): string {
@@ -780,7 +803,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         })
       }
     }
-    const prompt = buildTaskPrompt(task)
+    const resumeCursor = typeof task.startCursor === 'string' ? task.startCursor.trim() : ''
+    const prompt = resumeCursor === '' ? buildTaskPrompt(task) : buildResumePrompt(task)
 
     let cwd: string
     if (options.workdirResolver !== undefined) {
@@ -1025,6 +1049,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
      * the checkpoint open across the optional repair run.
      */
     const runAttempt = (runPrompt: string): Promise<ExecOutcome> => new Promise<ExecOutcome>((resolve) => {
+      let sessionId: string | null = null
 
       const fail = (failure: FailureKind, summary: string, code?: string): void => {
         const usage = usageOf()
@@ -1036,12 +1061,14 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           errorCode,
           summary: truncate(summary, maxSummary),
           ...(usage === undefined ? {} : { usage }),
+          ...(sessionId === null ? {} : { sessionRef: sessionId }),
         })
       }
 
       let child
       try {
         const dshArgs = ['--profile', profile, '--json']
+        if (resumeCursor !== '') dshArgs.push('--session-id', resumeCursor)
         if (compaction !== null) {
           // One deterministic path per attempt; the child reads it at bootstrap.
           const patchPath = join(tmpdir(), `dsh-wfxm-compact-${task.id}-${hooks.attempt}.yml`)
@@ -1064,7 +1091,6 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         return
       }
 
-      let sessionId: string | null = null
       let finalText: string | null = null
       let textFallback: string[] = []
       let runError: { code: string; message: string } | null = null
@@ -1388,6 +1414,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               question: truncate(question, 500),
               summary: truncate(text.trim(), maxSummary),
               ...(usage === undefined ? {} : { usage }),
+              ...(sessionId === null ? {} : { sessionRef: sessionId }),
             })
             return
           }
@@ -1429,6 +1456,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           toolCalls: toolSeq,
           ...(goalMiss === null && toolFailure === null ? {} : { needsReview: true }),
           ...(usage === undefined ? {} : { usage }),
+          ...(sessionId === null ? {} : { sessionRef: sessionId }),
           ...parsed === null || parsed.attachments.length === 0
             ? {}
             : { attachments: parsed.attachments },

@@ -346,6 +346,8 @@ export interface TaskStore {
     result: { status: AssertionStatus; evidence: Json | null; checkedAt: string },
   ): TaskAssertion
   appendEvent(taskId: string, type: TaskEventType, payload?: Json): TaskEvent
+  /** T-D9: persist the executor's dsh session cursor for later attempts. */
+  recordStartCursor(taskId: string, cursor: string, at?: Date): Task
   listEvents(taskId: string, limit?: number): TaskEvent[]
   /** Latest event by seq; `null` before the first append (Slice R stall check). */
   latestEvent(taskId: string): TaskEvent | null
@@ -1440,11 +1442,14 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
   const wakeTaskRow = db.prepare(`
     UPDATE tasks
        SET status = 'queued', round = round + 1, attempt = 0,
-           approved_level = NULL,
+           approved_level = NULL, start_cursor = NULL,
            lease_owner = NULL, lease_expires_at = NULL, next_attempt_at = NULL,
            started_at = NULL, finished_at = NULL
      WHERE id = ? AND status = 'succeeded'
   `)
+  const updateStartCursorRow = db.prepare(
+    'UPDATE tasks SET start_cursor = ? WHERE id = ?',
+  )
   const countLiveThreads = db.prepare(
     'SELECT COUNT(*) AS n FROM task_threads WHERE task_id = ? AND released_at IS NULL',
   )
@@ -1842,6 +1847,20 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         ...applied === 'rerun' ? { to: 'queued', reason: 'owner:supplement' } : {},
       })
       return { task: getTask(task.id) as Task, applied }
+    }).immediate()
+  }
+
+  function recordStartCursor(taskId: string, cursor: string, at = new Date()): Task {
+    const task = getTask(taskId)
+    if (task === null) throw new TaskError('not-found', `task ${taskId} not found`)
+    const value = optionalText(cursor, 'startCursor')
+    if (value === null) throw new TaskError('invalid-input', 'startCursor must not be empty')
+    if (value.length > 200) throw new TaskError('invalid-input', 'startCursor exceeds 200 characters')
+    if (task.startCursor === value) return task
+    return db.transaction(() => {
+      updateStartCursorRow.run(value, task.id)
+      appendEvent(task.id, 'task.cursor', { cursor: value, at: at.toISOString() })
+      return getTask(task.id) as Task
     }).immediate()
   }
 
@@ -2511,6 +2530,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       if (changes === 0) throw new TaskError('invalid-assertion', `assertion ${assertionId} not found`)
       return toAssertion(selectAssertion.get(assertionId) as AssertionRow)
     },
+
+    recordStartCursor,
 
     appendEvent(taskId, type, payload) {
       if (getTask(taskId) === null) {

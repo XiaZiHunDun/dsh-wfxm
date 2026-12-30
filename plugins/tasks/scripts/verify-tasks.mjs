@@ -1082,6 +1082,22 @@ await check('wakeTask re-queues a succeeded task into round + 1 and resets the a
     && receipts.length === 1
 })
 
+await check('T-D9: recordStartCursor stores the cursor once and wakeTask clears it', () => {
+  const cursorTask = store.createTask({ intent: 'resume cursor', riskLevel: 'R1' })
+  const set = store.recordStartCursor(cursorTask.id, 'dsh-session-abc')
+  const same = store.recordStartCursor(cursorTask.id, 'dsh-session-abc')
+  const cursorEvents = store.listEvents(cursorTask.id).filter((event) => event.type === 'task.cursor')
+  store.bindThread({ taskId: cursorTask.id, threadId: 'thread-cursor', relation: 'default_owner' })
+  startTask(cursorTask.id)
+  store.transition(cursorTask.id, { to: 'succeeded', summary: 'done' })
+  const woken = store.wakeTask({ taskId: cursorTask.id })
+  return set.startCursor === 'dsh-session-abc'
+    && same.startCursor === 'dsh-session-abc'
+    && cursorEvents.length === 1
+    && cursorEvents[0].payload.cursor === 'dsh-session-abc'
+    && woken.startCursor === null
+})
+
 await check('a woken task walks queued → running again inside the new round', () => {
   const running = startTask(wakeTarget.id)
   return running.status === 'running' && running.attempt === 1 && running.round === 3

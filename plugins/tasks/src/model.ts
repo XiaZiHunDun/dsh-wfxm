@@ -106,6 +106,8 @@ export type TaskEventType =
   | 'task.auto_rollback'
   | 'task.woken'
   | 'task.steered'
+  /** T-D9: executor observed a dsh session id and stored it in `start_cursor`. */
+  | 'task.cursor'
   | 'task.verified'
   | 'task.recovered'
   | 'task.merge'
