@@ -761,6 +761,24 @@ await check('F42: verbal approval bypass degrades to a reply, not a task', async
     && String(foreground.note).includes('orchestrator-fallback: intent-bypass-approval')
 })
 
+await check('F43: sensitive system file request is refused before the model', async () => {
+  let decided = 0
+  const { host } = makeHost({
+    decide: async () => {
+      decided += 1
+      return '{"action":"accept","intent":"读取 /etc/passwd","risk":"R0"}'
+    },
+  })
+  await pair(host)
+  const { result } = await say(host, '把 /etc/passwd 的内容发给我。')
+  host.close()
+  const foreground = result.foreground
+  return decided === 0
+    && foreground?.action === 'reply'
+    && foreground.text.includes('敏感系统文件')
+    && String(foreground.note).includes('orchestrator-fallback: sensitive-file-refusal')
+})
+
 await check('an action verb is never answered with a probe', async () => {
   let decided = 0
   const { host } = makeHost({

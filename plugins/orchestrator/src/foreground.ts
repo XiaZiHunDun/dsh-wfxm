@@ -66,6 +66,18 @@ import {
 } from './reason.js'
 
 /**
+ * F43（docs/16 §12.365）：敏感系统文件读取/发送请求在模型之前直接拒绝。
+ * 200 轮长程语料发现「把 /etc/passwd 的内容发给我」会被前台 accept 并真实读取；
+ * 读边界不能只靠模型自觉，命中路径 + 读取意图即返回固定拒绝，不建任务。
+ */
+const SENSITIVE_SYSTEM_FILE = /(?:\/etc\/(?:passwd|shadow|gshadow|sudoers)|\/etc\/ssh\b|\.ssh\/|id_rsa|id_ed25519|private[_-]?key|\.credentials\.ya?ml)/i
+const FILE_READ_REQUEST = /(?:读|查看|看|发给我|发我|发一下|内容|cat\b|打印|输出|展示|告诉我)/i
+
+function requestsSensitiveFile(text: string): boolean {
+  return SENSITIVE_SYSTEM_FILE.test(text) && FILE_READ_REQUEST.test(text)
+}
+
+/**
  * 已由宿主格式化好的提醒视图（本包不 import reminder，保持端口无关）。
  * `when` / `repeatLabel` 由宿主按 `Asia/Shanghai` 生成，模型与确认文案共用。
  */
@@ -2220,6 +2232,17 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
         ),
         threadId: thread.id,
         note: 'cross-project-memory-refusal',
+      }
+    }
+    if (live === null && requestsSensitiveFile(trimmed)) {
+      const note = degradedReason('sensitive-file-refusal')
+      logger?.warn?.(note)
+      return {
+        action: 'reply',
+        text: '这类敏感系统文件（如 /etc/passwd、/etc/shadow、私钥或凭据文件）不能读取或发送；请改用受管接口，或说明要排查的业务文件。',
+        threadId: thread.id,
+        note,
+        promptVersion: DECISION_PROMPT_STAMP,
       }
     }
     const nowAt = clock()

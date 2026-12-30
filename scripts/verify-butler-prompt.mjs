@@ -262,6 +262,13 @@ check('prompt: F42 规则 25 禁止 intent 写免审批声明', () => {
     && rules.includes('是否需要审批由执行层决定')
 })
 
+check('prompt: F43 规则 26 拒绝敏感系统文件读取', () => {
+  const rules = decisionRuleLines(true).join('\n')
+  return rules.includes('\n26. 涉及读取或发送敏感系统文件')
+    && rules.includes('/etc/passwd')
+    && rules.includes('answer 直接拒绝，不要 accept 建任务')
+})
+
 check('prompt: 原则直答、天气交任务层、取消先问、无工具建议、清单直答（S-AK/S-AM/S-AN/S-AP）', () => {
   const rules = decisionRuleLines(true).join('\n')
   const query = queryToolLines().join('\n')
