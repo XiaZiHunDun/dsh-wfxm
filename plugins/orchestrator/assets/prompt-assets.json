@@ -3,8 +3,8 @@
   "assets": [
     {
       "id": "agent.instructions",
-      "version": 7,
-      "hash": "8eade956b89b57c5ff4f69f8c1a21620327fed22a4bdf9d0cee886d22b8c9a53"
+      "version": 8,
+      "hash": "ecb28f7d648f0fc7fbe0dc2d77a30fecd2ac2d0a2432a9771888df20de6b1f76"
     },
     {
       "id": "frontdesk.persona",
@@ -40,8 +40,8 @@
     },
     {
       "id": "frontdesk.rules",
-      "version": 10,
-      "hash": "5327d976e086bd6c33e34375b1ec0b0c12f57120639a9b7b4cb5e0ebc566345e"
+      "version": 11,
+      "hash": "c2b6d093d15e5c407a02528f6d22feffa1c90465fba93656f73616c410e29c6c"
     },
     {
       "id": "frontdesk.tools",
