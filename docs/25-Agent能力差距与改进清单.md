@@ -64,6 +64,7 @@
 | B-3 | LSP 诊断 | **部分启用（2026-12-03）**：overlay 已合并进 `~/.dsh/profiles/headless/cordis.patch.yml`，`@deepseek-ai/dsh-lsp*@0.2.1-rc.2` + `typescript@5.9.3` 已装；`tool-lsp` 提供 definition/references/implementation/hover，但**没有 diagnostics 操作**，类型错误仍需 `tsc`/`verifyCmd`。executor 的 `--json` 不支持 `--patch`，所以必须走 profile 合并。安装已脚本化：`node scripts/install-lsp-profile.mjs [--install]` 固定依赖版本、幂等追加 patch（带 `.bak-lsp-*` 备份）、语言服务器用绝对路径 | 若上游补 diagnostics，再接入写后自动诊断 | P2（部分） | 任务 `01a23a99…` 在合并后正常完成；LSP 四操作可用，TS2322 由 tsc 兜底；`verify-lsp-profile` 7 例 |
 | B-4 | 仓库地图 / 符号索引 | 明确 deferred | 暂不做；等 B-1/B-2 稳定后评估 | P2 | — |
 | B-5 | 外部代码分析 MCP | **决策（2026-12-03）：不引入通用 lint/静态分析 MCP**。现有 `tsc`/项目 `verifyCmd`/写后校验已覆盖交付门禁；新增 MCP 会扩大信任面与常驻进程，收益低于维护成本 | 项目需要时在 `projects` 登记 `verifyCmd`，不接第三方 server | P2（决策完成） | 不新增常驻 MCP；单项目命令可配置 |
+| B-6 | 前台模型配额降级 | **已实现（2026-12-30）**：前台 SDK 决策遇 `model-quota` 自动切 `models.fallback`（备用 provider/model）重试同轮；60 秒冷却后回探主路由；备用路由使用独立 session 后缀 `:fallback`；任务执行器不自动切，仍走显式失败与回执 | 配置 `models.fallback`（或 `DSH_WFXM_FALLBACK_MODEL_PROVIDER` / `DSH_WFXM_FALLBACK_MODEL`），仅 `DECIDE_RUNNER=sdk` 支持；备用 key 放在 `$DSH_HOME/.credentials.yaml` | P1（完成） | `verify-orchestrator` 273 passed（新增 2 例）、`verify-wfxm-config` 23 passed、`verify-serve` 18 passed；真实 DeepSeek 路由 `OK-FALLBACK` |
 
 ### C. 上下文窗口与缓存
 
@@ -264,6 +265,7 @@
 | 2026-12-03 | H-4 真机通过：任务 `01a23a8a-a43c…` 用 `read_image` 准确描述苹果/香蕉/白盘/木桌；发现直接读 `attachments/` 被允许根拦截，模型自动复制+缩放后读取 |
 | 2026-12-03 | 决策收口：A-5 前台不装配六块；B-5 不引入通用代码分析 MCP；I-4 admin profile 保持 opt-in 不应用 |
 | 2026-12-03 | B-3 安装脚本化：`scripts/install-lsp-profile.mjs`（幂等接线 + 备份 + `--dry-run`/`--install`）；`verify-lsp-profile` 7 例，`verify-all` 77 套件 |
+| 2026-12-30 | B-6 前台模型配额降级：`models.fallback` + `createFallbackDecisionRunner`，`model-quota` 同轮切备用路由，60s 冷却回探；真实 DeepSeek 路由可用 |
 | 2026-12-03 | `svcops` 无 root 边界：helper socket 缺失映射 `unavailable` 并提示 `scripts/service.mjs`；启动日志标注边界；`verify-svcops` 25 例 |
 | 2026-12-03 | H-4 大图驱逐补测：12 张 4.1MB 图全部读出；`--patch maxImagesPerRequest:2` 下 5 张图触发 3 次 `image/offload` 且任务成功 |
 | 2026-12-03 | 第 4 项真机基本通过：浏览器直操飞书验证断言证据、预算排队、停止、两次重启恢复说明、`/diag`、缺 risk 启动报错 |

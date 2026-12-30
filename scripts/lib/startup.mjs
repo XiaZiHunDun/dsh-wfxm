@@ -221,6 +221,10 @@ export function parseServeConfig(env = process.env, options = {}) {
     // the profile's `agent-default-model` never reaches a decision turn.
     modelProvider: readString(env, 'DSH_WFXM_MODEL_PROVIDER', null),
     modelName: readString(env, 'DSH_WFXM_MODEL', null),
+    // Optional front-desk quota fallback route (docs/25 B-6): only the
+    // resident SDK runtime can switch provider/model per turn.
+    fallbackModelProvider: readString(env, 'DSH_WFXM_FALLBACK_MODEL_PROVIDER', null),
+    fallbackModelName: readString(env, 'DSH_WFXM_FALLBACK_MODEL', null),
     // Credentials normally live under `$HOME/.dsh`; the unit sets ProtectHome=yes
     // (docs/16 §三), so production points these at /etc/dsh-wfxm/credentials.
     feishuConfigPath: readString(env, 'DSH_WFXM_FEISHU_CONFIG', null),
@@ -307,6 +311,13 @@ export function parseServeConfig(env = process.env, options = {}) {
         timeoutMs: readInt(env, 'DSH_WFXM_ASR_TIMEOUT_MS', 30_000, problems, [1_000, 120_000]),
         maxBytes: readInt(env, 'DSH_WFXM_ASR_MAX_BYTES', 10 * 1024 * 1024, problems, [1_024, 100 * 1024 * 1024]),
       }
+  if ((config.fallbackModelProvider === null) !== (config.fallbackModelName === null)) {
+    problems.push('DSH_WFXM_FALLBACK_MODEL_PROVIDER and DSH_WFXM_FALLBACK_MODEL must be set together')
+  }
+  if (config.fallbackModelProvider !== null && config.fallbackModelName !== null
+    && config.decideRunner !== 'sdk') {
+    problems.push('DSH_WFXM_FALLBACK_MODEL_* requires DSH_WFXM_DECIDE_RUNNER=sdk')
+  }
   if (problems.length > 0) fail(1, 'config', problems.join('; '))
   return config
 }

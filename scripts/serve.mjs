@@ -92,6 +92,7 @@ import { weatherForecast } from '@dsh-wfxm/media'
 import {
   FRONT_DESK_QUERY_TOOLS,
   createDecisionRunner,
+  createFallbackDecisionRunner,
   createOrchestratorForeground,
   listPromptAssets,
   listPromptBlocks,
@@ -825,41 +826,63 @@ async function main() {
             // docs/25 H-5: media tools share the front-desk gate; without the
             // resident tool surface they stay off even if the bundle is mounted.
             const frontdeskMediaTools = config.frontdeskMediaTools && frontdeskTools
-            const runner = createDecisionRunner({
+            const sdkOptions = {
+              // Slice S-AE: the SDK client's own default is deepseek-official,
+              // so the resident front desk only leaves that route when the
+              // model role from wfxm.yaml is passed on the handshake.
+              ...config.modelProvider === null ? {} : { provider: config.modelProvider },
+              ...config.modelName === null ? {} : { model: config.modelName },
+              env: {
+                // Slice CB (P0-2): the front desk no longer creates tasks; that
+                // goes through the submit port. The model only reads status, and
+                // may control/roll back this thread's task when write tools are on.
+                // Slice CB (P0-3): no `say` — replies take the single `reply` path.
+                DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools
+                  ? frontdeskWriteTools
+                    ? 'task_status,task_control,task_rollback'
+                    : 'task_status'
+                  : 'none',
+                ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
+                ...frontdeskWriteTools ? { DSH_WFXM_TASK_TOOL_TURN_GUARD: '1' } : {},
+                DSH_WFXM_GATEWAY_TOOL_ONLY: 'none',
+                DSH_WFXM_MEDIA_MODE: 'outbox',
+                DSH_WFXM_MEDIA_DIR: config.mediaDir,
+                DSH_WFXM_MEDIA_DAILY_UNITS: String(config.mediaDailyUnits),
+                DSH_WFXM_MEDIA_READ_ROOTS: [config.attachmentDir, config.mediaDir].join(':'),
+                DSH_WFXM_MEDIA_TOOL_ONLY: frontdeskMediaTools
+                  ? 'image_understand,image_generate'
+                  : 'none',
+              },
+            }
+            const primaryRunner = createDecisionRunner({
               kind: config.decideRunner,
               timeoutMs: config.decideTimeoutMs,
               logger: { warn: (message) => log('front:warn', message) },
               // The bundle may stay mounted after a rollback: `none` keeps the
               // tool surface empty even then, so the flag alone reverts behavior.
-              sdk: {
-                // Slice S-AE: the SDK client's own default is deepseek-official,
-                // so the resident front desk only leaves that route when the
-                // model role from wfxm.yaml is passed on the handshake.
-                ...config.modelProvider === null ? {} : { provider: config.modelProvider },
-                ...config.modelName === null ? {} : { model: config.modelName },
-                env: {
-                  // Slice CB (P0-2): the front desk no longer creates tasks; that
-                  // goes through the submit port. The model only reads status, and
-                  // may control/roll back this thread's task when write tools are on.
-                  // Slice CB (P0-3): no `say` — replies take the single `reply` path.
-                  DSH_WFXM_TASK_TOOL_ONLY: frontdeskTools
-                    ? frontdeskWriteTools
-                      ? 'task_status,task_control,task_rollback'
-                      : 'task_status'
-                    : 'none',
-                  ...frontdeskTools ? { DSH_WFXM_TASK_TOOL_MAX_RISK: 'R1' } : {},
-                  ...frontdeskWriteTools ? { DSH_WFXM_TASK_TOOL_TURN_GUARD: '1' } : {},
-                  DSH_WFXM_GATEWAY_TOOL_ONLY: 'none',
-                  DSH_WFXM_MEDIA_MODE: 'outbox',
-                  DSH_WFXM_MEDIA_DIR: config.mediaDir,
-                  DSH_WFXM_MEDIA_DAILY_UNITS: String(config.mediaDailyUnits),
-                  DSH_WFXM_MEDIA_READ_ROOTS: [config.attachmentDir, config.mediaDir].join(':'),
-                  DSH_WFXM_MEDIA_TOOL_ONLY: frontdeskMediaTools
-                    ? 'image_understand,image_generate'
-                    : 'none',
-                },
-              },
+              sdk: sdkOptions,
             })
+            // docs/25 B-6: quota degradation only switches the front desk; the
+            // task executor keeps its explicit failure/receipt path.
+            const runner = config.fallbackModelProvider !== null && config.fallbackModelName !== null
+              ? createFallbackDecisionRunner(
+                  primaryRunner,
+                  createDecisionRunner({
+                    kind: 'sdk',
+                    timeoutMs: config.decideTimeoutMs,
+                    logger: { warn: (message) => log('front:fallback:warn', message) },
+                    sdk: {
+                      ...sdkOptions,
+                      provider: config.fallbackModelProvider,
+                      model: config.fallbackModelName,
+                    },
+                  }),
+                  { logger: { warn: (message) => log('front:warn', message) } },
+                )
+              : primaryRunner
+            if (config.fallbackModelProvider !== null && config.fallbackModelName !== null) {
+              log('front:fallback', `${config.modelProvider ?? 'default'}/${config.modelName ?? 'default'} -> ${config.fallbackModelProvider}/${config.fallbackModelName}`)
+            }
             if (frontdeskTools) {
               log(
                 'front:tools',

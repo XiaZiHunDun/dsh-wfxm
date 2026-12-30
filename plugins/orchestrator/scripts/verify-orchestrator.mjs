@@ -78,6 +78,7 @@ const {
   stablePrefixLines,
   stablePrefixText,
   createDecisionRunner,
+  createFallbackDecisionRunner,
   createDshDecisionRunner,
   createOrchestratorForeground,
   createSdkDecisionRunner,
@@ -3661,6 +3662,80 @@ await check('the factory defaults to the resident runtime and rejects unknown ki
   return typeof headless === 'function'
     && typeof headless.warm === 'function'
     && typeof headless.close === 'function'
+})
+
+await check('quota failure retries the same turn on the fallback route', async () => {
+  const calls = []
+  let primaryClosed = 0
+  let fallbackClosed = 0
+  let primaryWarm = 0
+  let fallbackWarm = 0
+  const primary = Object.assign(
+    async (prompt, sessionKey) => {
+      calls.push(['primary', prompt, sessionKey])
+      throw modelFailureError({ kind: 'model-quota', code: 'QUOTA', status: 429, message: 'quota' })
+    },
+    {
+      warm: async () => { primaryWarm += 1 },
+      close: async () => { primaryClosed += 1 },
+    },
+  )
+  const fallback = Object.assign(
+    async (prompt, sessionKey) => {
+      calls.push(['fallback', prompt, sessionKey])
+      return 'fallback-answer'
+    },
+    {
+      warm: async () => { fallbackWarm += 1 },
+      close: async () => { fallbackClosed += 1 },
+    },
+  )
+  const warnings = []
+  let clock = 1_000
+  const decide = createFallbackDecisionRunner(primary, fallback, {
+    logger: { warn: (message) => warnings.push(message) },
+    cooldownMs: 10_000,
+    now: () => clock,
+  })
+  await decide.warm()
+  const answer = await decide('hello', 'thread-1')
+  assert(answer === 'fallback-answer', `answer=${answer}`)
+  assert(calls.length === 2 && calls[0][0] === 'primary' && calls[1][0] === 'fallback', `calls=${JSON.stringify(calls)}`)
+  assert(calls[1][1] === 'hello' && calls[1][2] === 'thread-1:fallback', 'fallback must keep prompt and own session')
+  assert(primaryWarm === 1 && fallbackWarm === 0, 'fallback stays lazy')
+  assert(warnings.some((message) => message.includes('model-fallback')), `warnings=${warnings}`)
+  clock += 1_000
+  await decide('again', 'thread-1')
+  assert(calls.length === 3 && calls[2][0] === 'fallback', 'cooldown should skip the failed primary')
+  await decide.close()
+  assert(primaryClosed === 1 && fallbackClosed === 1, 'close must reap both runners')
+  return true
+})
+
+await check('non-quota failures do not trigger the fallback route', async () => {
+  let fallbackCalls = 0
+  const primary = Object.assign(
+    async () => {
+      throw modelFailureError({ kind: 'model-auth', code: 'AUTH', status: 401, message: 'bad key' })
+    },
+    { warm: async () => undefined, close: async () => undefined },
+  )
+  const fallback = Object.assign(
+    async () => {
+      fallbackCalls += 1
+      return 'should-not-run'
+    },
+    { warm: async () => undefined, close: async () => undefined },
+  )
+  const decide = createFallbackDecisionRunner(primary, fallback)
+  try {
+    await decide('hello', 'thread-1')
+    assert(false, 'auth failure should propagate')
+  } catch (error) {
+    assert(modelFailureOf(error)?.kind === 'model-auth', `kind=${modelFailureOf(error)?.kind}`)
+  }
+  assert(fallbackCalls === 0, 'fallback must not run for auth failure')
+  return true
 })
 
 // ---- 资产与静态边界 ----------------------------------------------------------------

@@ -77,6 +77,8 @@ const ENV_MAP = [
   ['feishu.credentialsPath', 'DSH_WFXM_CREDENTIALS'],
   ['models.frontdesk.provider', 'DSH_WFXM_MODEL_PROVIDER'],
   ['models.frontdesk.model', 'DSH_WFXM_MODEL'],
+  ['models.fallback.provider', 'DSH_WFXM_FALLBACK_MODEL_PROVIDER'],
+  ['models.fallback.model', 'DSH_WFXM_FALLBACK_MODEL'],
   ['media.provider', 'DSH_WFXM_IMAGE_PROVIDER'],
   ['media.baseUrl', 'DSH_WFXM_IMAGE_BASE_URL'],
   ['media.imageModel', 'DSH_WFXM_IMAGE_MODEL'],
@@ -524,7 +526,7 @@ export function validateWfxmConfig(config, { env = process.env, credentialsPath 
   if (config.models !== undefined) {
     if (!isPlainObject(config.models)) err('models', 'models 必须是映射')
     else {
-      checkKeys(config.models, ['frontdesk', 'task', 'vision', 'speech'], 'models', err)
+      checkKeys(config.models, ['frontdesk', 'task', 'vision', 'speech', 'fallback'], 'models', err)
       if (config.models.frontdesk === undefined) {
         err('models.frontdesk', '缺少前台（管家）模型 models.frontdesk')
       } else {
@@ -532,6 +534,9 @@ export function validateWfxmConfig(config, { env = process.env, credentialsPath 
       }
       if (config.models.task !== undefined) checkRole(config.models.task, 'models.task', err, ROLE_KEYS, { env })
       if (config.models.vision !== undefined) checkRole(config.models.vision, 'models.vision', err, ROLE_KEYS, { env })
+      if (config.models.fallback !== undefined) {
+        checkRole(config.models.fallback, 'models.fallback', err, ROLE_KEYS, { required: true, env })
+      }
       if (config.models.speech !== undefined) {
         checkRole(config.models.speech, 'models.speech', err, SPEECH_KEYS, { env })
         const speech = config.models.speech
@@ -704,6 +709,7 @@ export function resolveWfxmConfig(fileConfig = {}, { env = process.env, repoRoot
     taskInherited: config.models?.task === undefined && config.models?.frontdesk !== undefined,
     vision: config.models?.vision ?? null,
     speech: config.models?.speech ?? null,
+    fallback: config.models?.fallback ?? null,
   }
 
   return { config, sources, roles, deprecated: deprecatedEnvKeys(env) }
@@ -754,6 +760,7 @@ const YAML_SHAPE = {
     task: ROLE_KEYS,
     vision: ROLE_KEYS,
     speech: SPEECH_KEYS,
+    fallback: ROLE_KEYS,
   },
   media: ['provider', 'baseUrl', 'imageModel', 'understandModel', 'apiKeyRef'],
   optional: {

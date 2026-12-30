@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import {
   WfxmConfigError,
   parseYaml,
+  renderWfxmEnv,
   resolveWfxmConfig,
   validateWfxmConfig,
 } from './lib/wfxm-config.mjs'
@@ -324,6 +325,31 @@ try {
     equal(sources['runtime.foreground'], 'default', 'default source')
     equal(roles.task.model, 'deepseek-chat', 'task inherits frontdesk')
     equal(roles.taskInherited, true, 'inherited flag')
+  })
+
+  check('fallback model role validates, resolves and renders into serve.env', () => {
+    const fileConfig = parseYaml([
+      'schemaVersion: 1',
+      'runtime: { channel: loopback }',
+      'models:',
+      '  frontdesk: { provider: minimax-cn, model: DeepSeek-Flash }',
+      '  fallback: { provider: deepseek-official, model: deepseek-flash, apiKeyRef: DEEPSEEK_API_KEY }',
+    ].join('\n'))
+    const env = { HOME: '/tmp/wfxm-env-home' }
+    const valid = validateWfxmConfig(fileConfig, { env })
+    assert(valid.ok, `fallback should validate: ${JSON.stringify(valid.errors)}`)
+    const { config, roles } = resolveWfxmConfig(fileConfig, { env })
+    equal(roles.fallback.provider, 'deepseek-official', 'fallback provider exposed')
+    const rendered = renderWfxmEnv(config)
+    equal(rendered.DSH_WFXM_FALLBACK_MODEL_PROVIDER, 'deepseek-official', 'fallback provider env')
+    equal(rendered.DSH_WFXM_FALLBACK_MODEL, 'deepseek-flash', 'fallback model env')
+    const bad = validateWfxmConfig(parseYaml([
+      'schemaVersion: 1',
+      'models:',
+      '  frontdesk: { provider: minimax-cn, model: DeepSeek-Flash }',
+      '  fallback: { provider: deepseek-official }',
+    ].join('\n')), { env })
+    assert(!bad.ok && bad.errors.some((error) => error.field === 'models.fallback.model'), 'fallback model is required')
   })
 
   check('render merges serve.env, preserves unknown keys, backs up and writes 0600', () => {

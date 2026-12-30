@@ -253,6 +253,28 @@ await check('配置非法值拒绝启动（步 1），默认路径由 DATA_DIR �
   })
   assert(routed.modelProvider === 'minimax-cn' && routed.modelName === 'DeepSeek-Flash',
     'the front-desk route must reach the SDK handshake')
+  const withFallback = parseServeConfig({
+    DSH_WFXM_DATA_DIR: '/srv/x',
+    DSH_WFXM_MODEL_PROVIDER: 'minimax-cn',
+    DSH_WFXM_MODEL: 'DeepSeek-Flash',
+    DSH_WFXM_FALLBACK_MODEL_PROVIDER: 'deepseek-official',
+    DSH_WFXM_FALLBACK_MODEL: 'deepseek-flash',
+  })
+  assert(withFallback.fallbackModelProvider === 'deepseek-official'
+    && withFallback.fallbackModelName === 'deepseek-flash',
+  'the fallback route must reach the front-desk runner')
+  let fallbackError = null
+  try {
+    parseServeConfig({
+      DSH_WFXM_DATA_DIR: '/srv/x',
+      DSH_WFXM_FALLBACK_MODEL_PROVIDER: 'deepseek-official',
+    })
+  } catch (caught) {
+    fallbackError = caught
+  }
+  assert(fallbackError instanceof StartupError
+    && fallbackError.message.includes('DSH_WFXM_FALLBACK_MODEL_PROVIDER'),
+  'fallback provider/model must be configured together')
   assert(config.semanticDigest === true, 'semantic digest should default to on')
   assert(parseServeConfig({ DSH_WFXM_DATA_DIR: '/srv/x', DSH_WFXM_SEMANTIC_DIGEST: '0' }).semanticDigest === false,
     'DSH_WFXM_SEMANTIC_DIGEST=0 did not disable it')

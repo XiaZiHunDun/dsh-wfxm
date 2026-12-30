@@ -180,6 +180,7 @@ export {
 export {
   DEFAULT_DECISION_RUNNER,
   createDecisionRunner,
+  createFallbackDecisionRunner,
 } from './runner-factory.js'
 export type {
   SemanticDigestConversation,
@@ -204,6 +205,7 @@ export type {
   CreateDecisionRunnerOptions,
   DecisionRunnerHandle,
   DecisionRunnerKind,
+  ModelFallbackOptions,
 } from './runner-factory.js'
 export type {
   DshSdkTurnOptions,
