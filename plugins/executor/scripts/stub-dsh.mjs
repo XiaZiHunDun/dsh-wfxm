@@ -126,6 +126,17 @@ process.stdin.on('end', () => {
       emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
       emit({ type: 'final', text: '命令已经执行完毕。' })
       break
+    // docs/16 §12.358（F38）：先跑失败测试复现，修复后再跑同一命令通过。
+    case 'tool-failure-recovered':
+      emit({ type: 'tool_call', id: 'tool-1', tool: 'bash', input: { command: 'node --test live-math.test.js' } })
+      emit({ type: 'tool_result', id: 'tool-1', tool: 'bash', ok: false, durationMs: 12 })
+      emit({ type: 'tool_call', id: 'tool-2', tool: 'edit', input: { path: 'live-math.js' } })
+      emit({ type: 'tool_result', id: 'tool-2', tool: 'edit', ok: true, durationMs: 5 })
+      emit({ type: 'tool_call', id: 'tool-3', tool: 'bash', input: { command: 'node --test live-math.test.js' } })
+      emit({ type: 'tool_result', id: 'tool-3', tool: 'bash', ok: true, durationMs: 10 })
+      emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+      emit({ type: 'final', text: '修复完成，1 passed, 0 failed。' })
+      break
     case 'run-error':
       emit({
         type: 'status',

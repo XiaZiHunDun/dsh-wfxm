@@ -4568,6 +4568,7 @@ await check('desk: todo metadata / by-text finish / update / old query are parse
   const urgent = matchDeskAction('把“交房租”加入待办，紧急，12月20日前。', at)
   const donePut = matchDeskAction('把买牛奶标记完成。', at)
   const doneSuffix = matchDeskAction('买牛奶完成了', at)
+  const doneVerb = matchDeskAction('完成待办 买牛奶-20261230', at)
   const update = matchDeskAction('把“预约体检”改到下周，并加备注“空腹”。', at)
   const old = matchDeskAction('列出所有超过30天未完成的待办，先别删，等我确认。', at)
   const tooOld = matchDeskAction('列出超过4000天没完成的待办', at)
@@ -4578,6 +4579,7 @@ await check('desk: todo metadata / by-text finish / update / old query are parse
     && urgent?.kind === 'todo-add' && urgent.priority === 2 && urgent.dueAt === '2026-12-20'
     && donePut?.kind === 'todo-done-text' && donePut.query === '买牛奶'
     && doneSuffix?.kind === 'todo-done-text' && doneSuffix.query === '买牛奶'
+    && doneVerb?.kind === 'todo-done-text' && doneVerb.query === '买牛奶-20261230'
     && update?.kind === 'todo-update' && update.query === '预约体检'
     && update.dueAt === '2026-12-21' && update.note === '空腹'
     && old?.kind === 'todo-query-old' && old.days === 30

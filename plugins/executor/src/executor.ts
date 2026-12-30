@@ -716,7 +716,12 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     let lastRunCode: string | null = null
     // docs/16 §12.274（F10）：命令级失败是终态判据的一半。模型可以「跑完了」却失败，
     // 所以把 ok=false 的工具调用单独记下来，不靠摘要自述。
-    let failedToolResults = 0
+    // F38 (docs/16 §12.358): a failing tool call is only a terminal signal if
+    // it was never repaired. TDD-style tasks run a failing test, edit, then run
+    // the same test again successfully — that must not stay `needs_review`.
+    // Key failures by tool + command; a later success of the same key clears it.
+    const failedToolCalls = new Map<string, string>()
+    const pendingToolCalls = new Map<string, { tool: string; command: string }>()
     let lastFailedTool: string | null = null
 
     const note = (event: Record<string, unknown>): void => {
@@ -1188,6 +1193,15 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           const step = ensureStep()
           toolSeq += 1
           lastToolSpan = `tool:${task.id}:${hooks.attempt}:${step.seq}:${toolSeq}`
+          if (typeof event.id === 'string' && event.id !== '') {
+            const input = event.input
+            const command = typeof input === 'string'
+              ? input
+              : input !== null && typeof input === 'object' && typeof (input as { command?: unknown }).command === 'string'
+                ? (input as { command: string }).command
+                : JSON.stringify(input ?? '')
+            pendingToolCalls.set(event.id, { tool: toolName, command })
+          }
           note({
             event: 'tool.call',
             level: 'debug',
@@ -1211,10 +1225,18 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
           const step = currentStep ?? { seq: Math.max(stepSeq, 1), span: attemptSpan }
+          const call = typeof event.id === 'string' ? pendingToolCalls.get(event.id) : undefined
+          const failureKey = call === undefined
+            ? `${toolName}\u0000#${toolSeq}`
+            : `${call.tool}\u0000${call.command}`
           if (event.ok === false) {
-            failedToolResults += 1
+            failedToolCalls.set(failureKey, toolName)
             lastFailedTool = toolName
+          } else if (event.ok === true && call !== undefined) {
+            failedToolCalls.delete(failureKey)
+            if (failedToolCalls.size === 0) lastFailedTool = null
           }
+          if (typeof event.id === 'string') pendingToolCalls.delete(event.id)
           note({
             event: 'tool.result',
             level: 'debug',
@@ -1436,9 +1458,9 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         const goalMiss = goalMissWarning(`${body}${notes}`)
         // F10：命令失败与「自述没做成」是两条独立信号——模型可以既不复述退出码、
         // 又把任务说成完成；ok=false 的工具调用必须自己说话。
-        const toolFailure = failedToolResults === 0
+        const toolFailure = failedToolCalls.size === 0
           ? null
-          : `⚠ 本次尝试有 ${failedToolResults} 个工具调用以失败结束`
+          : `⚠ 本次尝试有 ${failedToolCalls.size} 个工具调用以失败结束`
             + `${lastFailedTool === null ? '' : `（如 ${lastFailedTool}）`}，命令失败不算完成，已转待复核`
         const warnings = [
           sideEffectEvidenceWarning(`${body}${notes}`),

@@ -1039,6 +1039,8 @@ const TODO_ADD_SHORT = /^待办\s*[:：]\s*(.+)$/
 const TODO_ADD_PUT = /^把\s*(?:[“"「]([^”"」]{1,200})[”"」]|([^，,。；;：:]{1,200}?))\s*(?:加入|加到|加进|添加到|放到|放进|记到|记入|列入)\s*(?:我的)?(?:待办事项|待办清单|待办列表|待办|清单)/
 /** `todo.match`：「把买牛奶标记完成」；编号形式由上面的三条先处理。 */
 const TODO_DONE_TEXT_PUT = /^把\s*(?:[“"「]([^”"」]{1,80})[”"」]|([^，,。；;：:]{1,80}?))\s*(?:标记为?|标记成|标成|设为|勾成)?\s*(?:已完成|完成|做完|搞定|勾掉)/
+/** `todo.match`：「完成待办 买牛奶」；编号形式由上面的三条先处理。 */
+const TODO_DONE_TEXT_VERB = /^(?:完成|做完|搞定|勾掉)\s*(?:待办|待办事项)\s*[:：]?\s*(.+)$/
 /** 「买牛奶完成了」：整句只剩「对象 + 完成」。 */
 const TODO_DONE_TEXT_SUFFIX = /^([^，,。；;：:]{1,30}?)\s*(?:已经|已)?\s*(?:完成|做完|搞定|勾掉)了?[。！!]?\s*$/
 /** 命中这些词的句子属于提醒/日程/邮件/任务，不按待办处理。 */
@@ -1204,6 +1206,11 @@ function matchTodoAdd(text: string, wall: WallClock): DeskMatch | null {
 /** `todo.match`：按文字完成。编号形式在上游已处理，这里只认「把 X 完成」「X 完成了」。 */
 function matchTodoDoneText(text: string): DeskMatch | null {
   if (TODO_DONE_TEXT_BLOCK.test(text)) return null
+  const verb = TODO_DONE_TEXT_VERB.exec(text)
+  if (verb !== null) {
+    const query = cleanTodoText(verb[1])
+    if (query !== '' && !/^(?:清单|列表|事项)$/.test(query)) return { kind: 'todo-done-text', query }
+  }
   const put = TODO_DONE_TEXT_PUT.exec(text)
   if (put !== null) {
     const query = cleanTodoText(put[1] ?? put[2] ?? '')

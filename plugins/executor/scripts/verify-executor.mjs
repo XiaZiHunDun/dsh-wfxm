@@ -1012,6 +1012,13 @@ await check('F10: ok=false 的工具调用也算未达成，不靠摘要自述',
   && store.getTask(toolFailure.id).status === 'needs_review'
   && (store.listReceipts(toolFailure.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
 
+const recoveredToolFailure = makeTask({ intent: '修复失败测试并通过' })
+const recoveredReport = await makeWorker({ STUB_MODE: 'tool-failure-recovered' }).runOnce()
+await check('F38: 失败命令经同一命令重跑通过后不再误判 needs_review', () =>
+  recoveredReport.outcome === 'succeeded'
+  && store.getTask(recoveredToolFailure.id).status === 'succeeded'
+  && !(store.listReceipts(recoveredToolFailure.id)[0]?.summary ?? '').includes('工具调用以失败结束'))
+
 // docs/16 §12.277（F9）：回执的「改动文件」必须来自 git 对账。
 await check('F9: 改动文件清单来自 git 快照，不是模型提到的那几个', async () => {
   const repo = join(dir, 'repo-f9')
