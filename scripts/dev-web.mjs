@@ -21,11 +21,13 @@
 import { createServer } from 'node:http'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createCalendarStore, renderCalendarView, viewCalendar } from '@dsh-wfxm/calendar'
 import { createDshExecutor } from '@dsh-wfxm/executor'
 import { createGrantStore } from '@dsh-wfxm/governance'
 import { createWfxmHost } from '@dsh-wfxm/host'
 import { captureMemoryFromTurn, createMemoryExplicitCapturePort, createMemoryProvider, createMemoryReadPort, createMemoryStore, createProjectLookupPort, createProviderMemoryReadPort, indexSessionTurn } from '@dsh-wfxm/knowledge'
 import { createDecisionRunner, createOrchestratorForeground } from '@dsh-wfxm/orchestrator'
+import { createExpiryPort, createReminderPort, createReminderStore, createTodoPort, createTodoStore, createWatchPort } from '@dsh-wfxm/reminder'
 import { createResourceProbe, createSystemdAdapter, probeListeningPorts, probeLogErrors, spawnRunner } from '@dsh-wfxm/svcops'
 import { createFrontDeskTaskPort } from '@dsh-wfxm/tasks'
 
@@ -78,6 +80,11 @@ const executor = mode === 'dsh'
   : stubExecutor
 
 const grants = createGrantStore(join(root, 'grants.sqlite'))
+// J4/J5/J8/J11: 与生产 serve 同库挂载生活域存储，100 轮对话才能覆盖提醒/待办/
+// 到期/监控/日程；dev harness 只负责装配，不复制业务逻辑。
+const reminders = createReminderStore(dbPath)
+const todos = createTodoStore(dbPath)
+const calendarStore = createCalendarStore(dbPath)
 
 // docs/35 L2: wire the same memory chain as production serve.mjs — front-desk
 // read port (M2), transcript index (D-1), and tiered auto-capture (M3) — so a
@@ -109,6 +116,8 @@ const host = createWfxmHost({
       }
     : null,
   worker: { verify: { cwd: workspace } },
+  reminders,
+  calendarBusyAt: (ms) => calendarStore.listEvents({ startMs: ms, endMs: ms + 1 }).length > 0,
   // Default stays the deterministic rule foreground; `DSH_WFXM_FOREGROUND=orchestrator`
   // swaps in the model-backed front desk (one tool-less dsh turn per message).
   ...process.env.DSH_WFXM_FOREGROUND !== 'orchestrator'
@@ -153,6 +162,12 @@ const host = createWfxmHost({
             memory: memoryProvider.name === 'agent-rag'
               ? createProviderMemoryReadPort(memoryProvider, { sessionStore: memoryStore })
               : createMemoryReadPort(memoryStore),
+            // 生活域端口：与 serve 一致，S1 直接落本地表，不建任务。
+            reminders: createReminderPort(reminders),
+            todos: createTodoPort(todos),
+            expiry: createExpiryPort(reminders),
+            watch: createWatchPort(reminders),
+            calendarView: ({ days }) => renderCalendarView(viewCalendar({ days }, { store: calendarStore })),
             memoryExplicitCapture: createMemoryExplicitCapturePort({
               store: memoryStore,
               provider: memoryProvider,

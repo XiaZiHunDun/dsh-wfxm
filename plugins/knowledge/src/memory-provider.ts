@@ -346,6 +346,13 @@ export interface LocalMemoryProviderOptions {
  * local store is a synchronous sqlite read. The provider below and the host
  * share this one ranking, so "what the butler saw" is the same everywhere.
  */
+const PREDICATE_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  package_manager: ['包管理器', '包管理', '依赖管理'],
+  database: ['数据库'],
+  response_style: ['回复风格', '回答风格', '说话风格'],
+  diet_constraint: ['饮食', '忌口', '过敏'],
+}
+
 export function recallFacts(store: MemoryStore, input: MemoryRecallInput): MemoryFact[] {
   const limit = Math.min(50, Math.max(1, input.limit ?? 8))
   const facts = input.projectId === null || input.projectId === undefined
@@ -355,8 +362,13 @@ export function recallFacts(store: MemoryStore, input: MemoryRecallInput): Memor
   const terms = query === '' ? [] : tokenize(query)
   const scored = facts.map((fact) => {
     const haystack = `${fact.subject} ${fact.predicate} ${fact.value}`.toLowerCase()
-    const score = terms.reduce((total, term) => (haystack.includes(term) ? total + 1 : total), 0)
-    return { fact, score }
+    const termScore = terms.reduce((total, term) => (haystack.includes(term) ? total + 1 : total), 0)
+    // F37 (docs/16 §12.357): normalized slot predicates are English
+    // (`package_manager`) while the owner asks in Chinese ("包管理器"); a tiny
+    // alias map keeps lexical recall from returning nothing for those slots.
+    const aliases = PREDICATE_ALIASES[fact.predicate] ?? []
+    const aliasScore = aliases.some((alias) => query.includes(alias)) ? 2 : 0
+    return { fact, score: termScore + aliasScore }
   })
   return (terms.length === 0 ? scored : scored.filter((item) => item.score > 0))
     .sort((left, right) => right.score - left.score

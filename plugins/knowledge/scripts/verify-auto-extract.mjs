@@ -11,6 +11,7 @@ import {
   captureMemoryFromTurn,
   createMemoryStore,
   extractMemoryCandidate,
+  recallFacts,
 } from '../lib/index.js'
 
 let pass = 0
@@ -163,6 +164,26 @@ try {
       && out.tier === 'direct'
       && live.length === 1
       && live[0].value.includes('bun')
+  })
+
+  await check('F35/F37: distinct explicit memories coexist and Chinese slot queries recall them', async () => {
+    const s = createMemoryStore(join(dir, 'f35.sqlite'))
+    try {
+      await captureMemoryFromTurn(s, { text: '记住：发布窗口固定在周二上午', projectId: null })
+      const second = await captureMemoryFromTurn(s, { text: '记住：我的默认分支是 main', projectId: null })
+      await captureMemoryFromTurn(s, { text: '更正一下：以后我改用 bun，不再用 pnpm', projectId: null })
+      const explicit = s.liveFacts({ scope: 'global', subject: 'owner', predicate: 'explicit_memory' })
+      const pkg = recallFacts(s, { text: '我平时用哪个包管理器？', projectId: null, limit: 5 })
+      const window = recallFacts(s, { text: '发布窗口定在什么时候？', projectId: null, limit: 5 })
+      return second.action === 'written'
+        && explicit.length === 2
+        && explicit.some((fact) => fact.value.includes('周二'))
+        && explicit.some((fact) => fact.value.includes('main'))
+        && pkg.some((fact) => fact.value.includes('bun'))
+        && window.some((fact) => fact.value.includes('周二'))
+    } finally {
+      s.close()
+    }
   })
 
   await check('implicit preference and dietary constraint file pending proposals', async () => {

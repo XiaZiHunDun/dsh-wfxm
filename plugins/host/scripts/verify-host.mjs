@@ -2892,6 +2892,36 @@ await check('BY: todo ack / list / done render once and record the route action'
   return ok
 })
 
+// ---- F36: desk commands must not feed long-term memory auto-capture ----------
+
+await check('F36: desk-handled turns skip memoryCapture while model turns still capture', async () => {
+  const captured = []
+  let outcome = {
+    action: 'todo-added',
+    todoId: 'td_1',
+    text: '买猫粮',
+    openCount: 1,
+    note: 'desk:todo-add',
+  }
+  const { host } = makeHost({
+    options: {
+      memoryCapture: {
+        captureTurn: (input) => {
+          captured.push(input.text)
+        },
+      },
+      foreground: (input) => ({ ...outcome, threadId: input.result.thread?.id ?? '' }),
+    },
+  })
+  await pair(host)
+  await say(host, '记一下买猫粮')
+  outcome = { action: 'reply', text: '好的', threadId: '' }
+  await say(host, '我习惯用深色主题')
+  host.close()
+  return captured.every((text) => !text.includes('买猫粮'))
+    && captured.some((text) => text.includes('深色主题'))
+})
+
 rmSync(dir, { recursive: true, force: true })
 
 console.log(`\nhost: ${pass} passed, ${fail} failed`)

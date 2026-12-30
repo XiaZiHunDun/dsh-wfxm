@@ -2787,9 +2787,13 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     // docs/35 M3: best-effort tiered auto-capture from user utterances.
     if (options.memoryCapture != null) {
       const userText = textOf(input.content)
-      const deskWroteExplicit = turn.note === 'desk:memory-explicit-remember'
-        || turn.note === 'desk:memory-commitment'
-      if (userText !== null && userText.trim() !== '' && !deskWroteExplicit) {
+      // F36 (docs/16 §12.357): deterministic desk commands already own their
+      // structured local records (reminder / todo / expiry / watch / calendar /
+      // mail rule / memory explicit). Letting auto-capture run on them both
+      // duplicates the row as a "preference" and, with generic predicates,
+      // supersedes real long-term memories. Model turns have no `desk:` note.
+      const deskHandled = typeof turn.note === 'string' && turn.note.startsWith('desk:')
+      if (userText !== null && userText.trim() !== '' && !deskHandled) {
         try {
           await options.memoryCapture.captureTurn({
             text: userText,

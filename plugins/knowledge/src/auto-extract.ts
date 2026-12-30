@@ -332,6 +332,14 @@ export function parseLlmExtractionJson(raw: string): ExtractedMemoryCandidate[] 
 const UPDATE_SIGNAL_RE = /(?:改用|改为|换成|换了|调去|搬到|搬去|以后常驻|不再|戒了|取消了)/
 
 /**
+ * F35/F37 (docs/16 §12.357): these predicates are free-form buckets, not a
+ * logical slot — two unrelated "记住 X" statements must coexist instead of
+ * the second one superseding the first. Slot predicates (package_manager,
+ * port, …) keep the existing replace-on-update behaviour.
+ */
+const GENERIC_FREE_PREDICATES = new Set(['explicit_memory', 'correction', 'standing_preference'])
+
+/**
  * True when two `subject.predicate` titles refer to the same logical slot
  * (exact match, or one is a prefix extension of the other like
  * `owner.work_location` and `owner.work_location_city` during an update).
@@ -419,9 +427,11 @@ async function persistCandidate(
     )) {
       return { action: 'duplicate', tier: 'direct', reason: 'already-live' }
     }
-    const supersedeIds = candidatesToCheck
-      .filter((hit) => hit.scope === ragScope && sameSlotTitle(hit.title, title, isUpdate))
-      .map((hit) => hit.id)
+    const supersedeIds = GENERIC_FREE_PREDICATES.has(candidate.predicate)
+      ? []
+      : candidatesToCheck
+        .filter((hit) => hit.scope === ragScope && sameSlotTitle(hit.title, title, isUpdate))
+        .map((hit) => hit.id)
     const stored = await provider.remember({
       scope: ragScope,
       ...(ragProjectId === null ? {} : { projectId: ragProjectId }),
@@ -478,7 +488,7 @@ async function persistCandidate(
 
   if (candidate.tier === 'direct') {
     const inserted = store.insertFact(prepared)
-    if (live.length === 1) {
+    if (live.length === 1 && !GENERIC_FREE_PREDICATES.has(candidate.predicate)) {
       store.supersedeFact(live[0]!.id, inserted.id)
       return {
         action: 'superseded',

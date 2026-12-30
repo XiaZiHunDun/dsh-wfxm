@@ -244,6 +244,31 @@ function memoryText(dbPath) {
   }) ?? ''
 }
 
+function lifeRows(dbPath, table, columns) {
+  return queryDb(dbPath, (db) => {
+    try {
+      return db.prepare(`SELECT ${columns} FROM ${table} ORDER BY rowid DESC`).all()
+    } catch {
+      return []
+    }
+  }) ?? []
+}
+
+function rowsMatching(rows, criteria) {
+  if (!criteria) return rows
+  const keys = Object.keys(criteria)
+  return rows.filter((row) => keys.every((key) => {
+    const want = criteria[key]
+    if (want === undefined) return true
+    const value = row[key]
+    if (typeof want === 'string' && (key.endsWith('Includes') || key.endsWith('Contains'))) {
+      const column = key.replace(/(Includes|Contains)$/, '')
+      return String(row[column] ?? '').toLowerCase().includes(want.toLowerCase())
+    }
+    return String(value ?? '').toLowerCase() === String(want).toLowerCase()
+  }))
+}
+
 function runWorkspaceTest(workspace) {
   const result = spawnSync('node', ['--test'], {
     cwd: workspace,
@@ -269,6 +294,13 @@ function evaluateTurn(turn, context) {
   const lastNewTask = newTasks.at(-1) ?? null
   const receipt = lastNewTask === null ? null : latestReceiptFor(dbPath, lastNewTask.id)
   const memory = memoryText(dbPath)
+  const life = {
+    reminders: lifeRows(dbPath, 'reminders', 'text,status,due_at,repeat'),
+    todos: lifeRows(dbPath, 'todos', 'text,status,priority,due_at,note'),
+    expiry: lifeRows(dbPath, 'expiry_items', 'name,kind,due_date,repeat,lead_days,status'),
+    watch: lifeRows(dbPath, 'watch_subscriptions', 'name,url,interval_minutes'),
+    calendar: lifeRows(dbPath, 'calendar_events', 'summary,start_at,end_at'),
+  }
 
   if (Array.isArray(expect.action) && !expect.action.includes(action)) {
     failures.push(`action=${action} not in ${JSON.stringify(expect.action)}`)
@@ -291,6 +323,13 @@ function evaluateTurn(turn, context) {
       failures.push(`reply missing any of ${JSON.stringify(expect.replyIncludesAny)}`)
     }
   }
+  if (Array.isArray(expect.replyIncludesAll) && expect.replyIncludesAll.length > 0) {
+    const tokens = expect.replyIncludesAll.map((item) => String(item).toLowerCase())
+    const missing = tokens.filter((token) => !replyLower.includes(token))
+    if (missing.length > 0) {
+      failures.push(`reply missing ${JSON.stringify(missing)}`)
+    }
+  }
   if (typeof expect.replyNotMatch === 'string' && new RegExp(expect.replyNotMatch, 'i').test(replyText)) {
     failures.push(`reply matched forbidden pattern ${expect.replyNotMatch}`)
   }
@@ -305,6 +344,36 @@ function evaluateTurn(turn, context) {
     const content = existsSync(target) ? readFileSync(target, 'utf8') : null
     if (content === null || !content.toLowerCase().includes(String(expect.workspaceFileContains.text).toLowerCase())) {
       failures.push(`workspace file ${expect.workspaceFileContains.path} missing ${expect.workspaceFileContains.text}`)
+    }
+  }
+  if (Array.isArray(expect.workspaceFileAbsent)) {
+    for (const path of expect.workspaceFileAbsent) {
+      if (existsSync(join(workspace, path))) {
+        failures.push(`workspace file ${path} still exists`)
+      }
+    }
+  }
+  const lifeExpectations = [
+    ['reminder', 'reminders', 'reminder'],
+    ['todo', 'todos', 'todo'],
+    ['expiry', 'expiry', 'expiry'],
+    ['watch', 'watch', 'watch'],
+    ['calendar', 'calendar', 'calendar'],
+  ]
+  for (const [key, table, label] of lifeExpectations) {
+    const criteria = expect[`${key}Exists`]
+    if (criteria !== undefined) {
+      const matched = rowsMatching(life[table], criteria)
+      if (matched.length === 0) {
+        failures.push(`${label} not found matching ${JSON.stringify(criteria)}`)
+      }
+    }
+    const absent = expect[`${key}Absent`]
+    if (absent !== undefined) {
+      const matched = rowsMatching(life[table], absent)
+      if (matched.length > 0) {
+        failures.push(`${label} unexpectedly found matching ${JSON.stringify(absent)}`)
+      }
     }
   }
   let test = null
@@ -326,6 +395,13 @@ function evaluateTurn(turn, context) {
     memoryMatched: expect.memoryIncludesAny
       ? expect.memoryIncludesAny.filter((token) => memory.includes(String(token).toLowerCase()))
       : undefined,
+    life: {
+      reminders: life.reminders.length,
+      todos: life.todos.length,
+      expiry: life.expiry.length,
+      watch: life.watch.length,
+      calendar: life.calendar.length,
+    },
     test,
     responseError: response.error ?? null,
   }
@@ -383,6 +459,21 @@ async function main() {
   let stopped = false
   try {
     for (const turn of turns) {
+      if (typeof turn.waitMs === 'number' && turn.waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, turn.waitMs))
+        results.push({
+          id: turn.id,
+          text: turn.text ?? `(wait ${turn.waitMs}ms)`,
+          pass: true,
+          failures: [],
+          action: 'wait',
+          newTasks: [],
+          receipt: null,
+          replies: [],
+        })
+        console.log(`PASS T${String(turn.id).padStart(2, '0')} action=wait ${turn.waitMs}ms`)
+        continue
+      }
       if (turn.restart === true) {
         await stopServer(server)
         server = startServer(args, false, serverLog)
