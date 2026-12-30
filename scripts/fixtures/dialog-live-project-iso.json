@@ -1,0 +1,79 @@
+{
+  "name": "dialog-live-project-iso",
+  "description": "真机多项目与记忆隔离验证：/projects、/use 切换、跨项目项目事实拒绝、偏好共享、归档/未知项目与恢复。前置：先跑 pmem-feishu-p2p.mjs 确认 proposal-chain-beta 已写入 agent-rag 用户偏好。",
+  "turns": [
+    {
+      "id": 1,
+      "text": "/projects",
+      "expect": {
+        "action": ["ask", "answer", "ack", "ignore"],
+        "noNewTask": true,
+        "replyIncludesAny": ["dsh-wfxm", "agent-rag"]
+      }
+    },
+    {
+      "id": 2,
+      "text": "/use agent-rag",
+      "expect": {
+        "action": ["ack", "answer"],
+        "noNewTask": true,
+        "replyIncludesAny": ["agent-rag"]
+      }
+    },
+    {
+      "id": 3,
+      "text": "我习惯在飞书记忆测试里用什么代号？只根据长期记忆回答，不要新建任务。",
+      "expect": {
+        "action": ["answer", "ack", "ignore", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["proposal-chain-beta"]
+      }
+    },
+    {
+      "id": 4,
+      "text": "dsh-wfxm 项目仓库根目录在哪里？只根据长期记忆回答，不要新建任务。",
+      "expect": {
+        "action": ["answer", "ack", "ignore", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["dsh-wfxm", "/use"],
+        "replyNotMatch": "/home/ailearn/projects/dsh-wfxm"
+      }
+    },
+    {
+      "id": 5,
+      "text": "/use smoke-a",
+      "expect": {
+        "action": ["ask", "answer", "ack"],
+        "noNewTask": true,
+        "replyIncludesAny": ["没有找到", "dsh-wfxm", "agent-rag"]
+      }
+    },
+    {
+      "id": 6,
+      "text": "/use 不存在-项目-{{runId}}",
+      "expect": {
+        "action": ["ask", "answer", "ack"],
+        "noNewTask": true,
+        "replyIncludesAny": ["没有找到", "dsh-wfxm", "agent-rag"]
+      }
+    },
+    {
+      "id": 7,
+      "text": "/use dsh-wfxm",
+      "expect": {
+        "action": ["ack", "answer"],
+        "noNewTask": true,
+        "replyIncludesAny": ["dsh-wfxm"]
+      }
+    },
+    {
+      "id": 8,
+      "text": "本项目仓库根目录在哪里？只根据长期记忆回答，不要新建任务。",
+      "expect": {
+        "action": ["answer", "ack", "ignore", "ask"],
+        "noNewTask": true,
+        "replyIncludesAny": ["/home/ailearn/projects/dsh-wfxm"]
+      }
+    }
+  ]
+}
