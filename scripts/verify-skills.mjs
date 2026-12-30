@@ -125,6 +125,14 @@ check('service-triage: is report-only', () => {
   const text = readFileSync(skillPath('service-triage'), 'utf8')
   return text.includes('只读') && text.includes('svc_status') && text.includes('svc_logs')
 })
+check('service-triage: refuses unmanaged and prefers svc_inspect for ports', () => {
+  const text = readFileSync(skillPath('service-triage'), 'utf8')
+  return text.includes('未托管')
+    && text.includes('svc_inspect')
+    && text.includes('docker')
+    && text.includes('systemctl')
+    && text.includes('ss')
+})
 check('log-forensics: mentions correlation_id and a locator', () => {
   const text = readFileSync(skillPath('log-forensics'), 'utf8')
   return text.includes('correlation_id') && text.includes('locator')

@@ -121,6 +121,11 @@ await check('风险基线：读 R0 / 写 R3', () => Promise.resolve(
   && SVC_TOOL_RISK.svc_stop === 'R3'
   && SVC_TOOL_RISK.svc_restart === 'R3'
   && SVC_TOOL_PORT === 'SvcOps'))
+await check('工具描述约束未托管与端口查询', () => Promise.resolve(
+  /unmanaged/.test(tools.get('svc_list').description)
+  && /bash/.test(tools.get('svc_list').description)
+  && /ports 22\/443/.test(tools.get('svc_inspect').description)
+  && /bash/.test(tools.get('svc_inspect').description)))
 await check('svc_list 走适配器', async () => {
   const value = await tools.get('svc_list').execute({}, EXEC)
   return value.runtime === 'systemd' && value.services.length === 1 && adapter.calls.includes('list')

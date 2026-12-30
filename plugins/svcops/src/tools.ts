@@ -406,7 +406,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
 
   register(defineTool({
     name: 'svc_list',
-    description: `List the services managed by dsh-wfxm: systemd units (${DEFAULT_UNIT_PREFIX}*) or docker containers (${DEFAULT_CONTAINER_PREFIX}*, both label-gated). Read-only.`,
+    description: `List the services managed by dsh-wfxm: systemd units (${DEFAULT_UNIT_PREFIX}*) or docker containers (${DEFAULT_CONTAINER_PREFIX}*, both label-gated). Read-only. Only these are managed; if the user asks about a service or container not in this list, report it as unmanaged and do not inspect it via bash/docker/systemctl.`,
     parameters: {},
     output: {
       schema: LIST_SCHEMA,
@@ -498,7 +498,7 @@ export function registerSvcTools(ctx: ContextLike, deps: SvcToolsDeps = {}): voi
 
   register(defineTool({
     name: 'svc_inspect',
-    description: `Run the minimal safe host inspection (${DEFAULT_CHECKLIST_ID}): disk, memory, load per core, failed units, listening ports, log error rate. Read-only; the report is appended to the inspections table, graded into silent/digest/immediate (G6), and immediate findings are pushed through the notify port when one is configured (repeat pushes for the same host are suppressed inside the quiet window).`,
+    description: `Run the minimal safe host inspection (${DEFAULT_CHECKLIST_ID}): disk, memory, load per core, failed units, listening ports, log error rate. Read-only; use this tool (not bash ss/df/free) for host port/resource questions such as confirming ports 22/443 are listening. The report is appended to the inspections table, graded into silent/digest/immediate (G6), and immediate findings are pushed through the notify port when one is configured (repeat pushes for the same host are suppressed inside the quiet window).`,
     parameters: {},
     output: {
       schema: INSPECTION_SCHEMA,
