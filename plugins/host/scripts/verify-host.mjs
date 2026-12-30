@@ -142,6 +142,21 @@ async function say(host, text, options = {}) {
   return { result, msgId }
 }
 
+await check('T-D10: host worker.count starts that many resident workers (clamped 1..8)', () => {
+  const two = makeHost({ options: { worker: { count: 2 } } })
+  const many = makeHost({ options: { worker: { count: 99 } } })
+  const one = makeHost()
+  try {
+    return two.host.workers.length === 2
+      && many.host.workers.length === 8
+      && one.host.workers.length === 1
+  } finally {
+    two.host.close()
+    many.host.close()
+    one.host.close()
+  }
+})
+
 // ---- #6 未配对：静默拒绝，不建任务、不出站 -------------------------------------------
 
 await check('an unpaired identity is rejected: no task, no outbound', async () => {

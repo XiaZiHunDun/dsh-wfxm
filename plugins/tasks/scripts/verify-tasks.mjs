@@ -2865,6 +2865,43 @@ await check('CC priority: a background task waiting 10+ minutes is promoted (no 
   }
 })
 
+await check('T-D10: maxBackgroundRunning reserves a slot for human work', () => {
+  const priorityStore = createTaskStore(join(dir, 'td10-background-cap.sqlite'))
+  try {
+    const backgroundA = priorityStore.createTask({
+      intent: 'bg A', riskLevel: 'R1', priority: 'background',
+    })
+    const backgroundB = priorityStore.createTask({
+      intent: 'bg B', riskLevel: 'R1', priority: 'background',
+    })
+    const human = priorityStore.createTask({ intent: 'human', riskLevel: 'R1' })
+    const first = priorityStore.claimTask({
+      owner: 'w1', leaseMs: 60_000, now: workerNow(), maxBackgroundRunning: 1,
+    })
+    const second = priorityStore.claimTask({
+      owner: 'w2', leaseMs: 60_000, now: workerNow(), maxBackgroundRunning: 1,
+    })
+    const blocked = priorityStore.claimTask({
+      owner: 'w3', leaseMs: 60_000, now: workerNow(), maxBackgroundRunning: 1,
+    })
+    const uncapped = priorityStore.claimTask({ owner: 'w4', leaseMs: 60_000, now: workerNow() })
+    let invalid = null
+    try {
+      priorityStore.claimTask({ owner: 'w5', leaseMs: 60_000, maxBackgroundRunning: -1 })
+    } catch (error) {
+      invalid = error
+    }
+    return first?.id === human.id
+      && second?.id === backgroundA.id
+      && blocked === null
+      && uncapped?.id === backgroundB.id
+      && invalid !== null
+      && invalid.code === 'invalid-input'
+  } finally {
+    priorityStore.close()
+  }
+})
+
 await check('CC receipts: terminal transitions map to ready/failed/dropped with seq 1,2,…', () => {
   const receiptStore = createTaskStore(join(dir, 'cc-receipt-outcome.sqlite'))
   try {

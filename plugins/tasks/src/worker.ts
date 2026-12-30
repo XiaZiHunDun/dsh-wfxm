@@ -189,6 +189,8 @@ export interface TaskWorkerOptions {
   /** P6-1: structured trace + attempt rows; absent means no telemetry. */
   telemetry?: TaskTelemetryPort | null
   owner?: string
+  /** T-D10: cap concurrent `background` tasks; omitted = no cap. */
+  maxBackgroundRunning?: number
   leaseMs?: number
   heartbeatMs?: number
   /** Backoff ladder for transient failures; the last value repeats. */
@@ -1015,7 +1017,14 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
         }
       }
     }
-    const task = store.claimTask({ owner, leaseMs, now: now() })
+    const task = store.claimTask({
+      owner,
+      leaseMs,
+      now: now(),
+      ...options.maxBackgroundRunning === undefined
+        ? {}
+        : { maxBackgroundRunning: options.maxBackgroundRunning },
+    })
     if (task === null) return idle()
     beginAttemptTracking(task)
 

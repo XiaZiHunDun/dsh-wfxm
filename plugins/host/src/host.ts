@@ -415,6 +415,8 @@ export interface HostProgressOptions {
 
 export interface HostWorkerOptions {
   owner?: string
+  /** T-D10: number of resident workers (1..8); defaults to 1. */
+  count?: number
   leaseMs?: number
   heartbeatMs?: number
   backoffMs?: readonly number[]
@@ -669,6 +671,8 @@ export interface WfxmHost {
   readonly ports: HostPorts
   readonly dispatcher: OutboxDispatcher | null
   readonly worker: TaskWorker
+  /** T-D10: all resident workers; `worker` is the first one. */
+  readonly workers: readonly TaskWorker[]
   ingest(input: IngestInboundInput): Promise<HostIngestResult>
   /** P2-2: 等待正在执行的 `/eval run l2` 落库（测试/停机用）。 */
   drainEval(): Promise<void>
@@ -1128,29 +1132,43 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     })
 
   const workerOptions = options.worker ?? {}
-  const worker = createTaskWorker({
-    store: tasks,
-    execute: options.executor,
-    snapshot: options.snapshot ?? null,
-    // docs/16 §12.273 (F15): a failed attempt undoes its own writes, so a
-    // half-applied workspace never outlives the receipt that reports it.
-    rollback: options.rollback ?? null,
-    changes: changes === null ? null : createTaskChangePort(changes),
-    telemetry,
-    now,
-    ...workerOptions.owner === undefined ? {} : { owner: workerOptions.owner },
-    ...workerOptions.leaseMs === undefined ? {} : { leaseMs: workerOptions.leaseMs },
-    ...workerOptions.heartbeatMs === undefined ? {} : { heartbeatMs: workerOptions.heartbeatMs },
-    ...workerOptions.backoffMs === undefined ? {} : { backoffMs: workerOptions.backoffMs },
-    ...workerOptions.resourceLocks === undefined ? {} : { resourceLocks: workerOptions.resourceLocks },
-    ...workerOptions.resourceTtlSec === undefined ? {} : { resourceTtlSec: workerOptions.resourceTtlSec },
-    ...workerOptions.resourceRetryMs === undefined ? {} : { resourceRetryMs: workerOptions.resourceRetryMs },
-    // Slice CC (M8): the daily gate only works if serve's config reaches the worker.
-    ...workerOptions.dailyTokenBudget === undefined ? {} : { dailyTokenBudget: workerOptions.dailyTokenBudget },
-    ...workerOptions.verify === undefined ? {} : { verify: workerOptions.verify },
-    onArtifacts: sendArtifacts,
-    onError: (error) => logger?.warn?.(`worker error: ${messageOf(error)}`),
-  })
+  const workerCount = Number.isInteger(workerOptions.count)
+    ? Math.min(8, Math.max(1, workerOptions.count as number))
+    : 1
+  // T-D10: with N workers reserve one claim slot for owner-initiated work by
+  // capping concurrent background tasks at N-1.
+  const backgroundLimit = workerCount > 1 ? workerCount - 1 : undefined
+  const workers: TaskWorker[] = []
+  for (let index = 0; index < workerCount; index += 1) {
+    const owner = workerOptions.owner === undefined
+      ? undefined
+      : index === 0 ? workerOptions.owner : `${workerOptions.owner}-${index + 1}`
+    workers.push(createTaskWorker({
+      store: tasks,
+      execute: options.executor,
+      snapshot: options.snapshot ?? null,
+      // docs/16 §12.273 (F15): a failed attempt undoes its own writes, so a
+      // half-applied workspace never outlives the receipt that reports it.
+      rollback: options.rollback ?? null,
+      changes: changes === null ? null : createTaskChangePort(changes),
+      telemetry,
+      now,
+      ...owner === undefined ? {} : { owner },
+      ...backgroundLimit === undefined ? {} : { maxBackgroundRunning: backgroundLimit },
+      ...workerOptions.leaseMs === undefined ? {} : { leaseMs: workerOptions.leaseMs },
+      ...workerOptions.heartbeatMs === undefined ? {} : { heartbeatMs: workerOptions.heartbeatMs },
+      ...workerOptions.backoffMs === undefined ? {} : { backoffMs: workerOptions.backoffMs },
+      ...workerOptions.resourceLocks === undefined ? {} : { resourceLocks: workerOptions.resourceLocks },
+      ...workerOptions.resourceTtlSec === undefined ? {} : { resourceTtlSec: workerOptions.resourceTtlSec },
+      ...workerOptions.resourceRetryMs === undefined ? {} : { resourceRetryMs: workerOptions.resourceRetryMs },
+      // Slice CC (M8): the daily gate only works if serve's config reaches the worker.
+      ...workerOptions.dailyTokenBudget === undefined ? {} : { dailyTokenBudget: workerOptions.dailyTokenBudget },
+      ...workerOptions.verify === undefined ? {} : { verify: workerOptions.verify },
+      onArtifacts: sendArtifacts,
+      onError: (error) => logger?.warn?.(`worker error: ${messageOf(error)}`),
+    }))
+  }
+  const worker = workers[0] as TaskWorker
 
   const progressOptions = options.progress ?? {}
   const progressRelay = options.progress === null
@@ -1258,7 +1276,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
 
   function stop(): void {
     workerStarted = false
-    worker.stop()
+    for (const item of workers) item.stop()
     if (pumpTimer !== null) clearInterval(pumpTimer)
     pumpTimer = null
   }
@@ -1382,10 +1400,10 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     }
     // Stop claiming new work in this process too; the file gate alone would
     // only take effect after a restart.
-    worker.stop()
+    for (const item of workers) item.stop()
     for (const task of tasks.listTasks({ status: 'running', limit: 100 })) {
       try {
-        worker.cancel(task.id)
+        for (const item of workers) item.cancel(task.id)
         tasks.transition(task.id, {
           to: 'paused',
           reason: 'halt:global',
@@ -1402,7 +1420,9 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
   function resumeAll(): { halted: boolean } {
     if (haltFile === null) throw new Error('global stop is not configured')
     rmSync(haltFile, { force: true })
-    if (workerStarted && !isHalted()) worker.start({ intervalMs: workerOptions.intervalMs ?? 1_000 })
+    if (workerStarted && !isHalted()) {
+      for (const item of workers) item.start({ intervalMs: workerOptions.intervalMs ?? 1_000 })
+    }
     logger?.info?.('global stop released')
     return { halted: false }
   }
@@ -3204,6 +3224,7 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
     ports,
     dispatcher,
     worker,
+    workers,
 
     ingest,
     requestApproval,
@@ -3244,7 +3265,9 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       }
       // A restart while the halt file exists stays stopped; the pump still
       // runs so the owner can receive `全局恢复`.
-      if (!isHalted()) worker.start({ intervalMs: workerOptions.intervalMs ?? 1_000 })
+      if (!isHalted()) {
+        for (const item of workers) item.start({ intervalMs: workerOptions.intervalMs ?? 1_000 })
+      }
       if (pumpTimer !== null) return
       const intervalMs = options.pumpIntervalMs ?? 1_000
       pumpTimer = setInterval(() => {

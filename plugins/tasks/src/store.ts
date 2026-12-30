@@ -599,6 +599,12 @@ export interface ClaimTaskInput {
    * wakeable task first). Either way `claimTask` is the only way into `running`.
    */
   taskId?: string
+  /**
+   * T-D10: when set, a `background` task is not claimed while this many
+   * background tasks are already running. Hosts with N workers pass N-1 so one
+   * slot stays reserved for owner-initiated (`human`) work.
+   */
+  maxBackgroundRunning?: number
   now?: Date
 }
 
@@ -1165,7 +1171,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
      WHERE id = ?
   `)
   const selectWakeable = db.prepare(`
-    SELECT id, attempt, max_attempts FROM tasks
+    SELECT id, attempt, max_attempts, priority FROM tasks
      WHERE status = 'queued'
        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
      ORDER BY CASE WHEN priority = 'human' OR created_at <= ? THEN 0 ELSE 1 END,
@@ -1173,10 +1179,14 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
      LIMIT 1
   `)
   const selectWakeableById = db.prepare(`
-    SELECT id, attempt, max_attempts FROM tasks
+    SELECT id, attempt, max_attempts, priority FROM tasks
      WHERE status = 'queued'
        AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
        AND id = ?
+  `)
+  const countRunningBackground = db.prepare(`
+    SELECT COUNT(*) AS count FROM tasks
+     WHERE status = 'running' AND priority = 'background'
   `)
   const claimTaskRow = db.prepare(`
     UPDATE tasks
@@ -2305,6 +2315,13 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       if (!Number.isInteger(input.leaseMs) || input.leaseMs <= 0) {
         throw new TaskError('invalid-input', 'leaseMs must be a positive integer')
       }
+      const maxBackgroundRunning = input.maxBackgroundRunning
+      if (
+        maxBackgroundRunning !== undefined
+        && (!Number.isInteger(maxBackgroundRunning) || maxBackgroundRunning < 0)
+      ) {
+        throw new TaskError('invalid-input', 'maxBackgroundRunning must be a non-negative integer')
+      }
       const now = input.now ?? new Date()
       const nowIso = now.toISOString()
       const starvationCutoff = new Date(now.getTime() - BACKGROUND_STARVATION_MS).toISOString()
@@ -2312,8 +2329,13 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       return db.transaction(() => {
         const candidate = (input.taskId === undefined
           ? selectWakeable.get(nowIso, starvationCutoff)
-          : selectWakeableById.get(nowIso, input.taskId)) as { id: string } | undefined
+          : selectWakeableById.get(nowIso, input.taskId)) as
+            { id: string; priority: string } | undefined
         if (candidate === undefined) return null
+        if (candidate.priority === 'background' && maxBackgroundRunning !== undefined) {
+          const running = (countRunningBackground.get() as { count: number }).count
+          if (running >= maxBackgroundRunning) return null
+        }
         const claimed = claimTaskRow.run(owner, leaseUntil, nowIso, candidate.id)
         if (claimed.changes !== 1) return null
         const task = getTask(candidate.id) as Task

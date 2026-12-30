@@ -741,6 +741,11 @@ async function main() {
           haltFile: process.env.DSH_WFXM_HALT_FILE
             ?? join(process.env.DSH_WFXM_DATA_DIR ?? fileURLToPath(new URL('..', import.meta.url)), 'KILL'),
           worker: {
+            // T-D10: 常驻 worker 数（1..8，默认 1）；>1 时保留 1 个槽给 human 任务。
+            count: (() => {
+              const raw = Number(process.env.DSH_WFXM_WORKERS ?? 1)
+              return Number.isInteger(raw) && raw >= 1 ? Math.min(8, raw) : 1
+            })(),
             resourceLocks: config.resourceLocks,
             // Slice CC (M8): 0 disables the daily gate.
             dailyTokenBudget: config.dailyTokenBudget,
