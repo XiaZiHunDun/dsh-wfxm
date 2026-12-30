@@ -111,7 +111,9 @@ export function createFrontDeskTaskPort(
       // The model never raises risk; this deterministic layer may (17 §7.1),
       // and attaches the template assertion that makes the escalation verifiable.
       const plan = planTaskRiskForTexts(input.intent, input.sourceText, input.risk)
-      const task = tasks.createTask({
+      // T-D7: task + assertions + owner thread are one transaction, so a
+      // concurrent binding conflict cannot leave a half-created task.
+      const { task } = tasks.submitTask({
         intent: input.intent,
         sourceText: input.sourceText,
         scope: input.scope ?? null,
@@ -122,13 +124,8 @@ export function createFrontDeskTaskPort(
         originMsgId: input.originMsgId,
         projectId: input.projectId,
         correlationId: input.correlationId,
-      })
-      for (const assertion of plan.assertions) tasks.addAssertion(task.id, assertion)
-      tasks.bindThread({
-        taskId: task.id,
-        threadId: input.threadId,
-        relation: 'default_owner',
-        anchorMsgId: input.originMsgId,
+        assertions: plan.assertions,
+        thread: { threadId: input.threadId, anchorMsgId: input.originMsgId },
       })
       return plan.reasons.length === 0
         ? { taskId: task.id }

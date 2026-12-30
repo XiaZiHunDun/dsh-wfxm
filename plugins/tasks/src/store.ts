@@ -302,8 +302,29 @@ export interface AgentRagOutboxRow {
   createdAt: string
 }
 
+export interface SubmitTaskInput extends CreateTaskInput {
+  /** Template assertions created in the same transaction as the task. */
+  assertions?: readonly PreparedAssertion[]
+  /** Owner thread binding created in the same transaction as the task. */
+  thread: {
+    threadId: string
+    anchorMsgId?: string | null
+  }
+}
+
+export interface SubmitTaskResult {
+  task: Task
+  created: boolean
+}
+
 export interface TaskStore {
   createTask(input: CreateTaskInput): Task
+  /**
+   * T-D7: create task + template assertions + default_owner thread binding in
+   * one immediate transaction. Duplicate `originMsgId` returns the existing
+   * task without adding assertions or bindings again.
+   */
+  submitTask(input: SubmitTaskInput): SubmitTaskResult
   /**
    * Slice BV: stamp inbox provenance on a `queued` task created by the front
    * desk's `task_submit` tool. Idempotent; refuses terminal/running tasks.
@@ -2041,7 +2062,32 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     }
   }
 
-  return {
+  /** Run in the current transaction when nested; otherwise open an immediate one. */
+  const runInTransaction = <T>(fn: () => T): T => (
+    db.inTransaction ? fn() : db.transaction(fn).immediate()
+  )
+
+  const store: TaskStore = {
+    submitTask(input) {
+      const { assertions = [], thread, ...createInput } = input
+      return runInTransaction(() => {
+        const origin = typeof createInput.originMsgId === 'string' ? createInput.originMsgId.trim() : ''
+        if (origin !== '') {
+          const existing = selectTaskByOriginMsgId.get(origin) as TaskRow | undefined
+          if (existing !== undefined) return { task: toTask(existing), created: false }
+        }
+        const task = store.createTask(createInput)
+        for (const assertion of assertions) store.addAssertion(task.id, assertion)
+        store.bindThread({
+          taskId: task.id,
+          threadId: thread.threadId,
+          relation: 'default_owner',
+          anchorMsgId: thread.anchorMsgId ?? null,
+        })
+        return { task, created: true }
+      })
+    },
+
     createTask(input) {
       if (typeof input.intent !== 'string' || input.intent.trim() === '') {
         throw new TaskError('invalid-task', 'intent must not be empty')
@@ -2125,7 +2171,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       for (let attempt = 0; attempt < 4 && !inserted; attempt += 1) {
         task.taskRef = generateTaskRef()
         try {
-          db.transaction(() => {
+          runInTransaction(() => {
             insertTask.run(
               task.id,
               task.projectId,
@@ -2163,7 +2209,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
                 reason: input.holdReason ?? 'front-desk-draft',
               })
             }
-          }).immediate()
+          })
           inserted = true
         } catch (error) {
           if (isOriginMsgIdUniqueViolation(error) && task.originMsgId !== null) {
@@ -2958,4 +3004,5 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
       db.close()
     },
   }
+  return store
 }

@@ -157,6 +157,67 @@ await check('front desk submit stores the owner wording beside the rewritten int
     && (submitted.note ?? '').startsWith('risk-escalated:')
 })
 
+await check('T-D7: submit creates task, assertions and thread atomically and is idempotent', () => {
+  const atomicStore = createTaskStore(join(dir, 'frontdesk-atomic.sqlite'))
+  try {
+    const port = createFrontDeskTaskPort(atomicStore)
+    const input = {
+      intent: '修复配置并确认服务可用',
+      sourceText: sourceWording,
+      risk: 'R1',
+      expert: null,
+      threadId: 'thread-atomic-ok',
+      originMsgId: 'msg-atomic-ok',
+      correlationId: 'corr-atomic-ok',
+      projectId: null,
+    }
+    const first = port.submit(input)
+    const second = port.submit(input)
+    const task = atomicStore.getTask(first.taskId)
+    const assertions = atomicStore.listAssertions(first.taskId)
+    const threads = atomicStore.listTaskThreads({ taskId: first.taskId, liveOnly: true })
+    const events = atomicStore.listEvents(first.taskId).filter((event) => event.type === 'task.created')
+
+    const blocker = atomicStore.createTask({ intent: '占住线程', riskLevel: 'R1' })
+    atomicStore.bindThread({
+      taskId: blocker.id,
+      threadId: 'thread-atomic-conflict',
+      relation: 'default_owner',
+    })
+    const beforeTasks = atomicStore.listTasks().length
+    const beforeAssertions = atomicStore.listAssertions(blocker.id).length
+    let conflict = null
+    try {
+      port.submit({
+        ...input,
+        threadId: 'thread-atomic-conflict',
+        originMsgId: 'msg-atomic-conflict',
+      })
+    } catch (error) {
+      conflict = error
+    }
+    const afterTasks = atomicStore.listTasks().length
+    const afterAssertions = atomicStore.listAssertions(blocker.id).length
+    const rolledBack = atomicStore.listTaskThreads({ threadId: 'thread-atomic-conflict', liveOnly: true })
+    return first.taskId === second.taskId
+      && task?.status === 'queued'
+      && task.riskLevel === 'R2'
+      && assertions.length === 1
+      && assertions[0].kind === 'file_exists'
+      && threads.length === 1
+      && threads[0].relation === 'default_owner'
+      && events.length === 1
+      && conflict !== null
+      && conflict.code === 'conflict'
+      && afterTasks === beforeTasks
+      && afterAssertions === beforeAssertions
+      && rolledBack.length === 1
+      && rolledBack[0].taskId === blocker.id
+  } finally {
+    atomicStore.close()
+  }
+})
+
 await check('front desk cancel aborts the live attempt before it flips the row', () => {
   // docs/23 FR-T92: a stop must free the worker, not just rewrite the status.
   const cancelStore = createTaskStore(join(dir, 'frontdesk-cancel.sqlite'))
