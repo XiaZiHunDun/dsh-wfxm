@@ -430,13 +430,22 @@ if (matrix) {
     return `rejected, patched ${row.externalMsgId}`
   })
 
-  await check('matrix/timeout: 审批超时后状态过期并回写原卡片', async () => {
+  await check('matrix/timeout: 真实 waiting_approval 任务超时转 failed、回执送达并回写原卡片', async () => {
+    await settle()
     const thread = matrixThread()
+    const taskTurn = await send('看看磁盘占用（自动化验证-审批超时任务）')
+    assert(taskTurn.foreground?.action === 'task-created', `foreground=${JSON.stringify(taskTurn.foreground)}`)
+    const timeoutTaskId = taskTurn.foreground.taskId
+    const queued = host.stores.tasks.getTask(timeoutTaskId)
+    assert(queued?.status === 'queued', `task.status=${queued?.status}`)
+    host.stores.tasks.holdForApproval({ taskId: timeoutTaskId, reason: 'risk:R3' })
+    const waiting = host.stores.tasks.getTask(timeoutTaskId)
+    assert(waiting?.status === 'waiting_approval', `task.status=${waiting?.status}`)
     const issued = host.requestApproval({
-      level: 'R2',
-      summary: '真机矩阵：审批超时',
-      impact: { scene: 'release-smoke', matrix: 'timeout' },
-      taskId,
+      level: 'R3',
+      summary: '真机矩阵：真实任务审批超时',
+      impact: { scene: 'release-smoke', matrix: 'timeout', taskId: timeoutTaskId },
+      taskId: timeoutTaskId,
       threadId: thread.id,
       chatId,
       channelId,
@@ -451,11 +460,24 @@ if (matrix) {
     assert((pumped.expired ?? 0) >= 1, `expired=${pumped.expired}`)
     const updated = approvals.get(issued.approvalId)
     assert(updated?.status === 'expired', `approval.status=${updated?.status}`)
+    const failedTask = host.stores.tasks.getTask(timeoutTaskId)
+    assert(failedTask?.status === 'failed', `task.status=${failedTask?.status}`)
     const row = latestApprovalUpdate()
     assert(row !== undefined, '没有 approval.update 出站')
     assert(row.externalMsgId === card.externalMsgId, `patched=${row.externalMsgId}`)
     assert(row.payload?.decision === 'expired', `decision=${row.payload?.decision}`)
-    return `expired, patched ${row.externalMsgId}`
+    const ref = failedTask.taskRef ?? timeoutTaskId.slice(0, 8)
+    assert(String(row.payload?.text ?? '').includes(ref), `text=${row.payload?.text}`)
+    assert(String(row.payload?.text ?? '').includes('未执行任何操作'), `text=${row.payload?.text}`)
+    await settle()
+    const receipts = host.stores.tasks.listReceipts(timeoutTaskId)
+    const waitingReceipt = receipts.find((item) => item.outcome === 'waiting_approval')
+    const failedReceipt = receipts.find((item) => item.outcome === 'failed')
+    assert(waitingReceipt !== undefined, '缺少 waiting_approval 回执')
+    assert(failedReceipt?.summary === '审批在答复前过期，任务未执行', `summary=${failedReceipt?.summary}`)
+    assert(failedReceipt.deliveredAt !== null, '超时失败回执未送达')
+    assert(failedReceipt.externalMsgId?.startsWith('om_') === true, `receipt=${failedReceipt.externalMsgId}`)
+    return `task=${ref} failed, receipt=${failedReceipt.externalMsgId}, patched ${row.externalMsgId}`
   })
 }
 
