@@ -386,6 +386,11 @@ export interface TaskStore {
     evidenceRefs?: readonly string[]
     round?: number | null
     externalMsgId?: string | null
+    /**
+     * T-D12: non-terminal receipts already surfaced by another path (approval
+     * card / progress notice) set this so the receipt relay does not re-send.
+     */
+    deliveredAt?: string | null
   }): Receipt
   listReceipts(taskId: string): Receipt[]
 
@@ -1349,7 +1354,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     INSERT INTO receipts(
       id, task_id, round, outcome, seq, summary, evidence_locator, evidence_refs,
       external_msg_id, delivered_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const nextReceiptSeq = db.prepare(
     'SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM receipts WHERE task_id = ?',
@@ -1597,6 +1602,7 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     evidenceRefs?: readonly string[]
     round?: number | null
     externalMsgId?: string | null
+    deliveredAt?: string | null
   }): Receipt {
     if (typeof input.summary !== 'string' || input.summary.trim() === '') {
       throw new TaskError('invalid-task', 'receipt summary must not be empty')
@@ -1604,8 +1610,9 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
     if (!RECEIPT_OUTCOMES.includes(input.outcome)) {
       throw new TaskError('invalid-task', `unknown receipt outcome ${JSON.stringify(input.outcome)}`)
     }
-    return db.transaction(() => {
+    return runInTransaction(() => {
       const seqRow = nextReceiptSeq.get(input.taskId) as { seq: number }
+      const createdAt = new Date().toISOString()
       const receipt: Receipt = {
         id: uuidv7(),
         taskId: input.taskId,
@@ -1616,8 +1623,8 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         evidenceLocator: input.evidenceLocator ?? null,
         evidenceRefs: [...(input.evidenceRefs ?? [])],
         externalMsgId: input.externalMsgId ?? null,
-        deliveredAt: null,
-        createdAt: new Date().toISOString(),
+        deliveredAt: input.deliveredAt ?? null,
+        createdAt,
       }
       insertReceipt.run(
         receipt.id,
@@ -1629,10 +1636,11 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         receipt.evidenceLocator,
         receipt.evidenceRefs.length === 0 ? null : JSON.stringify(receipt.evidenceRefs),
         receipt.externalMsgId,
+        receipt.deliveredAt,
         receipt.createdAt,
       )
       return receipt
-    }).immediate()
+    })
   }
 
   function beginCheckpoint(input: BeginCheckpointInput): TaskCheckpoint {
@@ -1735,6 +1743,23 @@ export function createTaskStore(dbPath: string, options: TaskStoreOptions = {}):
         from: 'queued',
         to: 'waiting_approval',
         ...input.reason === undefined ? {} : { reason: input.reason },
+      })
+      // T-D12: persist the waiting_approval receipt; the approval card is the
+      // user-facing message, so mark it delivered to keep the receipt relay
+      // from sending a duplicate.
+      const at = new Date().toISOString()
+      const receipt = writeReceipt({
+        taskId: task.id,
+        outcome: 'waiting_approval',
+        round: task.round,
+        summary: `等待审批：${task.intent}`,
+        evidenceRefs: [`risk:${task.riskLevel}`],
+        deliveredAt: at,
+      })
+      appendEvent(task.id, 'task.receipt', {
+        receiptId: receipt.id,
+        round: receipt.round,
+        outcome: receipt.outcome,
       })
       return getTask(task.id) as Task
     }).immediate()

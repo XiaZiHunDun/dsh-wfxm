@@ -73,6 +73,11 @@ export interface TaskProgressOptions {
   presentation?: boolean
   /** Slice BT observability: metadata only, never the body. */
   onPresented?: (meta: PresentationMeta) => void
+  /**
+   * T-D12: called after a milestone progress notice is enqueued, so the host
+   * can persist a `progress` receipt for audit/query aggregation.
+   */
+  onProgress?: (input: { taskId: string; summary: string; milestoneMs: number }) => void
 }
 
 export interface TaskProgressReport {
@@ -204,6 +209,15 @@ export function createTaskProgressRelay(options: TaskProgressOptions): TaskProgr
           )
           if (outcome === 'enqueued') {
             if (presentation !== null) options.onPresented?.(presentation.meta)
+            try {
+              options.onProgress?.({
+                taskId: snapshot.taskId,
+                summary: legacy,
+                milestoneMs: milestone,
+              })
+            } catch {
+              // Receipt persistence must never block the progress notice.
+            }
             report.enqueued += 1
           } else report.skippedDuplicate += 1
         }

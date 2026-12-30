@@ -137,6 +137,10 @@ function outcomeLabel(outcome: string | null | undefined): string | null {
     case 'dropped': return '已取消'
     // A parked task is resumable; the header must not claim it ended.
     case 'blocked': return '已暂停'
+    // T-D12: non-terminal receipt words (normally not delivered to chat).
+    case 'progress': return '进行中'
+    case 'waiting_input': return '等待补充'
+    case 'waiting_approval': return '等待审批'
     default: return null
   }
 }

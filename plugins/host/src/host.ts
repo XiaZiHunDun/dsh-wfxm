@@ -1182,6 +1182,23 @@ export function createWfxmHost(options: WfxmHostOptions): WfxmHost {
       ...progressOptions.stallMs === undefined ? {} : { stallMs: progressOptions.stallMs },
       ...progressOptions.pauseOnStall === undefined ? {} : { pauseOnStall: progressOptions.pauseOnStall },
       ...progressOptions.limit === undefined ? {} : { limit: progressOptions.limit },
+      // T-D12: persist progress receipts; the notice itself already went out
+      // through the progress relay, so mark the receipt delivered.
+      onProgress: (input) => {
+        try {
+          const task = tasks.getTask(input.taskId)
+          tasks.writeReceipt({
+            taskId: input.taskId,
+            outcome: 'progress',
+            ...task === null ? {} : { round: task.round },
+            summary: input.summary,
+            evidenceRefs: [`milestone:${input.milestoneMs}`],
+            deliveredAt: now().toISOString(),
+          })
+        } catch (error) {
+          logger?.warn?.(`progress receipt failed: ${messageOf(error)}`)
+        }
+      },
       tasks: {
         listRunningTasks(limit?: number): RunningTaskSnapshot[] {
           return tasks

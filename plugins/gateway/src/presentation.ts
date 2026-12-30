@@ -422,6 +422,10 @@ export function taskOutcomeLabel(outcome: string | null | undefined): string | n
     // docs/23 §4.11: a parked task is not over — "blocked" must not read as
     // "已结束", or a budget pause looks like a terminal outcome.
     case 'blocked': return '已暂停'
+    // T-D12: non-terminal receipt words (normally not delivered to chat).
+    case 'progress': return '进行中'
+    case 'waiting_input': return '等待补充'
+    case 'waiting_approval': return '等待审批'
     default: return null
   }
 }

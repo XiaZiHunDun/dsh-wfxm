@@ -4080,6 +4080,30 @@ await check('a restart past both milestones sends only the highest one', () => {
   return result
 })
 
+await check('T-D12: a progress notice enqueued for the first time reports onProgress once', () => {
+  const path = join(dir, 'progress-receipt-callback.sqlite')
+  const callbackStore = createGatewayStore(path)
+  const thread = callbackStore.resolveThread({ channelId: 'feishu', chatId: 'c-receipt', rootMsgId: 'r-receipt' })
+  const seen = []
+  progressClock = new Date('2026-11-12T00:12:00.000Z')
+  const relay = createTaskProgressRelay({
+    store: callbackStore,
+    tasks: { listRunningTasks: () => [progressSnapshot({ threadIds: [thread.id] })] },
+    now: progressNow,
+    milestonesMs: [120_000, 600_000],
+    stallMs: 900_000,
+    onProgress: (input) => seen.push(input),
+  })
+  relay.pump()
+  relay.pump()
+  const result = seen.length === 1
+    && seen[0].taskId === 'task_progress'
+    && seen[0].milestoneMs === 600_000
+    && seen[0].summary.includes('ref-progress')
+  callbackStore.close()
+  return result
+})
+
 await check('a silent task gets one stall notice per event sequence', () => {
   const path = join(dir, 'progress-stall.sqlite')
   const stallStore = createGatewayStore(path)

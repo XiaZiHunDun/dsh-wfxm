@@ -3228,6 +3228,30 @@ await check('holdForApproval parks a queued task and records the event', () => {
     && event.payload.reason === 'risk:R2'
 })
 
+await check('T-D12: holdForApproval persists a delivered waiting_approval receipt', () => {
+  const gateStore = createTaskStore(join(dir, 'gate-hold-receipt.sqlite'))
+  const task = gateStore.createTask({ intent: 'restart nginx', riskLevel: 'R2' })
+  gateStore.holdForApproval({ taskId: task.id, reason: 'risk:R2' })
+  const receipts = gateStore.listReceipts(task.id)
+  const pending = gateStore.pendingReceipts(10)
+  const receipt = receipts[0]
+  const event = gateStore.listEvents(task.id).find((item) => item.type === 'task.receipt')
+  const result = receipts.length === 1
+    && receipt.outcome === 'waiting_approval'
+    && receipt.seq === 1
+    && receipt.summary === '等待审批：restart nginx'
+    && receipt.evidenceRefs.length === 1
+    && receipt.evidenceRefs[0] === 'risk:R2'
+    && typeof receipt.deliveredAt === 'string'
+    && receipt.deliveredAt !== ''
+    && pending.every((item) => item.taskId !== task.id)
+    && event !== undefined
+    && event.payload.receiptId === receipt.id
+    && event.payload.outcome === 'waiting_approval'
+  gateStore.close()
+  return result
+})
+
 await check('holding a task that is not queued is refused; unknown id is NotFound', () => {
   const gateStore = createTaskStore(join(dir, 'gate-hold-conflict.sqlite'))
   const task = gateStore.createTask({ intent: 'already running', riskLevel: 'R2' })

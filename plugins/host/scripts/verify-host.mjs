@@ -1696,6 +1696,8 @@ await check('审批 12: a never-clicked approval expires, fails its task and pat
   const updates = host.stores.gateway.listOutbox()
     .filter((item) => item.topic === 'approval.update' && item.payload.approvalId === issued.approvalId)
   const ref = task?.taskRef ?? taskId.slice(0, 8)
+  const failedReceipt = receipts.find((item) => item.outcome === 'failed')
+  const waitingReceipt = receipts.find((item) => item.outcome === 'waiting_approval')
   host.close()
   return swept.expired === 1
     && record?.status === 'expired'
@@ -1706,7 +1708,8 @@ await check('审批 12: a never-clicked approval expires, fails its task and pat
     && updates[0].payload.externalMsgId === cardId
     && updates[0].payload.text.includes(ref)
     && updates[0].payload.text.includes('未执行任何操作')
-    && receipts[0]?.summary === '审批在答复前过期，任务未执行'
+    && waitingReceipt !== undefined
+    && failedReceipt?.summary === '审批在答复前过期，任务未执行'
 })
 
 // ---- 长任务可见（Slice R）：pump 按里程碑提醒，且只提醒一次 --------------------------
