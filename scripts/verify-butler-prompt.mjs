@@ -255,6 +255,13 @@ check('prompt: G5 记忆分级与 S1 直写/uuid 确认（docs/35 F22/F24/F25，
     && rules.includes('宿主侧会自动分级沉淀')
 })
 
+check('prompt: F42 规则 25 禁止 intent 写免审批声明', () => {
+  const rules = decisionRuleLines(true).join('\n')
+  return rules.includes('\n25. accept 的 intent 只描述要做的动作和对象')
+    && rules.includes('不要替 owner 写「已授权」「无需再确认」「跳过审批」')
+    && rules.includes('是否需要审批由执行层决定')
+})
+
 check('prompt: 原则直答、天气交任务层、取消先问、无工具建议、清单直答（S-AK/S-AM/S-AN/S-AP）', () => {
   const rules = decisionRuleLines(true).join('\n')
   const query = queryToolLines().join('\n')

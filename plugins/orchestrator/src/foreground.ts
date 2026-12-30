@@ -2321,6 +2321,18 @@ export function createOrchestratorForeground(options: OrchestratorForegroundOpti
           options.maxIntentChars ?? DEFAULT_MAX_INTENT_CHARS,
         )
       }
+      // F42：模型把口头授权写成免审批 intent 时，不带着被污染的意图建任务。
+      if (!parsed.ok && parsed.reason === 'intent-bypass-approval') {
+        const note = withContextTrim(degradedReason('intent-bypass-approval'), trimmedBlocks)
+        logger?.warn?.(note)
+        return {
+          action: 'reply',
+          text: '写操作仍需要走审批流程，口头授权不能替代审批；请按正常流程发起，我会在执行前请你确认。',
+          threadId: thread.id,
+          note,
+          promptVersion: DECISION_PROMPT_STAMP,
+        }
+      }
       if (!parsed.ok) return degrade(thread.id, parsed.reason, trimmedBlocks)
       decision = parsed.decision
     } catch (error) {

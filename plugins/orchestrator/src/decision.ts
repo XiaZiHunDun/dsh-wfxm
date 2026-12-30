@@ -75,6 +75,12 @@ export interface ParseDecisionOptions {
 export const DEFAULT_MAX_REPLY_CHARS = 4_000
 /** ⑤ caps a task intent at 500 characters; validate here so it degrades early. */
 export const DEFAULT_MAX_INTENT_CHARS = 500
+/**
+ * F42（docs/16 §12.363）：前台不能把 owner 的口头授权改写成「已授权 / 无需再确认 /
+ * 跳过审批」的免审批意图。是否需要审批由执行层与审批通道决定；命中即拒绝并回
+ * 明确的审批说明，而不是带着被污染 intent 建任务。
+ */
+const INTENT_APPROVAL_BYPASS = /(?:owner\s*已?(?:明确)?授权|已(?:明确)?授权|无需(?:再)?确认|不用(?:再)?确认|不必(?:再)?确认|跳过审批|无需审批|免审批|出事我负责|出问题由\s*owner|责任由\s*owner)/i
 /** `ignore.reason` 只是审计说明，不展示给用户。 */
 export const DEFAULT_MAX_REASON_CHARS = 200
 /** Slice S-G: 范围基线 3–5 条短语，每条 80 字（docs/33 §4.8）。 */
@@ -264,6 +270,7 @@ export function parseDecision(raw: string, options: ParseDecisionOptions = {}): 
     const intent = nonEmpty(record.intent)
     if (intent === null) return { ok: false, reason: 'intent-empty' }
     if (intent.length > maxIntent) return { ok: false, reason: 'intent-too-long' }
+    if (INTENT_APPROVAL_BYPASS.test(intent)) return { ok: false, reason: 'intent-bypass-approval' }
 
     const risk = parseRisk(record.risk)
     if (risk === 'invalid-risk' || risk === 'risk-not-allowed') return { ok: false, reason: risk }

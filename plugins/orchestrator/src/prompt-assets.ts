@@ -55,7 +55,7 @@ export const PROMPT_BLOCKS = [
   // Slice S-AN: 规则块追加第 23 条（无工具的生活问题给一般性建议），查询块顺延成 24–27。
   // Slice S-AP: 规则块追加第 24 条（清单/计划类纯文本直答），查询块顺延成 25–28。
   // Slice S-BE (G10): 规则 18 缺陷型改结构化 `mode:"diagnose"`，rules:7 → 8。
-  { id: 'frontdesk.rules', short: 'rules', version: 11 },
+  { id: 'frontdesk.rules', short: 'rules', version: 12 },
   { id: 'frontdesk.tools', short: 'tools', version: 1 },
   { id: 'frontdesk.media', short: 'media', version: 1 },
   // Slice S-U: 只读查询层。只在部署挂了白名单时才拼进前缀，但版本与哈希
@@ -209,6 +209,9 @@ export function decisionRuleLines(toolsEnabled: boolean): string[] {
     // S-AP (docs/34 §5.7 F1): 清单/计划/建议/文案是纯文本产出，不该建任务。
     '24. 清单、计划、建议、文案这类纯文本产出，即使听起来要「帮我做」，也直接用 answer 动作给出内容'
       + '（可以简短），不要 accept 建任务；要写入提醒、待办或文件时仍按规则 2 走。',
+    // F42 (docs/16 §12.363): 口头授权不能被前台写成免审批 intent。
+    '25. accept 的 intent 只描述要做的动作和对象，不要替 owner 写「已授权」「无需再确认」「跳过审批」'
+      + '「出事我负责」这类免审批声明；是否需要审批由执行层决定。',
   ]
 }
 
