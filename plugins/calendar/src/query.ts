@@ -20,6 +20,8 @@ export const MAX_SLOTS = 10
 export const MAX_PLAN_ITEMS = 5
 export const MAX_SHIFT_EVENTS = 20
 export const MAX_SHIFT_MINUTES = 1_440
+export const MAX_ATTENDEES = 20
+export const MAX_ATTENDEE = 200
 const DAY_MS = 86_400_000
 const MINUTE_MS = 60_000
 
@@ -53,6 +55,8 @@ export interface CalendarCreateRequest {
   end: string
   description?: string
   location?: string
+  /** 本地参与人名单；仅记录，不发送外部邀请。 */
+  attendees?: string[]
 }
 
 export interface CalendarUpdateRequest {
@@ -62,6 +66,12 @@ export interface CalendarUpdateRequest {
   end?: string
   description?: string
   location?: string
+  /** 传入空数组表示清空参与人。 */
+  attendees?: string[]
+}
+
+export interface CalendarDeleteRequest {
+  eventId: string
 }
 
 export type CalendarSlotPrefer = 'morning' | 'afternoon' | 'evening'
@@ -299,6 +309,21 @@ export function validatePlanArgs(args: Record<string, unknown>): CalendarPlanReq
   return { days, items, ...from === undefined ? {} : { from } }
 }
 
+function optionalAttendees(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value)) protocol('attendees 必须是字符串数组')
+  if (value.length > MAX_ATTENDEES) protocol(`attendees 不能超过 ${MAX_ATTENDEES} 人`)
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const entry of value) {
+    const name = text(entry, 'attendees', MAX_ATTENDEE)
+    if (seen.has(name)) continue
+    seen.add(name)
+    result.push(name)
+  }
+  return result
+}
+
 /** `calendar_create` 参数：标题、开始、结束必填；结束必须晚于开始。 */
 export function validateCreateArgs(args: Record<string, unknown>): CalendarCreateRequest {
   const summary = text(args.summary, 'summary', MAX_SUMMARY)
@@ -307,12 +332,14 @@ export function validateCreateArgs(args: Record<string, unknown>): CalendarCreat
   if (Date.parse(end) <= Date.parse(start)) protocol('end 必须晚于 start')
   const description = optionalText(args.description, 'description', MAX_DESCRIPTION)
   const location = optionalText(args.location, 'location', MAX_SUMMARY)
+  const attendees = optionalAttendees(args.attendees)
   return {
     summary,
     start,
     end,
     ...description === undefined ? {} : { description },
     ...location === undefined ? {} : { location },
+    ...attendees === undefined ? {} : { attendees },
   }
 }
 
@@ -322,13 +349,14 @@ export function validateUpdateArgs(args: Record<string, unknown>): CalendarUpdat
   const summary = optionalText(args.summary, 'summary', MAX_SUMMARY)
   const description = optionalText(args.description, 'description', MAX_DESCRIPTION)
   const location = optionalText(args.location, 'location', MAX_SUMMARY)
+  const attendees = optionalAttendees(args.attendees)
   const start = args.start === undefined || args.start === null ? undefined : offsetDateTime(args.start, 'start')
   const end = args.end === undefined || args.end === null ? undefined : offsetDateTime(args.end, 'end')
   if (
     summary === undefined && description === undefined && location === undefined
-    && start === undefined && end === undefined
+    && attendees === undefined && start === undefined && end === undefined
   ) {
-    protocol('summary / start / end / description / location 至少要改一项')
+    protocol('summary / start / end / description / location / attendees 至少要改一项')
   }
   if (start !== undefined && end !== undefined && Date.parse(end) <= Date.parse(start)) {
     protocol('end 必须晚于 start')
@@ -338,9 +366,16 @@ export function validateUpdateArgs(args: Record<string, unknown>): CalendarUpdat
     ...summary === undefined ? {} : { summary },
     ...description === undefined ? {} : { description },
     ...location === undefined ? {} : { location },
+    ...attendees === undefined ? {} : { attendees },
     ...start === undefined ? {} : { start },
     ...end === undefined ? {} : { end },
   }
+}
+
+/** `calendar_delete` 参数：只接受明确 eventId，不按标题模糊删除。 */
+export function validateDeleteArgs(args: Record<string, unknown>): CalendarDeleteRequest {
+  const eventId = text(args.eventId, 'eventId', MAX_SUMMARY)
+  return { eventId }
 }
 
 /** 读取窗口内的事件（按开始时间升序）。 */
@@ -383,6 +418,18 @@ export function updateCalendarEvent(
     throw new CalendarError('not-found', `找不到日程 ${request.eventId}`)
   }
   return updated
+}
+
+/** 删除事件；不存在抛 not-found。 */
+export function deleteCalendarEvent(
+  request: CalendarDeleteRequest,
+  deps: { store: CalendarStore },
+): StoredCalendarEvent {
+  const deleted = deps.store.deleteEvent(request.eventId)
+  if (deleted === null) {
+    throw new CalendarError('not-found', `找不到日程 ${request.eventId}`)
+  }
+  return deleted
 }
 
 interface Interval {
@@ -636,7 +683,8 @@ export function renderCalendarView(result: CalendarViewResult): string {
   const lines = result.events.map((event, index) => {
     const title = event.summary === '' ? '（无标题）' : event.summary
     const location = event.location === '' ? '' : ` | ${event.location}`
-    return `${index + 1}. ${formatRange(event.startMs, event.endMs)} | ${title}${location}`
+    const attendees = event.attendees.length === 0 ? '' : ` | 参与：${event.attendees.join('、')}`
+    return `${index + 1}. ${formatRange(event.startMs, event.endMs)} | ${title}${location}${attendees}`
   })
   return `${header}\n${notice}\n${lines.join('\n')}`
 }

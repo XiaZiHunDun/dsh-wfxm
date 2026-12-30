@@ -1,8 +1,9 @@
 /**
- * 日程工具（J4 / Slice BP）：`calendar_events` / `calendar_create` / `calendar_update`。
+ * 日程工具（J4 / Slice BP + 扩展）：`calendar_events` / `calendar_find_slot` / `calendar_plan` /
+ * `calendar_create` / `calendar_update` / `calendar_delete` / `calendar_shift`。
  *
- * 读取是 R0；两个写工具都在工具内请求一次审批（R2），未批准不落库。
- * 日程只存在服务器本地库中；飞书仅是对话渠道，模型看不到任何日历 API。
+ * 读取是 R0；写工具都在工具内请求一次审批（R2），未批准不落库。
+ * 日程只存在服务器本地个人主日历；attendees 仅本地记录，不发送外部邀请。
  */
 
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -11,12 +12,14 @@ import { createCalendarStore, defaultCalendarDbPath, type CalendarStore } from '
 import {
   CalendarError,
   createCalendarEvent,
+  deleteCalendarEvent,
   findSlots,
   formatEventTime,
   planCalendar,
   shiftCalendarEvents,
   updateCalendarEvent,
   validateCreateArgs,
+  validateDeleteArgs,
   validateFindSlotArgs,
   validatePlanArgs,
   validateShiftArgs,
@@ -24,6 +27,7 @@ import {
   validateViewArgs,
   viewCalendar,
   type CalendarCreateRequest,
+  type CalendarDeleteRequest,
   type CalendarShiftRequest,
   type CalendarUpdateRequest,
   type CalendarViewRequest,
@@ -42,6 +46,7 @@ export const CALENDAR_TOOL_RISK = {
   calendar_create: 'R2',
   calendar_update: 'R2',
   calendar_shift: 'R2',
+  calendar_delete: 'R2',
 } as const
 
 export const CALENDAR_TOOL_PORT = 'Calendar'
@@ -86,6 +91,16 @@ const EVENT_VIEW_SCHEMA = {
     start: { type: 'string', required: true },
     end: { type: 'string', required: true },
     location: { type: 'string', required: true },
+    attendees: { type: 'array', required: true, items: { type: 'string' } },
+  },
+} as const
+
+const DELETE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    eventId: { type: 'string', required: true },
+    summary: { type: 'string', required: true },
   },
 } as const
 
@@ -219,7 +234,10 @@ function messageOf(error: unknown): string {
 }
 
 function approvalReasonForCreate(request: CalendarCreateRequest): string {
-  return `calendar_create: 标题=${request.summary}；开始=${request.start}；结束=${request.end}`
+  const attendees = request.attendees === undefined || request.attendees.length === 0
+    ? ''
+    : `；参与人=${request.attendees.join('、')}（仅本地记录）`
+  return `calendar_create: 标题=${request.summary}；开始=${request.start}；结束=${request.end}${attendees}`
 }
 
 function approvalReasonForUpdate(request: CalendarUpdateRequest): string {
@@ -229,8 +247,13 @@ function approvalReasonForUpdate(request: CalendarUpdateRequest): string {
     ...request.end === undefined ? [] : ['end'],
     ...request.description === undefined ? [] : ['description'],
     ...request.location === undefined ? [] : ['location'],
+    ...request.attendees === undefined ? [] : ['attendees'],
   ]
   return `calendar_update: event_id=${request.eventId}；改动=${fields.join(',')}`
+}
+
+function approvalReasonForDelete(request: CalendarDeleteRequest): string {
+  return `calendar_delete: event_id=${request.eventId}`
 }
 
 function approvalReasonForShift(request: CalendarShiftRequest): string {
@@ -297,7 +320,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
 
   register(defineTool({
     name: 'calendar_events',
-    description: 'List events stored on this server in a read-only window. Returns event_id/summary/start/end/location; never creates, updates or invites anyone.',
+    description: 'List events stored on this server in a read-only window. Returns event_id/summary/start/end/location/attendees; never creates, updates or invites anyone.',
     parameters: {
       from: { type: 'string', description: 'Start date YYYY-MM-DD (Asia/Shanghai); defaults to today.' },
       days: { type: 'number', description: 'Window length in days, 1..31, default 7.' },
@@ -308,7 +331,8 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
         const lines = value.events.map((event, index) => {
           const when = event.start === '' ? '（时间未知）' : event.end === '' ? event.start : `${event.start} → ${event.end}`
           const location = event.location === '' ? '' : ` | ${event.location}`
-          return `${index + 1}. ${when} | ${event.summary === '' ? '（无标题）' : event.summary}${location}`
+          const attendees = event.attendees.length === 0 ? '' : ` | 参与：${event.attendees.join('、')}`
+          return `${index + 1}. ${when} | ${event.summary === '' ? '（无标题）' : event.summary}${location}${attendees}`
         })
         return [{
           type: 'text',
@@ -331,6 +355,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
           start: formatEventTime(event.startMs),
           end: formatEventTime(event.endMs),
           location: event.location,
+          attendees: event.attendees,
         })),
       }
     },
@@ -418,13 +443,14 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
 
   register(defineTool({
     name: 'calendar_create',
-    description: 'Create one event in the server-side calendar. Requires explicit user approval (R2); nothing is written without it. Title/start/end must come verbatim from the task instruction; no attendees are invited.',
+    description: 'Create one event in the server-side personal calendar. Requires explicit user approval (R2); nothing is written without it. Title/start/end must come verbatim from the task instruction. Optional attendees are recorded locally only; no external invitations are sent.',
     parameters: {
       summary: { type: 'string', required: true, description: 'Event title, 1..200 characters.' },
       start: { type: 'string', required: true, description: 'ISO8601 start with offset, e.g. 2026-11-21T09:00:00+08:00.' },
       end: { type: 'string', required: true, description: 'ISO8601 end with offset; must be after start.' },
       description: { type: 'string', description: 'Optional plain-text description, up to 2000 characters.' },
       location: { type: 'string', description: 'Optional location, up to 200 characters.' },
+      attendees: { type: 'array', items: { type: 'string' }, description: 'Optional local attendee names/addresses, up to 20; recorded only, no external invitation is sent.' },
     },
     output: {
       schema: CREATE_SCHEMA,
@@ -448,7 +474,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
 
   register(defineTool({
     name: 'calendar_update',
-    description: 'Update one event in the server-side calendar. Requires explicit user approval (R2). Only the fields given are changed; at least one of summary/start/end/description/location is required.',
+    description: 'Update one event in the server-side personal calendar. Requires explicit user approval (R2). Only the fields given are changed; at least one of summary/start/end/description/location/attendees is required. Attendees are local only; no external invitations are sent.',
     parameters: {
       eventId: { type: 'string', required: true, description: 'Event id from calendar_events.' },
       summary: { type: 'string', description: 'New title, 1..200 characters.' },
@@ -456,6 +482,7 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
       end: { type: 'string', description: 'New ISO8601 end with offset.' },
       description: { type: 'string', description: 'New plain-text description, up to 2000 characters.' },
       location: { type: 'string', description: 'New location, up to 200 characters.' },
+      attendees: { type: 'array', items: { type: 'string' }, description: 'Replace local attendee list (empty array clears); up to 20 names.' },
     },
     output: {
       schema: UPDATE_SCHEMA,
@@ -469,6 +496,27 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
       await requireApproval(exec, 'calendar_update', approvalReasonForUpdate(request))
       const updated = updateCalendarEvent(request, { store: storeOf() })
       return { eventId: updated.eventId, summary: updated.summary }
+    },
+  }))
+
+  register(defineTool({
+    name: 'calendar_delete',
+    description: 'Delete one event from the server-side personal calendar by explicit eventId. Requires explicit user approval (R2); unknown ids fail without writing. Does not delete external calendar events.',
+    parameters: {
+      eventId: { type: 'string', required: true, description: 'Event id from calendar_events.' },
+    },
+    output: {
+      schema: DELETE_SCHEMA,
+      render: (_args, value) => [{
+        type: 'text',
+        text: `已删除日程：${value.summary === '' ? '（无标题）' : value.summary}，event_id=${value.eventId}`,
+      }],
+    },
+    async execute(args, exec) {
+      const request = validateDeleteArgs(args as Record<string, unknown>)
+      await requireApproval(exec, 'calendar_delete', approvalReasonForDelete(request))
+      const deleted = deleteCalendarEvent(request, { store: storeOf() })
+      return { eventId: deleted.eventId, summary: deleted.summary }
     },
   }))
 
@@ -532,5 +580,5 @@ export function registerCalendarTools(ctx: ContextLike, deps: CalendarToolsDeps 
 
 export function apply(ctx: ContextLike): void {
   registerCalendarTools(ctx)
-  ctx.logger?.info?.('[calendar] server-side calendar tools registered (calendar_events, calendar_find_slot, calendar_plan, calendar_create, calendar_update, calendar_shift)')
+  ctx.logger?.info?.('[calendar] server-side calendar tools registered (calendar_events, calendar_find_slot, calendar_plan, calendar_create, calendar_update, calendar_delete, calendar_shift)')
 }

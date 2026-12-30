@@ -22,6 +22,8 @@ export type {
   CalendarReminderPatrolOptions,
 } from './reminders.js'
 export {
+  MAX_ATTENDEE,
+  MAX_ATTENDEES,
   MAX_DESCRIPTION,
   MAX_PLAN_ITEMS,
   MAX_SHIFT_EVENTS,
@@ -35,6 +37,7 @@ export {
   CalendarError,
   countCalendarEvents,
   createCalendarEvent,
+  deleteCalendarEvent,
   findSlots,
   formatEventTime,
   isIsoDate,
@@ -45,6 +48,7 @@ export {
   shiftCalendarEvents,
   updateCalendarEvent,
   validateCreateArgs,
+  validateDeleteArgs,
   validateFindSlotArgs,
   validatePlanArgs,
   validateShiftArgs,
@@ -54,6 +58,7 @@ export {
 } from './query.js'
 export type {
   CalendarCreateRequest,
+  CalendarDeleteRequest,
   CalendarErrorCode,
   CalendarFindSlotRequest,
   CalendarFindSlotResult,

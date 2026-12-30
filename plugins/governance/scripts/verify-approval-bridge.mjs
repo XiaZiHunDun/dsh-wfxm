@@ -83,6 +83,9 @@ check('calendar_update is allowed once by the task-level approval', update === '
 const shift = await answer({ toolName: 'calendar_shift', arguments: {} }, passThrough)
 check('calendar_shift is allowed once by the task-level approval', shift === 'allowed-once' && delegated === 1, String(shift))
 
+const del = await answer({ toolName: 'calendar_delete', arguments: {} }, passThrough)
+check('calendar_delete is allowed once by the task-level approval', del === 'allowed-once' && delegated === 1, String(del))
+
 const im = await answer({ toolName: 'im_send', arguments: { chat_id: 'oc_x', text: 'hi' } }, passThrough)
 check('im_send is allowed once by the task-level approval (S-AX)', im === 'allowed-once' && delegated === 1, String(im))
 

@@ -267,6 +267,7 @@ function createFrontDeskQueries({ calendarStore, financeStore, healthStore, home
           start: event.startAt,
           end: event.endAt,
           ...event.location === '' ? {} : { location: event.location },
+          ...event.attendees.length === 0 ? {} : { attendees: event.attendees },
         }))
       return { rows: events.length, data: { from, days, events }, evidenceRef: `query:calendar_events:${from}` }
     },

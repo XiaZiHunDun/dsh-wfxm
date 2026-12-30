@@ -28,6 +28,7 @@ export interface StoredCalendarEvent {
   startMs: number
   endMs: number
   location: string
+  attendees: string[]
   createdAt: string
   updatedAt: string
   remindedAt: string | null
@@ -39,6 +40,7 @@ export interface CalendarEventWrite {
   end: string
   description?: string
   location?: string
+  attendees?: string[]
 }
 
 export interface CalendarEventPatch {
@@ -47,6 +49,7 @@ export interface CalendarEventPatch {
   end?: string
   description?: string
   location?: string
+  attendees?: string[]
 }
 
 export interface CalendarStore {
@@ -58,6 +61,8 @@ export interface CalendarStore {
   updateEvent(eventId: string, input: CalendarEventPatch): StoredCalendarEvent | null
   /** 整批平移（分钟，可为负）：事务内全部更新并重置 `reminded_at`。 */
   shiftEvents(eventIds: string[], deltaMinutes: number): StoredCalendarEvent[]
+  /** 删除事件；不存在返回 null。 */
+  deleteEvent(eventId: string): StoredCalendarEvent | null
   /** 标记已提醒；已提醒过或未知 id 返回 false。 */
   markReminded(eventId: string, at?: string): boolean
   close(): void
@@ -72,9 +77,21 @@ interface Row {
   start_ms: number
   end_ms: number
   location: string | null
+  attendees: string | null
   created_at: string
   updated_at: string
   reminded_at: string | null
+}
+
+function parseAttendees(raw: string | null): string[] {
+  if (raw === null || raw === '') return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((entry): entry is string => typeof entry === 'string')
+  } catch {
+    return []
+  }
 }
 
 function toEvent(row: Row): StoredCalendarEvent {
@@ -87,6 +104,7 @@ function toEvent(row: Row): StoredCalendarEvent {
     startMs: row.start_ms,
     endMs: row.end_ms,
     location: row.location ?? '',
+    attendees: parseAttendees(row.attendees),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     remindedAt: row.reminded_at,
@@ -119,9 +137,9 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
   const selectById = db.prepare('SELECT * FROM calendar_events WHERE id = ?')
   const insert = db.prepare(`
     INSERT INTO calendar_events
-      (id, summary, description, start_at, end_at, start_ms, end_ms, location, created_at, updated_at)
+      (id, summary, description, start_at, end_at, start_ms, end_ms, location, attendees, created_at, updated_at)
     VALUES
-      (@id, @summary, @description, @startAt, @endAt, @startMs, @endMs, @location, @createdAt, @updatedAt)
+      (@id, @summary, @description, @startAt, @endAt, @startMs, @endMs, @location, @attendees, @createdAt, @updatedAt)
   `)
 
   return {
@@ -159,6 +177,7 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         start_ms: Date.parse(input.start),
         end_ms: Date.parse(input.end),
         location: input.location ?? null,
+        attendees: input.attendees === undefined ? null : JSON.stringify(input.attendees),
         created_at: now,
         updated_at: now,
         reminded_at: null,
@@ -172,6 +191,7 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         startMs: event.start_ms,
         endMs: event.end_ms,
         location: event.location,
+        attendees: event.attendees,
         createdAt: event.created_at,
         updatedAt: event.updated_at,
       })
@@ -193,6 +213,7 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         start_ms: Date.parse(startAt),
         end_ms: Date.parse(endAt),
         location: input.location ?? current.location,
+        attendees: input.attendees === undefined ? current.attendees : JSON.stringify(input.attendees),
         updated_at: new Date().toISOString(),
         // 改期后允许重新提醒；只改标题/地点不重置。
         reminded_at: rescheduled ? null : current.reminded_at,
@@ -200,7 +221,7 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
       db.prepare(`
         UPDATE calendar_events
         SET summary = ?, description = ?, start_at = ?, end_at = ?,
-            start_ms = ?, end_ms = ?, location = ?, updated_at = ?, reminded_at = ?
+            start_ms = ?, end_ms = ?, location = ?, attendees = ?, updated_at = ?, reminded_at = ?
         WHERE id = ?
       `).run(
         updated.summary,
@@ -210,6 +231,7 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         updated.start_ms,
         updated.end_ms,
         updated.location,
+        updated.attendees,
         updated.updated_at,
         updated.reminded_at,
         eventId,
@@ -250,6 +272,13 @@ export function createCalendarStore(dbPath: string = defaultCalendarDbPath()): C
         return shifted
       })
       return run(eventIds)
+    },
+
+    deleteEvent(eventId) {
+      const row = selectById.get(eventId) as Row | undefined
+      if (row === undefined) return null
+      db.prepare('DELETE FROM calendar_events WHERE id = ?').run(eventId)
+      return toEvent(row)
     },
 
     markReminded(eventId, at) {

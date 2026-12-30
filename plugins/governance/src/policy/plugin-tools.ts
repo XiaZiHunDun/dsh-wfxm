@@ -13,6 +13,7 @@ export const PLUGIN_TOOL_RISK: Readonly<Record<string, 'R0' | 'R1' | 'R2' | 'R3'
   browser_navigate: 'R0',
   browser_snapshot: 'R0',
   calendar_create: 'R2',
+  calendar_delete: 'R2',
   calendar_events: 'R0',
   calendar_find_slot: 'R0',
   calendar_plan: 'R0',

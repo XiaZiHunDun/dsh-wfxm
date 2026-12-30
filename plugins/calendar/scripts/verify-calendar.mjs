@@ -311,6 +311,7 @@ await check('tools: risk table is R0/R0/R0/R2/R2/R2 with reads unapproved', asyn
     calendar_create: 'R2',
     calendar_update: 'R2',
     calendar_shift: 'R2',
+    calendar_delete: 'R2',
   })
   const { tools, requests } = makeTools(store)
   const value = await tools.get('calendar_events').execute({ days: 3 })
@@ -394,6 +395,7 @@ await check('risk: calendar writes need approval, reads do not', () => {
     && tools.get('calendar_plan') !== undefined
     && tools.get('calendar_create') !== undefined
     && tools.get('calendar_update') !== undefined
+    && tools.get('calendar_delete') !== undefined
     && tools.get('calendar_shift') !== undefined
 })
 
@@ -724,7 +726,7 @@ await check('reminder: v1 database is upgraded in place with reminded_at', async
   const version = check.prepare('SELECT MAX(version) AS version FROM schema_migrations WHERE module = ?').get('calendar').version
   const columns = check.prepare('PRAGMA table_info(calendar_events)').all().map((column) => column.name)
   check.close()
-  return version === 2 && columns.includes('reminded_at')
+  return version === 3 && columns.includes('reminded_at') && columns.includes('attendees')
 })
 
 await check('reminder: text names the title, start time and venue', () => {
@@ -829,6 +831,68 @@ await check('reminder patrol: lead <= 0 disables the scan', () => {
   })
   assert.equal(patrol.runOnce(), 0)
   assert.equal(sent.length, 0)
+  scoped.close()
+  return true
+})
+
+await check('J4 extension: attendees are stored locally, deduped, cleared and rendered', async () => {
+  const scoped = createCalendarStore(join(tempRoot, 'attendees.sqlite'))
+  const { tools, requests } = makeTools(scoped)
+  const created = await tools.get('calendar_create').execute({
+    summary: '评审会',
+    start: '2026-11-21T09:00:00+08:00',
+    end: '2026-11-21T10:00:00+08:00',
+    attendees: ['张三', '李四', '张三'],
+  }, { agent: { id: 'agent' }, callId: 'a1' })
+  const stored = scoped.getEvent(created.eventId)
+  assert.deepEqual(stored?.attendees, ['张三', '李四'])
+  assert.match(requests[0].reason, /参与人=张三、李四（仅本地记录）/)
+  const listed = await tools.get('calendar_events').execute({ days: 3 })
+  assert.deepEqual(listed.events[0]?.attendees, ['张三', '李四'])
+  const rendered = tools.get('calendar_events').output.render({}, listed)[0].text
+  assert.match(rendered, /参与：张三、李四/)
+  await tools.get('calendar_update').execute({
+    eventId: created.eventId,
+    attendees: [],
+  }, { agent: { id: 'agent' }, callId: 'a2' })
+  assert.deepEqual(scoped.getEvent(created.eventId)?.attendees, [])
+  assert.throws(() => validateCreateArgs({
+    summary: '超限',
+    start: '2026-11-21T09:00:00+08:00',
+    end: '2026-11-21T10:00:00+08:00',
+    attendees: Array.from({ length: 21 }, (_v, i) => `人${i}`),
+  }), /attendees/)
+  scoped.close()
+  return true
+})
+
+await check('J4 extension: calendar_delete requires approval, removes only the local event', async () => {
+  const scoped = createCalendarStore(join(tempRoot, 'delete.sqlite'))
+  const created = createCalendarEvent({
+    summary: '待删会议',
+    start: '2026-11-21T09:00:00+08:00',
+    end: '2026-11-21T10:00:00+08:00',
+  }, { store: scoped })
+  const denied = makeTools(scoped, { outcome: 'denied' })
+  await assert.rejects(() => denied.tools.get('calendar_delete').execute(
+    { eventId: created.eventId },
+    { agent: { id: 'agent' }, callId: 'd0' },
+  ), raises('approval'))
+  assert.notEqual(scoped.getEvent(created.eventId), null)
+
+  const { tools, requests } = makeTools(scoped)
+  const deleted = await tools.get('calendar_delete').execute(
+    { eventId: created.eventId },
+    { agent: { id: 'agent' }, callId: 'd1' },
+  )
+  assert.equal(deleted.summary, '待删会议')
+  assert.equal(requests[0].toolName, 'calendar_delete')
+  assert.match(requests[0].reason, /event_id=evt_/)
+  assert.equal(scoped.getEvent(created.eventId), null)
+  await assert.rejects(() => tools.get('calendar_delete').execute(
+    { eventId: created.eventId },
+    { agent: { id: 'agent' }, callId: 'd2' },
+  ), raises('not-found'))
   scoped.close()
   return true
 })

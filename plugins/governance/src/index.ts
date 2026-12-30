@@ -154,6 +154,7 @@ export const APPROVED_WRITE_TOOLS: readonly string[] = Object.freeze([
   'mail_send',
   'calendar_create',
   'calendar_update',
+  'calendar_delete',
   'calendar_shift',
   'im_send',
   'browser_act',
