@@ -1,0 +1,11 @@
+{
+  "name": "dialog-live-exceptions",
+  "description": "真机渠道异常场景：真实飞书同内容 60s 内连续发送两条消息，第二条必须被网关按 duplicate content 静默忽略（不建任务、不出站）；审批超时/拒绝/重复点击、未配对身份与同 msgId 重放由 verify-live --matrix 覆盖（真实卡片出站 + 宿主注入回执）。",
+  "turns": [
+    {
+      "id": 1,
+      "duplicate": true,
+      "text": "在吗，重复消息验收-{{runId}}，只回复收到，不要新建任务。"
+    }
+  ]
+}

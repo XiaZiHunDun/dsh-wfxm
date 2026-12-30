@@ -279,12 +279,49 @@ await check('同一 msgId 重放被去重，且 ack 真的回在用户那条消�
   return `ack 回复 ${receiptMsgId} 成功 → ${sent.externalMsgId}`
 })
 
-// ---- 6. 真机矩阵：审批卡片 / 点击 / 重复点击 -----------------------------------------
+// ---- 5.5 同内容重复：60s 内第二条被忽略，不建任务、不出站 -----------------------------
+
+await check('同一内容 60s 内重复发送被忽略，不建任务、不出站', async () => {
+  await settle()
+  const text = `重复内容验收-${Date.now()}`
+  const first = await send(text)
+  const second = await send(text)
+  assert(first.result.duplicate !== true, '首条被判重复')
+  assert(second.result.duplicate === true, '同内容第二条未被去重')
+  assert(second.result.bypassReason === 'duplicate', `bypass=${second.result.bypassReason}`)
+  assert(second.result.disposition?.action === 'ignore', `action=${second.result.disposition?.action}`)
+  assert(
+    (second.result.disposition?.reason ?? '').includes('duplicate content'),
+    `reason=${second.result.disposition?.reason}`,
+  )
+  const secondMsgId = second.result.inbox.msgId
+  assert(
+    !host.stores.tasks.listTasks().some((task) => task.originMsgId === secondMsgId),
+    '重复消息创建了任务',
+  )
+  assert(
+    host.stores.gateway.listOutbox().every((item) => item.replyToMsgId !== secondMsgId),
+    '重复消息产生了出站',
+  )
+  return `second=${secondMsgId} ignored`
+})
+
+// ---- 6. 真机矩阵：审批卡片 / 点击 / 重复点击 / 拒绝 / 超时 -----------------------------
 
 if (matrix) {
   let matrixApprovalId = null
   let matrixCardMsgId = null
   let matrixNonce = null
+
+  const matrixThread = () => {
+    const thread = host.stores.gateway.listThreads({ channelId })[0]
+    assert(thread !== undefined, '没有可寻址的线程')
+    return thread
+  }
+
+  const latestApprovalUpdate = () => host.stores.gateway.listOutbox({ status: 'sent' })
+    .filter((item) => item.topic === 'approval.update')
+    .at(-1)
 
   await check('matrix/card: 审批卡片以 interactive 消息送达并回填 externalMsgId', async () => {
     const thread = host.stores.gateway.listThreads({ channelId })[0]
@@ -354,6 +391,71 @@ if (matrix) {
     await host.pump()
     assert(host.stores.gateway.listOutbox().length === before, '重复点击产生了出站')
     return `code=${turn.result.approval.code}`
+  })
+
+  await check('matrix/reject: 点击拒绝后状态落库并回写原卡片', async () => {
+    const thread = matrixThread()
+    const issued = host.requestApproval({
+      level: 'R2',
+      summary: '真机矩阵：审批拒绝',
+      impact: { scene: 'release-smoke', matrix: 'reject' },
+      threadId: thread.id,
+      chatId,
+      channelId,
+    })
+    await host.pump()
+    const card = host.stores.gateway.getOutbox(issued.outboxId)
+    assert(card?.status === 'sent', `outbox.status=${card?.status}`)
+    assert(card.externalMsgId?.startsWith('om_') === true, `externalMsgId=${card.externalMsgId}`)
+    const nonce = card.payload?.nonce
+    assert(typeof nonce === 'string' && nonce.length > 0, '卡片 payload 没有 nonce')
+    const turn = await host.ingest({
+      channelId,
+      msgId: nextMsgId('click-reject'),
+      externalUserId,
+      kind: 'card_action',
+      content: { approval_id: issued.approvalId, nonce, decision: 'reject' },
+      chatId,
+      replyToMsgId: card.externalMsgId,
+    })
+    assert(turn.result.approval?.ok === true, `approval=${JSON.stringify(turn.result.approval)}`)
+    assert(turn.result.approval?.decision === 'rejected', `decision=${turn.result.approval?.decision}`)
+    await host.pump()
+    const updated = approvals.get(issued.approvalId)
+    assert(updated?.status === 'rejected', `approval.status=${updated?.status}`)
+    const row = latestApprovalUpdate()
+    assert(row !== undefined, '没有 approval.update 出站')
+    assert(row.externalMsgId === card.externalMsgId, `patched=${row.externalMsgId}`)
+    assert(row.payload?.decision === 'rejected', `decision=${row.payload?.decision}`)
+    return `rejected, patched ${row.externalMsgId}`
+  })
+
+  await check('matrix/timeout: 审批超时后状态过期并回写原卡片', async () => {
+    const thread = matrixThread()
+    const issued = host.requestApproval({
+      level: 'R2',
+      summary: '真机矩阵：审批超时',
+      impact: { scene: 'release-smoke', matrix: 'timeout' },
+      taskId,
+      threadId: thread.id,
+      chatId,
+      channelId,
+      ttlMs: 500,
+    })
+    await host.pump()
+    const card = host.stores.gateway.getOutbox(issued.outboxId)
+    assert(card?.status === 'sent', `outbox.status=${card?.status}`)
+    assert(card.externalMsgId?.startsWith('om_') === true, `externalMsgId=${card.externalMsgId}`)
+    await sleep(650)
+    const pumped = await host.pump()
+    assert((pumped.expired ?? 0) >= 1, `expired=${pumped.expired}`)
+    const updated = approvals.get(issued.approvalId)
+    assert(updated?.status === 'expired', `approval.status=${updated?.status}`)
+    const row = latestApprovalUpdate()
+    assert(row !== undefined, '没有 approval.update 出站')
+    assert(row.externalMsgId === card.externalMsgId, `patched=${row.externalMsgId}`)
+    assert(row.payload?.decision === 'expired', `decision=${row.payload?.decision}`)
+    return `expired, patched ${row.externalMsgId}`
   })
 }
 

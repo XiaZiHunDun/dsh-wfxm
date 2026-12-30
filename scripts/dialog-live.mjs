@@ -164,6 +164,64 @@ async function main() {
       return
     }
 
+    if (turn.duplicate === true) {
+      const firstSent = sendLarkText({ chatId, text: turn.text, env })
+      if (!firstSent.ok) throw new Error(`T${turn.id} first send failed: ${firstSent.error}`)
+      const secondSent = sendLarkText({ chatId, text: turn.text, env })
+      if (!secondSent.ok) throw new Error(`T${turn.id} second send failed: ${secondSent.error}`)
+      const inboxOf = (messageId) => db.prepare(
+        "select * from inbox where json_extract(content_json,'$.externalMsgId') = ? order by received_at desc limit 1",
+      ).get(messageId)
+      const firstInbox = await waitFor(() => inboxOf(firstSent.messageId), {
+        timeoutMs: turn.inboxTimeoutMs ?? 20_000,
+        label: `inbox first T${turn.id}`,
+      })
+      const secondInbox = await waitFor(() => inboxOf(secondSent.messageId), {
+        timeoutMs: turn.inboxTimeoutMs ?? 20_000,
+        label: `inbox second T${turn.id}`,
+      })
+      const routeOf = (inboxId) => db.prepare(
+        'select * from route_decisions where trigger_id = ? order by created_at desc limit 1',
+      ).get(inboxId)
+      const secondRoute = await waitFor(() => routeOf(secondInbox.id), {
+        timeoutMs: turn.routeTimeoutMs ?? 45_000,
+        label: `route second T${turn.id}`,
+      })
+      const firstRoute = await waitFor(() => routeOf(firstInbox.id), {
+        timeoutMs: turn.firstRouteTimeoutMs ?? 60_000,
+        label: `route first T${turn.id}`,
+      })
+      const failures = []
+      if (secondInbox.status !== 'done') {
+        failures.push(`second inbox status=${secondInbox.status} expected done`)
+      }
+      if (secondRoute.action !== 'ignore' || !String(secondRoute.reason ?? '').includes('duplicate content')) {
+        failures.push(`second route=${secondRoute.action}/${secondRoute.reason}`)
+      }
+      if (String(firstRoute.reason ?? '').includes('duplicate content')) {
+        failures.push(`first route unexpectedly duplicate: ${firstRoute.reason}`)
+      }
+      const secondTask = db.prepare('select id from tasks where origin_msg_id = ?').get(secondInbox.msg_id)
+      if (secondTask) failures.push(`second message created task ${secondTask.id}`)
+      const secondOutbox = db.prepare('select id from outbox where reply_to_msg_id = ?').all(secondSent.messageId)
+      if (secondOutbox.length > 0) failures.push(`second message produced ${secondOutbox.length} outbox row(s)`)
+      const row = {
+        id: turn.id,
+        text: turn.text,
+        pass: failures.length === 0,
+        failures,
+        action: secondRoute.action ?? null,
+        routeReason: secondRoute.reason ?? null,
+        replies: [],
+        task: null,
+        receipt: null,
+        newTasks: [],
+      }
+      results.push(row)
+      console.log(`${row.pass ? 'PASS' : 'FAIL'} T${String(turn.id).padStart(2, '0')} ${row.action}/${row.routeReason} duplicate-burst`)
+      return
+    }
+
     let targetTask = null
     if (turn.control === 'stop') {
       targetTask = turn.targetTaskRef

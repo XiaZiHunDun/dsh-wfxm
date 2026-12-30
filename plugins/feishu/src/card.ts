@@ -126,7 +126,7 @@ export function isApprovalResultPayload(payload: Json): payload is Json & Approv
   return record !== null
     && record.kind === 'approval_result'
     && nonEmpty(record.approvalId) !== null
-    && (record.decision === 'approved' || record.decision === 'rejected')
+    && (record.decision === 'approved' || record.decision === 'rejected' || record.decision === 'expired')
 }
 
 export function isApprovalDetailPayload(payload: Json): payload is Json & ApprovalDetailPayload {

@@ -672,6 +672,30 @@ await check('card 5: approval_result patches the original card in place', async 
     && ack.externalMsgId === 'om_card1'
 })
 
+await check('card 5b: an expired approval_result patches the original card in place', async () => {
+  const client = fakeClient()
+  const transport = createFeishuTransport({ client })
+  const ack = await transport.send(delivery({
+    topic: 'approval.update',
+    replyToMsgId: 'ignored',
+    payload: {
+      kind: 'approval_result',
+      approvalId: 'ap_1',
+      decision: 'expired',
+      externalMsgId: 'om_card1',
+      text: '审批已过期',
+    },
+  }))
+  const call = client.calls[0]
+  const content = JSON.parse(call.input.data.content)
+  return client.calls.length === 1
+    && call.method === 'patch'
+    && call.input.path.message_id === 'om_card1'
+    && content.header.title.content === '已过期'
+    && content.header.template === 'grey'
+    && ack.externalMsgId === 'om_card1'
+})
+
 await check('card 6: a failed or unavailable patch degrades to a text message', async () => {
   const failing = fakeClient({ patchError: { code: 230001, msg: 'card not found' } })
   const failingTransport = createFeishuTransport({ client: failing, logger: { info() {}, warn() {}, error() {} } })
