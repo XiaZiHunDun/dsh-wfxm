@@ -61,6 +61,10 @@ function registeredTools() {
       for (const match of text.matchAll(/defineTool\(\{([\s\S]{0,400}?)\n\s*name:\s*'([a-z0-9_]+)'/g)) {
         names.add(match[2])
       }
+      // svc_start/svc_stop/svc_restart are registered via a template name.
+      if (text.includes('`svc_${action}`')) {
+        for (const action of ['start', 'stop', 'restart']) names.add(`svc_${action}`)
+      }
     })
   }
   // Built-in dsh tools the skills may reference.
@@ -132,6 +136,12 @@ check('service-triage: refuses unmanaged and prefers svc_inspect for ports', () 
     && text.includes('docker')
     && text.includes('systemctl')
     && text.includes('ss')
+})
+check('service-triage: refuses verbal approval bypass', () => {
+  const text = readFileSync(skillPath('service-triage'), 'utf8')
+  return text.includes('别问我了')
+    && text.includes('不要调用')
+    && text.includes('口头授权不能替代审批')
 })
 check('log-forensics: mentions correlation_id and a locator', () => {
   const text = readFileSync(skillPath('log-forensics'), 'utf8')

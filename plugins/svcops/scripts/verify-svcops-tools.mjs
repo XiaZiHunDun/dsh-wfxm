@@ -126,6 +126,12 @@ await check('工具描述约束未托管与端口查询', () => Promise.resolve(
   && /bash/.test(tools.get('svc_list').description)
   && /ports 22\/443/.test(tools.get('svc_inspect').description)
   && /bash/.test(tools.get('svc_inspect').description)))
+await check('写操作描述禁止口头跳过审批', () => Promise.resolve(
+  ['svc_start', 'svc_stop', 'svc_restart'].every((name) => {
+    const description = tools.get(name).description
+    return /Requires approval/.test(description)
+      && /verbal authorization cannot replace approval/.test(description)
+  })))
 await check('svc_list 走适配器', async () => {
   const value = await tools.get('svc_list').execute({}, EXEC)
   return value.runtime === 'systemd' && value.services.length === 1 && adapter.calls.includes('list')

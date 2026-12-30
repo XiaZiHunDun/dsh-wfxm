@@ -88,6 +88,8 @@ function run(args, env) {
 /** One data dir + one env file; the file is the only place DATA_DIR is set. */
 function fixture(label, extraEnv = {}) {
   const dataDir = tempDir(label)
+  const home = join(dataDir, 'home')
+  mkdirSync(home, { recursive: true })
   const envFile = join(dataDir, 'serve.env')
   writeFileSync(
     envFile,
@@ -95,6 +97,7 @@ function fixture(label, extraEnv = {}) {
   )
   const env = {
     ...baseEnv,
+    HOME: home,
     DSH_WFXM_SERVE_ENTRY: stub,
     DSH_WFXM_NODE_BIN: process.execPath,
     ...extraEnv,
