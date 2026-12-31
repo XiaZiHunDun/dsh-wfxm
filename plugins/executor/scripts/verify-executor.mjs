@@ -48,7 +48,9 @@ if (stale) {
 }
 const {
   createDshExecutor,
+  isModelQuotaOutcome,
   renderCompactionPatch,
+  renderModelPatch,
   resolveTaskCompaction,
 } = await import('../lib/index.js')
 
@@ -551,6 +553,93 @@ await check('a degraded provider block sends the explicit AR13 line to child env
 })
 degradedStore.close()
 failureStore.close()
+
+// ---- B-6: task executor quota fallback -------------------------------------
+
+const quotaStore = createTaskStore(join(dir, 'quota-fallback.sqlite'))
+const quotaRecord = join(dir, 'quota-fallback.jsonl')
+const quotaExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'quota-fallback', STUB_RECORD_FILE: quotaRecord },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: quotaStore,
+  model: 'DeepSeek-Flash',
+  fallbackModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
+})
+const quotaTask = quotaStore.createTask({ intent: 'quota fallback task', riskLevel: 'R0' })
+const quotaOutcome = await quotaExec(
+  { id: quotaTask.id, intent: quotaTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+const quotaRecords = readFileSync(quotaRecord, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+const patchIndex = quotaRecords[1]?.argv.indexOf('--patch') ?? -1
+const patchFile = patchIndex >= 0 ? quotaRecords[1].argv[patchIndex + 1] : null
+const quotaCheckpoints = quotaStore.listCheckpoints(quotaTask.id)
+
+await check('B-6: task quota failure retries once on the fallback model patch', () => {
+  return quotaOutcome.status === 'succeeded'
+    && quotaOutcome.summary.includes('fallback route succeeded')
+    && quotaRecords.length === 2
+    && !quotaRecords[0].argv.includes('--patch')
+    && patchFile !== null
+    && readFileSync(patchFile, 'utf8').includes('agent-default-model')
+    && readFileSync(patchFile, 'utf8').includes('deepseek-flash')
+    && quotaCheckpoints.map((checkpoint) => checkpoint.status).join(',') === 'aborted,committed'
+})
+
+await check('B-6: model patch renders the agent-default-model overlay', () => {
+  return renderModelPatch({ provider: 'deepseek-official', model: 'deepseek-flash' })
+    === '- id: agent-default-model\n  config:\n    provider: "deepseek-official"\n    model: "deepseek-flash"\n'
+})
+
+const afterToolRecord = join(dir, 'quota-after-tool.jsonl')
+const afterToolExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'quota-after-tool', STUB_RECORD_FILE: afterToolRecord },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: quotaStore,
+  fallbackModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
+})
+const afterToolTask = quotaStore.createTask({ intent: 'quota after tool', riskLevel: 'R0' })
+const afterToolOutcome = await afterToolExec(
+  { id: afterToolTask.id, intent: afterToolTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+const afterToolRecords = readFileSync(afterToolRecord, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+
+await check('B-6: quota failure after a tool call does not switch models', () => {
+  return afterToolOutcome.status === 'failed'
+    && afterToolOutcome.toolCalls === 1
+    && isModelQuotaOutcome(afterToolOutcome)
+    && afterToolOutcome.summary.includes('Token Plan')
+    && afterToolRecords.length === 1
+})
+
+const authRecord = join(dir, 'auth-no-tool.jsonl')
+const authExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'auth-no-tool', STUB_RECORD_FILE: authRecord },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: quotaStore,
+  fallbackModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
+})
+const authTask = quotaStore.createTask({ intent: 'auth failure', riskLevel: 'R0' })
+const authOutcome = await authExec(
+  { id: authTask.id, intent: authTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+const authRecords = readFileSync(authRecord, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+
+await check('B-6: non-quota model failures do not trigger task fallback', () => {
+  return authOutcome.status === 'failed'
+    && authOutcome.failure === 'permission_denied'
+    && !isModelQuotaOutcome(authOutcome)
+    && authRecords.length === 1
+})
+quotaStore.close()
 
 // ---- Slice BR: memory block forwards record ids + project to the child env ---
 

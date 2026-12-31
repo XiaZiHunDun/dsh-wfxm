@@ -2,6 +2,8 @@ export {
   ATTACH_MARKER,
   buildResumePrompt,
   createDshExecutor,
+  isModelQuotaOutcome,
+  renderModelPatch,
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_KILL_GRACE_MS,
   DEFAULT_MAX_SUMMARY_CHARS,

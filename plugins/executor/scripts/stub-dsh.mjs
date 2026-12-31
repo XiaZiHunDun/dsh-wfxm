@@ -4,10 +4,35 @@
  * Behaviour is selected with STUB_MODE; the prompt arrives on stdin and every
  * branch emits the same NDJSON event shapes the real binary does.
  */
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 const mode = process.env.STUB_MODE ?? 'ok'
 const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
+const patchTexts = []
+for (let index = 0; index < process.argv.length; index += 1) {
+  if (process.argv[index] !== '--patch' || typeof process.argv[index + 1] !== 'string') continue
+  try {
+    patchTexts.push(readFileSync(process.argv[index + 1], 'utf8'))
+  } catch {}
+}
+const hasFallbackModelPatch = patchTexts.some(
+  (text) => text.includes('- id: agent-default-model') && text.includes('deepseek-flash'),
+)
+const emitQuotaError = () => {
+  emit({
+    type: 'status',
+    phase: 'turn_end',
+    turn: 1,
+    reason: {
+      kind: 'error',
+      error: {
+        code: 'RATE_LIMIT',
+        message: '429 {"type":"error","error":{"type":"rate_limit_error","message":"已达到 Token Plan 用量上限...(2056)"}}',
+      },
+    },
+  })
+  emit({ type: 'final', text: '' })
+}
 
 let input = ''
 process.stdin.setEncoding('utf8')
@@ -23,8 +48,33 @@ process.stdin.on('end', () => {
   }
   emit({ type: 'session', sessionId: process.env.STUB_SESSION_ID ?? 'stub-session-1', cwd: process.cwd() })
   emit({ type: 'status', phase: 'turn_start', turn: 1 })
+  if (mode === 'quota-fallback') {
+    if (!hasFallbackModelPatch) {
+      emitQuotaError()
+      return
+    }
+    emit({ type: 'tool_call', tool: 'write', input: { path: process.env.STUB_OUTFILE ?? 'out' }, id: 'stub-call-1' })
+    emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+    emit({ type: 'final', text: 'fallback route succeeded' })
+    return
+  }
+  if (mode === 'quota-after-tool') {
+    emit({ type: 'tool_call', tool: 'write', input: { path: process.env.STUB_OUTFILE ?? 'out' }, id: 'stub-call-1' })
+    emitQuotaError()
+    return
+  }
+  if (mode === 'auth-no-tool') {
+    emit({
+      type: 'status',
+      phase: 'turn_end',
+      turn: 1,
+      reason: { kind: 'error', error: { code: 'MISSING_CREDENTIAL', message: 'no API key for provider route' } },
+    })
+    emit({ type: 'final', text: '' })
+    return
+  }
   // 13 §3.1: 每个模式都「做了一件事」，所以先报一次工具调用——真实 dsh 跑写入时同样
-  // 会先有 `tool_call`；worker 用这个计数识别「只在答复里说做了」的零证据成功。
+  // 会先有 `tool_call`；worker 用这个计数识别「只在答复里说了」的零证据成功。
   emit({ type: 'tool_call', tool: 'write', input: { path: process.env.STUB_OUTFILE ?? 'out' }, id: 'stub-call-1' })
   switch (mode) {
     case 'ok':

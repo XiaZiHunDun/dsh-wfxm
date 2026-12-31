@@ -533,10 +533,15 @@ async function main() {
         // fails here instead of silently switching who owns preferences.
         memoryProvider = createMemoryProvider({ store: stores.memory, env: process.env })
         log('memory', { provider: memoryProvider.name })
+        const taskFallbackModel = config.fallbackModelProvider !== null && config.fallbackModelName !== null
+          ? { provider: config.fallbackModelProvider, model: config.fallbackModelName }
+          : null
         const dshExecutor = createDshExecutor({
           dshBin: config.dshBin,
           // Slice S-BO: dsh events carry no model id; the host knows what it configured.
           model: config.modelName,
+          // B-6: task quota degradation reuses the front-desk fallback route.
+          fallbackModel: taskFallbackModel,
           env: {
             ...process.env,
             // docs/25 H-6: the task child may read attachments/media and write
@@ -597,6 +602,9 @@ async function main() {
           // docs/25 C-3: the overlay itself comes from DSH_WFXM_TASK_COMPACT_*.
           taskCompaction: null,
         })
+        if (taskFallbackModel !== null) {
+          log('task:fallback', `${config.modelProvider ?? 'default'}/${config.modelName ?? 'default'} -> ${taskFallbackModel.provider}/${taskFallbackModel.model}`)
+        }
         // Slice CH (O1): project default comes from ⑥'s public API at the
         // composition root; the executor never reads another module's table.
         const defaultExpert = process.env.DSH_WFXM_DEFAULT_EXPERT ?? 'dsh'

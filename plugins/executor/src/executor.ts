@@ -161,6 +161,8 @@ export interface ExecFailure {
   usage?: ExecutorUsage
   /** T-D9: dsh session id observed in this attempt. */
   sessionRef?: string | null
+  /** B-6: tool calls made before the failure; quota fallback only runs at 0. */
+  toolCalls?: number
 }
 
 /** Slice AR: the run needs a fact only the owner can supply. */
@@ -253,6 +255,17 @@ export interface DshExecutorOptions {
    * that does carry one still wins (it is the more specific fact).
    */
   model?: string | null
+  /**
+   * B-6: render an `agent-default-model` patch overlay for this executor's
+   * child. Used by the fallback executor; null keeps the profile default.
+   */
+  modelOverride?: { provider: string; model: string } | null
+  /**
+   * B-6: quota degradation for task execution. When a task fails with
+   * `model-quota` before making any tool call, retry the same attempt once on
+   * this route with a fresh session and a model patch overlay.
+   */
+  fallbackModel?: { provider: string; model: string } | null
   /** Extra env for the child, merged over `process.env` (attribution keys win). */
   env?: Record<string, string>
   /**
@@ -318,6 +331,27 @@ export interface TaskCompactionConfig {
   headroomTokens?: number
   maxTokens?: number
   auto?: boolean
+}
+
+/** Render the model patch-list overlay that `dsh --patch <path>` consumes. */
+export function renderModelPatch(model: { provider: string; model: string }): string {
+  return [
+    '- id: agent-default-model',
+    '  config:',
+    `    provider: ${JSON.stringify(model.provider)}`,
+    `    model: ${JSON.stringify(model.model)}`,
+    '',
+  ].join('\n')
+}
+
+const QUOTA_CODES = /^(?:QUOTA|ACCOUNT_QUOTA|QUOTA_EXCEEDED|MODEL-QUOTA)$/i
+const QUOTA_MESSAGE =
+  /token[\s_-]*plan|用量上限|额度|配额|余额|insufficient[\s_-]+(?:quota|balance|credits?)|quota[\s_-]+(?:exceeded|exhausted|reached)|exceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?quota|out[\s_-]+of[\s_-]+(?:credits?|budget)|2056/i
+
+/** B-6: true only when the child failure is a model quota exhaustion. */
+export function isModelQuotaOutcome(outcome: ExecFailure): boolean {
+  if (QUOTA_CODES.test(outcome.errorCode ?? '')) return true
+  return QUOTA_MESSAGE.test(outcome.summary)
 }
 
 /** Render the patch-list overlay that `dsh --patch <path>` consumes. */
@@ -710,8 +744,10 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
   const maxSummary = options.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS
   const checkpoints = options.checkpoints ?? null
+  const modelOverride = options.modelOverride ?? null
+  const fallbackModel = options.fallbackModel ?? null
 
-  return async function execute(task, hooks) {
+  const execute: TaskExecutorFn = async function execute(task, hooks) {
     const telemetry = options.telemetry ?? null
     // S-BF: 诊断任务按 mode 用更宽的墙钟（见 DEFAULT_MODE_TIMEOUT_MS）。
     const attemptTimeoutMs = timeoutFor(task.mode)
@@ -1068,6 +1104,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
      */
     const runAttempt = (runPrompt: string): Promise<ExecOutcome> => new Promise<ExecOutcome>((resolve) => {
       let sessionId: string | null = null
+      let toolCallCount = 0
 
       const fail = (failure: FailureKind, summary: string, code?: string): void => {
         const usage = usageOf()
@@ -1078,6 +1115,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           failure,
           errorCode,
           summary: truncate(summary, maxSummary),
+          toolCalls: toolCallCount,
           ...(usage === undefined ? {} : { usage }),
           ...(sessionId === null ? {} : { sessionRef: sessionId }),
         })
@@ -1087,6 +1125,20 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       try {
         const dshArgs = ['--profile', profile, '--json']
         if (resumeCursor !== '') dshArgs.push('--session-id', resumeCursor)
+        if (modelOverride !== null) {
+          const modelPatchPath = join(
+            tmpdir(),
+            `dsh-wfxm-model-${task.id}-${hooks.attempt}-${modelOverride.model.replace(/[^A-Za-z0-9_-]/g, '_')}.yml`,
+          )
+          try {
+            writeFileSync(modelPatchPath, renderModelPatch(modelOverride))
+            dshArgs.push('--patch', modelPatchPath)
+          } catch (error) {
+            closeCheckpoint('aborted')
+            fail('unknown', `model patch write failed: ${error instanceof Error ? error.message : String(error)}`, 'model-patch-failed')
+            return
+          }
+        }
         if (compaction !== null) {
           // One deterministic path per attempt; the child reads it at bootstrap.
           const patchPath = join(tmpdir(), `dsh-wfxm-compact-${task.id}-${hooks.attempt}.yml`)
@@ -1124,7 +1176,6 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       let cancelled = false
       let budgetExceeded = false
       let stepsExceeded = false
-      let toolCallCount = 0
       let spawnError: NodeJS.ErrnoException | null = null
       let settled = false
 
@@ -1633,5 +1684,27 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       ...success,
       summary: truncate(await withWorkspaceList(`${success.summary}${noteText}`), maxSummary),
     }
+  }
+
+  if (fallbackModel === null) return execute
+  const fallbackExecute = createDshExecutor({
+    ...options,
+    fallbackModel: null,
+    model: fallbackModel.model,
+    modelOverride: fallbackModel,
+  })
+  return async function executeWithFallback(task, hooks) {
+    const outcome = await execute(task, hooks)
+    if (
+      outcome.status !== 'failed'
+      || !isModelQuotaOutcome(outcome)
+      || (outcome.toolCalls ?? 0) > 0
+    ) {
+      return outcome
+    }
+    // Quota hit before any tool call: the aborted checkpoint has no writes.
+    // Retry once on the fallback route with a fresh session so a session tied
+    // to the exhausted provider is never resumed under the fallback model.
+    return await fallbackExecute({ ...task, startCursor: null }, hooks)
   }
 }
