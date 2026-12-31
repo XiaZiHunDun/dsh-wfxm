@@ -5,6 +5,8 @@
  * branch emits the same NDJSON event shapes the real binary does.
  */
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const mode = process.env.STUB_MODE ?? 'ok'
 const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
@@ -87,6 +89,18 @@ process.stdin.on('end', () => {
     })
     emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
     emit({ type: 'final', text: 'spill stats recorded' })
+    return
+  }
+  // docs/25 E-3: headless stream truncates the notice away; spill-local still
+  // writes its file under the child TMPDIR.
+  if (mode === 'spill-files') {
+    const root = join(tmpdir(), 'dsh-spill-stub')
+    mkdirSync(join(root, 'session-stub'), { recursive: true })
+    writeFileSync(join(root, 'session-stub', 'spilled.txt'), 'big output\n')
+    emit({ type: 'tool_call', tool: 'bash', input: { command: 'echo big' }, id: 'spill-file-call-1' })
+    emit({ type: 'tool_result', tool: 'bash', ok: true, id: 'spill-file-call-1', result: 'xxxxxxxx…' })
+    emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+    emit({ type: 'final', text: 'spill file counted' })
     return
   }
   // 13 §3.1: 每个模式都「做了一件事」，所以先报一次工具调用——真实 dsh 跑写入时同样

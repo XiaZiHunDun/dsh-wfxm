@@ -31,7 +31,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { realpathSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -68,6 +68,44 @@ export type FailureKind =
 const SIDE_EFFECT_CLAIM = /(?:git\s+push|推送到|已推送|部署成功|已发布|deploy(?:ed)?\s+(?:to|ok))/i
 const SIDE_EFFECT_NEGATION = /(?:未执行|未推送|未发布|未部署|没有(?:执行|推送|发布|部署)|不(?:执行|推送|发布|部署)|不要|跳过|did\s+not|didn't|not\s+(?:pushed|deployed|released)|skipped?|without\s+(?:pushing|deploying))/i
 const SIDE_EFFECT_EVIDENCE = /(?:origin\/[A-Za-z0-9._-]+|git rev-parse|sha256[:：]?\s*[0-9a-f]{12,}|HTTP\s*20\d|release\s+v?\d)/i
+
+/**
+ * E-3: dsh spill-policy writes each oversized tool result under
+ * `<tmpdir>/dsh-spill-…/...`; count those files after the child exits. The
+ * headless JSON stream caps `tool_result` strings at 8 KiB, so the spill notice
+ * at the tail is usually cut off and cannot be the only signal.
+ */
+function countFilesRecursive(dir: string): number {
+  let count = 0
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const entry of entries) {
+    const target = join(dir, entry.name)
+    if (entry.isDirectory()) count += countFilesRecursive(target)
+    else if (entry.isFile()) count += 1
+  }
+  return count
+}
+
+function countSpillFiles(root: string): number {
+  let count = 0
+  let entries
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name.startsWith('dsh-spill-')) {
+      count += countFilesRecursive(join(root, entry.name))
+    }
+  }
+  return count
+}
 
 export function sideEffectEvidenceWarning(text: string): string | null {
   const claimed = text
@@ -1104,6 +1142,8 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       }
     }
 
+    const baseTmpdir = env.TMPDIR
+
     /**
      * Spawn one child and settle its process into an outcome. The caller keeps
      * the checkpoint open across the optional repair run.
@@ -1130,6 +1170,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
       }
 
       let child
+      let spillRoot: string | null = null
       try {
         const dshArgs = ['--profile', profile, '--json']
         if (resumeCursor !== '') dshArgs.push('--session-id', resumeCursor)
@@ -1158,12 +1199,28 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           }
         }
         dshArgs.push('-')
+        // E-3: give this attempt a private TMPDIR so spill-policy files are
+        // attributable to this run and cleaned up afterwards.
+        try {
+          spillRoot = mkdtempSync(join(tmpdir(), 'dsh-wfxm-attempt-'))
+          env.TMPDIR = spillRoot
+        } catch (error) {
+          spillRoot = null
+          options.onError?.(error)
+        }
         child = spawn(dshBin, dshArgs, {
           cwd,
           env,
           stdio: ['pipe', 'pipe', 'pipe'],
         })
       } catch (error) {
+        if (spillRoot !== null) {
+          try {
+            rmSync(spillRoot, { recursive: true, force: true })
+          } catch {}
+          if (baseTmpdir === undefined) delete env.TMPDIR
+          else env.TMPDIR = baseTmpdir
+        }
         closeCheckpoint('aborted')
         fail('unknown', `spawn ${dshBin} threw: ${error instanceof Error ? error.message : String(error)}`, 'spawn-failed')
         return
@@ -1430,6 +1487,18 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
         lineBuffer += stdoutDecoder.end()
         stderrText += stderrDecoder.end()
         if (lineBuffer.trim().length > 0) handleLine(lineBuffer)
+
+        if (spillRoot !== null) {
+          const files = countSpillFiles(spillRoot)
+          if (files > spillCount) spillCount = files
+          try {
+            rmSync(spillRoot, { recursive: true, force: true })
+          } catch (error) {
+            options.onError?.(error)
+          }
+          if (baseTmpdir === undefined) delete env.TMPDIR
+          else env.TMPDIR = baseTmpdir
+        }
 
         const evidenceLocator = sessionId === null ? null : `dsh-session:${sessionId}`
 

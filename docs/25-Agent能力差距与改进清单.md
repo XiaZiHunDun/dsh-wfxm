@@ -92,7 +92,7 @@
 |---|---|---|---|---|---|
 | E-1 | 固定成本 | AGENTS 64 KB + 工具描述 | 同 A-2 / A-3 | P0 | 固定段占比可量化 |
 | E-2 | 省下的 token 被注入吃回 | **已收口（2026-12-19，S-BQ）**：`scripts/usage-report.mjs` 汇总输入/输出/cache 读写/命中率与最耗 token 的任务；新增 `frontdesk_context`（gateway v12）按轮记录注入体积（前缀/事实/历史/回执/材料/活任务/待确认/时间/消息/票据），报表给出平均、最大、分块均值与被裁剪次数 | 已收口 | P2（完成） | 每轮“节省 vs 注入”可对账：任务侧看 token，管家侧看字数 |
-| E-3 | 截断导致重复调用 | **已落地（2026-12-31）**：dsh `spill-policy` 落盘超限输出；executor 统计每次 attempt 的工具调用数与落盘提示次数（`spills`），worker 写入 `task_attempts.tool_calls` / `spill_count`（telemetry migration 003），`usage-report` 汇总总量并按任务排出「工具调用最多」；历史行按 0 处理 | 已完成 | P2（完成） | `verify-executor` E-3 1 例、`verify-instrumentation` 1 例、`verify-telemetry` 落列断言、`verify-tasks` usage-report 聚合断言 |
+| E-3 | 截断导致重复调用 | **已落地（2026-12-31）**：dsh `spill-policy` 落盘超限输出；executor 统计每次 attempt 的工具调用数与落盘次数（按 attempt 私有 `TMPDIR` 下的 `dsh-spill-*` 文件计数，规避 headless 8 KiB 截断），worker 写入 `task_attempts.tool_calls` / `spill_count`（telemetry migration 003），`usage-report` 汇总总量并按任务排出「工具调用最多」；历史行按 0 处理 | 已完成 | P2（完成） | `verify-executor` E-3 2 例、`verify-instrumentation` 1 例、`verify-telemetry` 落列断言、`verify-tasks` usage-report 聚合断言；真机 spill 探针 `spills=1` |
 
 ### F. 浏览器操作能力
 

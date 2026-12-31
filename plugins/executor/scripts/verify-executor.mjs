@@ -658,6 +658,25 @@ await check('E-3: executor reports tool calls and spill-policy writes', () => {
     && spillOutcome.toolCalls === 2
     && spillOutcome.spills === 1
 })
+
+const spillFileExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'spill-files' },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: quotaStore,
+})
+const spillFileTask = quotaStore.createTask({ intent: 'spill local files', riskLevel: 'R0' })
+const spillFileOutcome = await spillFileExec(
+  { id: spillFileTask.id, intent: spillFileTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+
+await check('E-3: spill-local files under the attempt TMPDIR are counted', () => {
+  return spillFileOutcome.status === 'succeeded'
+    && spillFileOutcome.toolCalls === 1
+    && spillFileOutcome.spills === 1
+})
 quotaStore.close()
 
 // ---- Slice BR: memory block forwards record ids + project to the child env ---
