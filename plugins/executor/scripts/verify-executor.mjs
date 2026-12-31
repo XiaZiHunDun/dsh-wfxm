@@ -639,6 +639,25 @@ await check('B-6: non-quota model failures do not trigger task fallback', () => 
     && !isModelQuotaOutcome(authOutcome)
     && authRecords.length === 1
 })
+
+const spillExec = createDshExecutor({
+  dshBin: stubBin,
+  env: { STUB_MODE: 'spill' },
+  timeoutMs: 2_000,
+  heartbeatMs: 50,
+  checkpoints: quotaStore,
+})
+const spillTask = quotaStore.createTask({ intent: 'tool and spill stats', riskLevel: 'R0' })
+const spillOutcome = await spillExec(
+  { id: spillTask.id, intent: spillTask.intent },
+  { attempt: 1, heartbeat: () => true },
+)
+
+await check('E-3: executor reports tool calls and spill-policy writes', () => {
+  return spillOutcome.status === 'succeeded'
+    && spillOutcome.toolCalls === 2
+    && spillOutcome.spills === 1
+})
 quotaStore.close()
 
 // ---- Slice BR: memory block forwards record ids + project to the child env ---

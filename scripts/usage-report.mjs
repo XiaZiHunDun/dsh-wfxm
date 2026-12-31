@@ -61,6 +61,8 @@ export function summarizeUsage(rows) {
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
+    toolCalls: 0,
+    spills: 0,
     missingUsage: 0,
     noModel: 0,
   }
@@ -69,11 +71,15 @@ export function summarizeUsage(rows) {
     const output = Number(row.output_tokens ?? 0) || 0
     const cacheRead = Number(row.cache_read_tokens ?? 0) || 0
     const cacheWrite = Number(row.cache_write_tokens ?? 0) || 0
+    const toolCalls = Number(row.tool_calls ?? 0) || 0
+    const spills = Number(row.spill_count ?? 0) || 0
     totals.attempts += 1
     totals.input += input
     totals.output += output
     totals.cacheRead += cacheRead
     totals.cacheWrite += cacheWrite
+    totals.toolCalls += toolCalls
+    totals.spills += spills
     // A cancelled / pre-spawn failure never reached a model: that is not a
     // telemetry hole. Only a *succeeded* attempt with zero tokens is.
     if (input + output === 0) {
@@ -81,10 +87,19 @@ export function summarizeUsage(rows) {
       else totals.noModel += 1
     }
     const key = String(row.task_id ?? '')
-    const entry = perTask.get(key) ?? { taskId: key, attempts: 0, input: 0, output: 0 }
+    const entry = perTask.get(key) ?? {
+      taskId: key,
+      attempts: 0,
+      input: 0,
+      output: 0,
+      toolCalls: 0,
+      spills: 0,
+    }
     entry.attempts += 1
     entry.input += input
     entry.output += output
+    entry.toolCalls += toolCalls
+    entry.spills += spills
     perTask.set(key, entry)
   }
   totals.tasks = perTask.size
@@ -94,7 +109,14 @@ export function summarizeUsage(rows) {
   const top = [...perTask.values()]
     .sort((left, right) => (right.input + right.output) - (left.input + left.output))
     .slice(0, 5)
-  return { ...totals, hitRate, top }
+  const topToolCalls = [...perTask.values()]
+    .filter((item) => item.toolCalls > 0 || item.spills > 0)
+    .sort((left, right) => (
+      (right.toolCalls + right.spills) - (left.toolCalls + left.spills) ||
+      right.toolCalls - left.toolCalls
+    ))
+    .slice(0, 5)
+  return { ...totals, hitRate, top, topToolCalls }
 }
 
 /**
@@ -232,11 +254,21 @@ function main() {
   }
   const start = windowStart(since)
   const db = new DatabaseSync(dbPath, { readOnly: true })
-  const rows = db.prepare(`
-    SELECT task_id, outcome, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at
-    FROM task_attempts
-    WHERE COALESCE(started_at, created_at) >= ?
-  `).all(new Date(start).toISOString())
+  let rows
+  try {
+    rows = db.prepare(`
+      SELECT task_id, outcome, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, tool_calls, spill_count, started_at
+      FROM task_attempts
+      WHERE COALESCE(started_at, created_at) >= ?
+    `).all(new Date(start).toISOString())
+  } catch {
+    // Older libraries predate telemetry migration 003; keep the report usable.
+    rows = db.prepare(`
+      SELECT task_id, outcome, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, started_at
+      FROM task_attempts
+      WHERE COALESCE(started_at, created_at) >= ?
+    `).all(new Date(start).toISOString())
+  }
   let injectionRows = []
   try {
     injectionRows = db.prepare(`
@@ -286,13 +318,23 @@ function main() {
   console.log(`窗口：${new Date(start).toISOString()} 起（--since ${since}）`)
   console.log(`尝试 ${fmt(summary.attempts)} 次 · 任务 ${fmt(summary.tasks)} 个 · 成功但缺用量 ${fmt(summary.missingUsage)} 次 · 未调用模型 ${fmt(summary.noModel)} 次（取消/启动前失败）`)
   console.log(`输入 ${fmt(summary.input)} · 输出 ${fmt(summary.output)} · cache 读 ${fmt(summary.cacheRead)} · cache 写 ${fmt(summary.cacheWrite)}`)
+  console.log(`工具调用 ${fmt(summary.toolCalls)} 次 · 大输出落盘 ${fmt(summary.spills)} 次`)
   console.log(`缓存命中率 ${(summary.hitRate * 100).toFixed(1)}%`)
   const models = [...new Set(rows.map((row) => String(row.model ?? '（未上报模型）')))]
   if (models.length > 0) console.log(`模型：${models.join('、')}`)
   if (summary.top.length > 0) {
     console.log('最耗 token 的任务：')
     for (const item of summary.top) {
-      console.log(`  ${item.taskId.slice(0, 8)}  ${fmt(item.input + item.output)}  token  ${item.attempts} 次`)
+      const extra = item.toolCalls > 0 || item.spills > 0
+        ? `  · 工具 ${fmt(item.toolCalls)} 次 · 落盘 ${fmt(item.spills)} 次`
+        : ''
+      console.log(`  ${item.taskId.slice(0, 8)}  ${fmt(item.input + item.output)}  token  ${item.attempts} 次${extra}`)
+    }
+  }
+  if (summary.topToolCalls.length > 0) {
+    console.log('工具调用最多的任务：')
+    for (const item of summary.topToolCalls) {
+      console.log(`  ${item.taskId.slice(0, 8)}  工具 ${fmt(item.toolCalls)} 次 · 大输出落盘 ${fmt(item.spills)} 次 · ${item.attempts} 次尝试`)
     }
   }
   if (injection.turns === 0) {

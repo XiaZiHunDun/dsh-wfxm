@@ -73,6 +73,22 @@ process.stdin.on('end', () => {
     emit({ type: 'final', text: '' })
     return
   }
+  // docs/25 E-3: two tool calls, one result persisted by spill-policy.
+  if (mode === 'spill') {
+    emit({ type: 'tool_call', tool: 'bash', input: { command: 'echo short' }, id: 'spill-call-1' })
+    emit({ type: 'tool_result', tool: 'bash', ok: true, id: 'spill-call-1', result: 'short output' })
+    emit({ type: 'tool_call', tool: 'read', input: { path: 'big.log' }, id: 'spill-call-2' })
+    emit({
+      type: 'tool_result',
+      tool: 'read',
+      ok: true,
+      id: 'spill-call-2',
+      result: 'big result head… Full formatted result stored at: /tmp/dsh-spill/big.txt',
+    })
+    emit({ type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } })
+    emit({ type: 'final', text: 'spill stats recorded' })
+    return
+  }
   // 13 §3.1: 每个模式都「做了一件事」，所以先报一次工具调用——真实 dsh 跑写入时同样
   // 会先有 `tool_call`；worker 用这个计数识别「只在答复里说了」的零证据成功。
   emit({ type: 'tool_call', tool: 'write', input: { path: process.env.STUB_OUTFILE ?? 'out' }, id: 'stub-call-1' })

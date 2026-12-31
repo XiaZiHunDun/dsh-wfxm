@@ -32,6 +32,10 @@ export interface TaskTelemetryPort {
     cacheReadTokens?: number
     cacheWriteTokens?: number
     costUsd?: number | null
+    /** docs/25 E-3: tool calls made during the attempt. */
+    toolCalls?: number
+    /** docs/25 E-3: large tool results persisted by dsh spill-policy. */
+    spillCount?: number
   }): boolean
 }
 

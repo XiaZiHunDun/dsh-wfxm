@@ -189,6 +189,10 @@ export interface FinishAttemptInput {
   cacheReadTokens?: number
   cacheWriteTokens?: number
   costUsd?: number
+  /** docs/25 E-3: tool calls made during the attempt. */
+  toolCalls?: number
+  /** docs/25 E-3: large tool results persisted by dsh spill-policy. */
+  spillCount?: number
 }
 
 export interface AttemptWindowInput {
@@ -220,6 +224,9 @@ export interface TaskAttempt {
   cacheReadTokens: number | null
   cacheWriteTokens: number | null
   costUsd: number | null
+  /** docs/25 E-3: per-attempt tool calls and spill-policy writes. */
+  toolCalls: number | null
+  spillCount: number | null
   createdAt: string
   updatedAt: string
 }
@@ -320,6 +327,8 @@ interface AttemptRow {
   cache_read_tokens: number | null
   cache_write_tokens: number | null
   cost_usd: number | null
+  tool_calls: number | null
+  spill_count: number | null
   created_at: string
   updated_at: string
 }
@@ -582,6 +591,8 @@ function toAttempt(row: AttemptRow): TaskAttempt {
     cacheReadTokens: row.cache_read_tokens,
     cacheWriteTokens: row.cache_write_tokens,
     costUsd: row.cost_usd,
+    toolCalls: row.tool_calls,
+    spillCount: row.spill_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -685,6 +696,8 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
       cache_read_tokens = COALESCE(@cache_read_tokens, cache_read_tokens),
       cache_write_tokens = COALESCE(@cache_write_tokens, cache_write_tokens),
       cost_usd = COALESCE(@cost_usd, cost_usd),
+      tool_calls = COALESCE(@tool_calls, tool_calls),
+      spill_count = COALESCE(@spill_count, spill_count),
       updated_at = @updated_at
     WHERE task_id = @task_id AND attempt = @attempt AND outcome = 'running'
   `)
@@ -920,6 +933,8 @@ export function createTelemetryStore(options: TelemetryStoreOptions): TelemetryS
       cache_read_tokens: input.cacheReadTokens ?? null,
       cache_write_tokens: input.cacheWriteTokens ?? null,
       cost_usd: input.costUsd ?? null,
+      tool_calls: input.toolCalls ?? null,
+      spill_count: input.spillCount ?? null,
       updated_at: now().toISOString(),
     })
     return result.changes > 0

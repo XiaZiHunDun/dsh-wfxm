@@ -4252,21 +4252,27 @@ store.close()
 await check('usage-report：按尝试汇总用量，缺用量单独计数（docs/25 E-2）', async () => {
   const { summarizeUsage } = await import('../../../scripts/usage-report.mjs')
   const summary = summarizeUsage([
-    { task_id: 't1', input_tokens: 100, output_tokens: 20, cache_read_tokens: 300, cache_write_tokens: 0, cost_usd: 0.5 },
-    { task_id: 't1', input_tokens: 50, output_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 0, cost_usd: 0.1 },
+    { task_id: 't1', input_tokens: 100, output_tokens: 20, cache_read_tokens: 300, cache_write_tokens: 0, cost_usd: 0.5, tool_calls: 3, spill_count: 1 },
+    { task_id: 't1', input_tokens: 50, output_tokens: 10, cache_read_tokens: 50, cache_write_tokens: 0, cost_usd: 0.1, tool_calls: 0, spill_count: 0 },
     { task_id: 't2', outcome: 'succeeded', input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cost_usd: null },
     { task_id: 't2', outcome: 'cancelled', input_tokens: null, output_tokens: null },
-    { task_id: 't3', outcome: 'succeeded', model: 'unknown-model', input_tokens: 10, output_tokens: 2, cost_usd: null },
+    { task_id: 't3', outcome: 'succeeded', model: 'unknown-model', input_tokens: 10, output_tokens: 2, cost_usd: null, tool_calls: 2, spill_count: 0 },
   ])
   assert.equal(summary.attempts, 5)
   assert.equal(summary.tasks, 3)
   assert.equal(summary.input, 160)
   assert.equal(summary.output, 32)
   assert.equal(summary.cacheRead, 350)
+  assert.equal(summary.toolCalls, 5)
+  assert.equal(summary.spills, 1)
   assert.equal(summary.missingUsage, 1)
   assert.equal(summary.noModel, 1)
   assert.equal(summary.hitRate, 350 / 510)
   assert.equal(summary.top[0].taskId, 't1')
+  assert.equal(summary.top[0].toolCalls, 3)
+  assert.equal(summary.top[0].spills, 1)
+  assert.deepEqual(summary.topToolCalls.map((item) => item.taskId), ['t1', 't3'])
+  assert.equal(summary.topToolCalls[0].spills, 1)
   return summary
 })
 

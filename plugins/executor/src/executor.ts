@@ -136,6 +136,8 @@ export interface ExecSuccess {
   evidenceLocator?: string | null
   /** 13 §3.1: tool calls made by this attempt; 0 means the model only talked. */
   toolCalls?: number
+  /** docs/25 E-3: tool results that dsh spill-policy persisted to a file. */
+  spills?: number
   /**
    * docs/16 §12.270: the attempt settled but a goal-miss signal says the intent
    * was not met. The worker routes this to `needs_review`, not `succeeded`.
@@ -163,6 +165,8 @@ export interface ExecFailure {
   sessionRef?: string | null
   /** B-6: tool calls made before the failure; quota fallback only runs at 0. */
   toolCalls?: number
+  /** docs/25 E-3: tool results spilled before the failure. */
+  spills?: number
 }
 
 /** Slice AR: the run needs a fact only the owner can supply. */
@@ -173,6 +177,8 @@ export interface ExecNeedsInput {
   usage?: ExecutorUsage
   /** T-D9: dsh session id to resume when the owner answers. */
   sessionRef?: string | null
+  /** docs/25 E-3: tool results spilled before asking. */
+  spills?: number
 }
 
 export type ExecOutcome = ExecSuccess | ExecFailure | ExecNeedsInput
@@ -1105,6 +1111,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
     const runAttempt = (runPrompt: string): Promise<ExecOutcome> => new Promise<ExecOutcome>((resolve) => {
       let sessionId: string | null = null
       let toolCallCount = 0
+      let spillCount = 0
 
       const fail = (failure: FailureKind, summary: string, code?: string): void => {
         const usage = usageOf()
@@ -1116,6 +1123,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           errorCode,
           summary: truncate(summary, maxSummary),
           toolCalls: toolCallCount,
+          spills: spillCount,
           ...(usage === undefined ? {} : { usage }),
           ...(sessionId === null ? {} : { sessionRef: sessionId }),
         })
@@ -1285,6 +1293,10 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             ...typeof event.id === 'string' ? { attrs: { tool_call_id: event.id } } : {},
           })
         } else if (event.type === 'tool_result') {
+          const resultText = (event as { result?: unknown }).result
+          if (typeof resultText === 'string' && resultText.includes(' Full formatted result stored at: ')) {
+            spillCount += 1
+          }
           const toolName = typeof event.tool === 'string'
             ? event.tool
             : typeof event.name === 'string' ? event.name : 'unknown'
@@ -1499,6 +1511,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
               status: 'needs_input',
               question: truncate(question, 500),
               summary: truncate(text.trim(), maxSummary),
+              spills: spillCount,
               ...(usage === undefined ? {} : { usage }),
               ...(sessionId === null ? {} : { sessionRef: sessionId }),
             })
@@ -1540,6 +1553,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
           evidenceLocator,
           // 13 §3.1: 无判据的 R1 任务靠这个计数判断「到底做没做」。
           toolCalls: toolSeq,
+          spills: spillCount,
           ...(goalMiss === null && toolFailure === null ? {} : { needsReview: true }),
           ...(usage === undefined ? {} : { usage }),
           ...(sessionId === null ? {} : { sessionRef: sessionId }),
@@ -1672,6 +1686,7 @@ export function createDshExecutor(options: DshExecutorOptions = {}): TaskExecuto
             failure: 'unknown',
             errorCode: code,
             summary,
+            ...(success.spills === undefined ? {} : { spills: success.spills }),
             ...(usage === undefined ? {} : { usage }),
           }
         }

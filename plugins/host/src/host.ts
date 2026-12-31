@@ -518,7 +518,13 @@ export interface HostTelemetryPort extends DiagTelemetryReader {
     model?: string
     inputTokens?: number
     outputTokens?: number
+    /** docs/25 C-1: cache observation, disjoint from `inputTokens`. */
+    cacheReadTokens?: number
+    cacheWriteTokens?: number
     costUsd?: number
+    /** docs/25 E-3: tool calls and spill-policy writes. */
+    toolCalls?: number
+    spillCount?: number
   }): boolean
   flush(): Promise<unknown> | unknown
   close(): void

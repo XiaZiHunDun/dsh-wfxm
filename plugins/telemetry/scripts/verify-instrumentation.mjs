@@ -293,6 +293,44 @@ await check('the real executor emits step and tool spans from dsh NDJSON', async
   })
 })
 
+// ---- 6b. E-3 tool-call and spill counters persist on the attempt ----------
+
+await check('E-3: worker persists tool calls and spill counts on the attempt', async () => {
+  await withEnv(async ({ dir, telemetry, tasks }) => {
+    const dshBin = writeStubDsh(dir, [
+      { type: 'session', sessionId: 'sess-spill' },
+      { type: 'tool_call', tool: 'bash', input: { command: 'echo short' }, id: 'call-1' },
+      { type: 'tool_result', tool: 'bash', ok: true, id: 'call-1', result: 'short' },
+      { type: 'tool_call', tool: 'read', input: { path: 'big.log' }, id: 'call-2' },
+      {
+        type: 'tool_result',
+        tool: 'read',
+        ok: true,
+        id: 'call-2',
+        result: 'head… Full formatted result stored at: /tmp/dsh-spill/big.txt',
+      },
+      { type: 'status', phase: 'step_end', usage: { inputTokens: 7, outputTokens: 3 } },
+      { type: 'status', phase: 'turn_end', turn: 1, reason: { kind: 'completed' } },
+      { type: 'final', text: 'done' },
+    ])
+    const task = tasks.createTask({
+      intent: 'count tool calls and spills',
+      riskLevel: 'R1',
+      correlationId: 'tr-spill',
+    })
+    const executor = createDshExecutor({ dshBin, telemetry, defaultWorkdir: dir })
+    const worker = createTaskWorker({ store: tasks, execute: executor, telemetry })
+    const report = await worker.runOnce()
+    await telemetry.flush()
+    assert.equal(report.outcome, 'succeeded')
+
+    const attempts = telemetry.attempts(task.id)
+    assert.equal(attempts.length, 1)
+    assert.equal(attempts[0].toolCalls, 2)
+    assert.equal(attempts[0].spillCount, 1)
+  })
+})
+
 // ---- 7. telemetry never blocks the task -----------------------------------
 
 await check('throwing telemetry ports do not change the task outcome', async () => {

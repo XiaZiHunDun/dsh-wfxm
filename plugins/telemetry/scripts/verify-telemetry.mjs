@@ -255,12 +255,16 @@ await check('attempt lifecycle is idempotent and redacts the summary', async () 
         failureKind: 'transient',
         summary: 'password: "hunter2hunter2"',
         finishedAt: '2026-11-01T00:01:00.000Z',
+        toolCalls: 4,
+        spillCount: 1,
       }),
       true,
     )
     const done = store.getAttempt('task-1', 0)
     assert.equal(done.outcome, 'failed')
     assert.equal(done.errorCode, 'E_TIMEOUT')
+    assert.equal(done.toolCalls, 4)
+    assert.equal(done.spillCount, 1)
     assert.ok(done.summary.includes('[redacted:'))
     assert.ok(!done.summary.includes('hunter2hunter2'))
 

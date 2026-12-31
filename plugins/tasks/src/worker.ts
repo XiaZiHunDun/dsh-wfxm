@@ -65,6 +65,8 @@ export interface ExecSuccess {
    * this undefined; the worker only refuses the *proven* zero case (13 §3.1).
    */
   toolCalls?: number
+  /** docs/25 E-3: large tool results persisted by dsh spill-policy. */
+  spills?: number
   /**
    * docs/16 §12.270: the executor settled but reported the intent was not met.
    * The task becomes terminal `needs_review` instead of `succeeded`.
@@ -82,6 +84,8 @@ export interface ExecFailure {
   errorCode?: string
   usage?: ExecUsage
   sessionRef?: string | null
+  toolCalls?: number
+  spills?: number
 }
 
 /**
@@ -95,6 +99,8 @@ export interface ExecNeedsInput {
   summary?: string
   usage?: ExecUsage
   sessionRef?: string | null
+  toolCalls?: number
+  spills?: number
 }
 
 export type ExecOutcome = ExecSuccess | ExecFailure | ExecNeedsInput
@@ -378,7 +384,12 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
    * every call is best-effort and only reports through `onError`.
    */
   const telemetry = options.telemetry ?? null
-  const openAttempts = new Map<string, { attempt: number; startedAt: number }>()
+  const openAttempts = new Map<string, {
+    attempt: number
+    startedAt: number
+    toolCalls?: number
+    spills?: number
+  }>()
 
   function beginAttemptTracking(task: Task): void {
     const startedAt = now()
@@ -454,6 +465,8 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
           ...input.usage.priced === undefined ? {} : { priced: input.usage.priced },
           costUsd: input.usage.costUsd,
         },
+        ...open.toolCalls === undefined ? {} : { toolCalls: open.toolCalls },
+        ...open.spills === undefined ? {} : { spillCount: open.spills },
       })
     } catch (error) {
       options.onError?.(error)
@@ -603,6 +616,13 @@ export function createTaskWorker(options: TaskWorkerOptions): TaskWorker {
   }
 
   async function settle(task: Task, outcome: ExecOutcome, wakeAt: string | null): Promise<TaskRunReport> {
+    // docs/25 E-3: tool-call and spill counts ride on the attempt row so
+    // usage-report can attribute them per task.
+    const open = openAttempts.get(task.id)
+    if (open !== undefined) {
+      if (outcome.toolCalls !== undefined) open.toolCalls = outcome.toolCalls
+      if (outcome.spills !== undefined) open.spills = outcome.spills
+    }
     // Slice BK (I5): count usage on every settle path, including retries and
     // needs-input, so cost is not lost when a run ends early.
     if (outcome.usage !== undefined) {
